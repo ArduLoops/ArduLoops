@@ -20,6 +20,8 @@ export const PINNED_UPSTREAMS = {
     date: '2026-09-10',
     localPath: 'src-tauri/src/dflog/',
     description: 'DataFlash binary formats, SITL models, parameter definitions',
+    // Generated from this tree: run after moving the pin, then review the diff.
+    regenerate: ['node scripts/gen-motor-frames.mjs ../ardupilot  # src/lib/motorFrameData.ts from AP_MotorsMatrix.cpp'],
   },
   sitl_wasm: {
     name: 'ArduPilot WASM SITL',
@@ -171,6 +173,7 @@ async function runCheck() {
         },
         upstream: latest ? { commit: latest.shortSha, date: latest.date, latestMessage: latest.message } : null,
         status,
+        regenerate: comp.regenerate || [],
       };
 
       if (Array.isArray(comp.submodules) && comp.submodules.length > 0) {
@@ -249,6 +252,7 @@ async function runCheck() {
         }
       }
     }
+    for (const cmd of comp.regenerate || []) console.log(`  After update    : ${cmd}`);
     console.log('');
   }
 }

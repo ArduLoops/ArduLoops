@@ -57,7 +57,25 @@ pub struct SitlOpts {
     pub speedup: f64,
     /// "native", "wasm", or empty for the platform default (`sitl_wasm::engines`).
     pub engine: String,
+    /// Physics model, one of `MODELS` for this vehicle; anything else is the vehicle's first.
+    pub model: String,
 }
+
+/// Physics models (`-M`) per vehicle, with the `.parm` defaults that match each on a fresh EEPROM. Copter frames are
+/// ArduPilot `SIM_Frame.cpp`; the plane outputs are `Tools/autotest/default_params/plane-*.parm`. Same list as
+/// `src/lib/sitlModels.ts`.
+const MODELS: [(&str, &str, &str); 9] = [
+    ("copter", "+", "FRAME_CLASS 1\nFRAME_TYPE 0\n"),
+    ("copter", "x", "FRAME_CLASS 1\nFRAME_TYPE 1\n"),
+    ("copter", "bfx", "FRAME_CLASS 1\nFRAME_TYPE 12\n"),
+    ("copter", "hexa", "FRAME_CLASS 2\nFRAME_TYPE 0\n"),
+    ("copter", "hexax", "FRAME_CLASS 2\nFRAME_TYPE 1\n"),
+    ("copter", "octa", "FRAME_CLASS 3\nFRAME_TYPE 0\n"),
+    ("plane", "plane", ""),
+    // The plane defaults put a rudder on SERVO4; this physics has none, so the wing clears it.
+    ("plane", "plane-elevon", "SERVO1_FUNCTION 78\nSERVO2_FUNCTION 77\nSERVO1_REVERSED 1\nSERVO2_REVERSED 1\nSERVO4_FUNCTION 0\n"),
+    ("plane", "plane-vtail", "SERVO2_FUNCTION 80\nSERVO4_FUNCTION 79\nSERVO2_REVERSED 1\n"),
+];
 
 struct Inner {
     child: Option<Child>,
@@ -66,6 +84,7 @@ struct Inner {
     phase: String,
     detail: String,
     vehicle: String,
+    model: String,
     running: bool,
     want_connect: Option<String>,
     cpu_pct: f32,
@@ -98,6 +117,7 @@ impl SitlCtl {
                 phase: "idle".into(),
                 detail: String::new(),
                 vehicle: String::new(),
+                model: String::new(),
                 running: false,
                 want_connect: None,
                 cpu_pct: 0.0,
@@ -121,6 +141,7 @@ impl SitlCtl {
             s.sitl_rss_mb = g.rss_mb;
             s.sitl_lan = g.lan.clone();
             s.sitl_engine = g.engine.clone();
+            s.sitl_model = g.model.clone();
             s.sitl_engines = crate::sitl_wasm::engines();
         }
     }
@@ -152,6 +173,7 @@ impl SitlCtl {
             g.child = None;
             g.pid = Some(pid);
             g.vehicle = vehicle;
+            g.model = String::new();
             g.engine = "native".into();
             g.phase = "run".into();
             g.detail = String::new();
@@ -208,6 +230,7 @@ impl SitlCtl {
                 Err(_) => return,
             };
             g.vehicle = norm_vehicle(&opts.vehicle).into();
+            g.model = sim_model(&opts).0.into();
             g.engine = if crate::sitl_wasm::wanted(&opts.engine) { "wasm" } else { "native" }.into();
             g.phase = "download".into();
             g.detail = String::new();
@@ -315,7 +338,7 @@ fn run_job(
     latest: &Mutex<Sample>,
 ) -> Result<(), String> {
     let vehicle = norm_vehicle(&opts.vehicle);
-    let model = if vehicle == "plane" { "plane" } else { "+" };
+    let (model, defaults) = sim_model(&opts);
     if crate::sitl_wasm::wanted(&opts.engine) {
         return run_wasm_job(ctl, gen, &opts, vehicle, model, latest);
     }
@@ -352,6 +375,12 @@ fn run_job(
     cmd.stdout(Stdio::from(log)).stderr(Stdio::from(log_err));
     if opts.wipe {
         cmd.arg("--wipe");
+    }
+    // A fresh EEPROM takes the frame or outputs the model simulates. A stored value stays as it is.
+    if !defaults.is_empty() {
+        let file = run_dir.join("model.parm");
+        fs::write(&file, defaults).map_err(|e| format!("model.parm: {e}"))?;
+        cmd.arg("--defaults").arg(&file);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut new_path = root.as_os_str().to_os_string();
@@ -413,6 +442,7 @@ fn run_wasm_job(
         binary,
         args: vec![format!("-M{model}"), format!("-O{home}"), format!("-s{speedup}")],
         eeprom,
+        defaults: sim_model(opts).1.into(),
     })?;
     let url = run.url.clone();
     {
@@ -866,6 +896,15 @@ fn sitl_spawn_flags() -> u32 {
     } else {
         0
     }
+}
+
+/// The `-M` model and its `.parm` defaults (empty for none). Both builds load them with `--defaults`.
+fn sim_model(opts: &SitlOpts) -> (&'static str, &'static str) {
+    let vehicle = norm_vehicle(&opts.vehicle);
+    let mut own = MODELS.iter().filter(|m| m.0 == vehicle);
+    let first = own.clone().next().copied().unwrap_or(MODELS[0]);
+    let (_, name, defaults) = own.find(|m| m.1 == opts.model).copied().unwrap_or(first);
+    (name, defaults)
 }
 
 fn norm_vehicle(v: &str) -> &'static str {

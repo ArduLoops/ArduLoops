@@ -27,6 +27,8 @@
   .inspect .trap b { font-weight: 650; margin-right: 4px; }
   .inspect .live { font-size: 12px; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
     color: var(--cyan); margin: 0 0 10px; }
+  .inspect .mix-live { display: grid; justify-items: center; gap: 4px; margin: 0 0 10px; }
+  .inspect .mix-live span { font-size: 11px; color: var(--dim); text-align: center; }
   .inspect .plist { margin: 0 0 10px; display: grid; gap: 2px; }
   .inspect .prow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
     font-size: 11px; }

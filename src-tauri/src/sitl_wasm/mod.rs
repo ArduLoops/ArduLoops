@@ -68,6 +68,8 @@ pub struct Launch {
     pub args: Vec<String>,
     /// Where the firmware's `eeprom.bin` (parameters) is kept between starts.
     pub eeprom: PathBuf,
+    /// Parameter defaults (`.parm` text) the firmware loads with `--defaults`; empty for none.
+    pub defaults: String,
 }
 
 #[derive(Default)]
@@ -146,6 +148,10 @@ fn page_query(launch: &Launch) -> String {
     for a in &launch.args {
         q.push_str("&arg=");
         q.push_str(&percent(a));
+    }
+    if !launch.defaults.is_empty() {
+        q.push_str("&defaults=");
+        q.push_str(&percent(&launch.defaults));
     }
     q
 }
@@ -509,8 +515,9 @@ fn open_in_browser(url: &str) -> Result<(), String> {
         log::info!("sitl wasm page (not opened): {url}");
         return Ok(());
     }
+    // Not `cmd /C start`: cmd splits the URL at `&` and expands `%…%`.
     #[cfg(windows)]
-    let status = std::process::Command::new("cmd").args(["/C", "start", "", url]).status();
+    let status = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).status();
     #[cfg(target_os = "macos")]
     let status = std::process::Command::new("open").arg(url).status();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -561,8 +568,9 @@ mod tests {
             binary: "arducopter",
             args: vec!["-M+".into(), "-O-35.3,149.1,584,353".into()],
             eeprom: PathBuf::new(),
+            defaults: "FRAME_TYPE 0\n".into(),
         });
-        assert_eq!(q, "binary=arducopter&arg=-M%2B&arg=-O-35.3%2C149.1%2C584%2C353");
+        assert_eq!(q, "binary=arducopter&arg=-M%2B&arg=-O-35.3%2C149.1%2C584%2C353&defaults=FRAME_TYPE%200%0A");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import "./Aside.css";
 import { Readouts } from "./Readouts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NODES as COPTER_NODES } from "../cascade";
 import { tDetail, useT } from "../i18n/i18n";
 import { addLog } from "../log";
@@ -8,7 +8,10 @@ import { axisView, type Axis } from "../mav/axis";
 import { noteUi, send } from "../mav/cmd";
 import { paramOf } from "./GainRow";
 import { isSitl } from "../mav/sim";
-import { getLatest } from "../mav/store";
+import { getLatest, getSetupSnapshot, subscribe } from "../mav/store";
+import { motorFrame } from "../lib/motorFrames";
+import { classifyLayout } from "../lib/planeAirframe";
+import type { CraftShape } from "./craft3d";
 import { frameLive, usePicked, viewBuffer } from "../mav/view";
 import type { Sample } from "../mav/types";
 import type { NodeDef } from "../lib/gains";
@@ -358,6 +361,22 @@ function homeDistance(s: { lat?: number | null; lon?: number | null; home_lat?: 
   return Math.round(Math.hypot(x, y) * r);
 }
 
+/** The frame (copter) or surface layout (plane) the 3D view draws, from the parameters on the link. */
+function craftShape(vehicle: "copter" | "plane", params: Record<string, number>): CraftShape | null {
+  if (vehicle === "plane") {
+    const layout = classifyLayout(params);
+    return layout && layout !== "other" ? { key: layout, layout } : null;
+  }
+  const frame = motorFrame(params.FRAME_CLASS, params.FRAME_TYPE);
+  if (!frame) return null;
+  const arms = new Map<string, { x: number; y: number; coax: boolean }>();
+  for (const s of frame.spots) {
+    const key = `${s.armX.toFixed(2)},${s.armY.toFixed(2)}`;
+    arms.set(key, { x: s.armX, y: s.armY, coax: arms.has(key) || !!s.layer });
+  }
+  return { key: `${frame.cls}/${frame.type}`, arms: [...arms.values()] };
+}
+
 function CraftLive({
   axis,
   vehicle,
@@ -368,6 +387,9 @@ function CraftLive({
   onCam?: (cam: "rear" | "side" | "top") => void;
 }) {
   const t = useT();
+  const params = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot).params || {};
+  const shapeKey = vehicle === "plane" ? `plane:${classifyLayout(params)}` : `copter:${params.FRAME_CLASS}/${params.FRAME_TYPE}`;
+  const shape = useMemo(() => craftShape(vehicle, params), [shapeKey]);
   const pose = usePicked(
     (s) => ({
       roll: s.roll || 0,
@@ -450,6 +472,7 @@ function CraftLive({
       battery={pose.battery}
       imu={pose.imu}
       vehicle={vehicle}
+      shape={shape}
       alive={pose.alive}
       mode={pose.mode}
       armed={pose.armed}

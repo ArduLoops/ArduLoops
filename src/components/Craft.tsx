@@ -2,7 +2,7 @@ import "./Craft.css";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n/i18n";
 import type { Axis } from "../mav/axis";
-import { createCraftView, type CraftView, type CraftViewCam } from "./craft3d";
+import { createCraftView, type CraftShape, type CraftView, type CraftViewCam } from "./craft3d";
 
 export type CraftImu = {
   vibe: number | null;
@@ -116,6 +116,7 @@ export function Craft({
   battery,
   imu,
   vehicle = "copter",
+  shape = null,
   alive = true,
   mode,
   armed = false,
@@ -136,6 +137,8 @@ export function Craft({
   battery?: { volts: number | null; pct: number | null };
   imu?: CraftImu;
   vehicle?: "copter" | "plane";
+  /** Frame or surface layout to draw; null draws a Quad X or a conventional plane. */
+  shape?: CraftShape | null;
   /** The flight mode, shown in the corner in place of the ground state. */
   mode?: string;
   armed?: boolean;
@@ -185,7 +188,7 @@ export function Craft({
   useLayoutEffect(() => {
     const craft = viewRef.current;
     if (!craft) return;
-    craft.setVehicle(vehicle);
+    craft.setVehicle(vehicle, shape);
     craft.setAlive(alive);
     craft.setGrounded(alive && grounded);
     if (alive) {
@@ -193,7 +196,7 @@ export function Craft({
     } else {
       craft.setPose({ roll: 0, pitch: 0, yaw: 0 }, { roll: 0, pitch: 0, yaw: 0 });
     }
-  }, [vehicle, alive, grounded, roll, pitch, yaw, tarRoll, tarPitch, tarYaw]);
+  }, [vehicle, shape, alive, grounded, roll, pitch, yaw, tarRoll, tarPitch, tarYaw]);
 
   useEffect(() => {
     const next = status.trim();

@@ -7,7 +7,8 @@ import { noteUi, sameParam, send, writeParam } from "../mav/cmd";
 import { APP_HTTP } from "../mav/link";
 import { getLatest, getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import type { WizardClose } from "../wizards/close";
-import { MotorDiagram, type MotorMark } from "./MotorDiagram";
+import { MotorDiagram, motorLevels, type MotorMark } from "./MotorDiagram";
+import { useLiveOutputs } from "./OutputSetup";
 
 export type MotorStep = "order" | "direction" | "idle";
 /** What the assistant asked for. Safety always comes first and Done last. */
@@ -196,6 +197,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
   const sample = useSample();
   const link = useLink();
   const params = sample.params;
+  const liveOut = useLiveOutputs();
   const seenFrame = useMemo(() => frameFromParams(params), [params.FRAME_CLASS, params.FRAME_TYPE]);
   // Parameters reload after a reboot. Keep drawing the frame we had.
   const lastFrame = useRef(seenFrame);
@@ -240,8 +242,13 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
   // Order step: a draft of motor numbers per output, written on Save.
   const [draft, setDraft] = useState<Record<number, number>>({});
   const [tested, setTested] = useState<Set<number>>(new Set());
+  // Outputs the user matched by hand without a spin: confirmed, but not seen turning.
+  const [confirmed, setConfirmed] = useState<Set<number>>(new Set());
   const [selOut, setSelOut] = useState<number | null>(null);
   const [menuOut, setMenuOut] = useState<number | null>(null);
+  // The function menu is drawn on top of the window, not inside the scrolling list, so it is never clipped.
+  const [menuAt, setMenuAt] = useState<{ left: number; top: number; bottom: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [allOuts, setAllOuts] = useState(false);
   const lastSpunOut = useRef<{ ch: number; at: number } | null>(null);
 
@@ -310,6 +317,10 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
     for (let ch = 1; ch <= MAX_OUT; ch += 1) if (!set.has(ch) && params[`SERVO${ch}_FUNCTION`] != null) rest.push(ch);
     return { shown, rest };
   }, [frame, draft, params]);
+
+  // One output is always the current one in the order step: an arm tap assigns to it, spun or not. Then the next one.
+  const orderList = allOuts ? [...outputs.shown, ...outputs.rest] : outputs.shown;
+  const curOut = selOut != null && orderList.includes(selOut) ? selOut : orderList[0] ?? null;
 
   // Draft: motor number per output; 0 = untouched non-motor; -1 = the user said "not a motor".
   const changed = (ch: number, m: number) => (m === -1 ? (live[ch] ?? 0) > 0 : (live[ch] ?? 0) !== m);
@@ -383,6 +394,22 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOut, panel, confirmClose, busy]);
+
+  useEffect(() => {
+    if (menuOut == null) return;
+    const away = (ev: Event) => {
+      const el = ev.target as Node | null;
+      if (el && (menuRef.current?.contains(el) || (el instanceof Element && el.closest(".mw-fn")))) return;
+      setMenuOut(null);
+    };
+    const close = () => setMenuOut(null);
+    document.addEventListener("pointerdown", away, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menuOut]);
 
   // A test is stopped by the vehicle when the link goes; do not keep showing it.
   useEffect(() => {
@@ -465,19 +492,24 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
       else nextSet.delete(ch);
       return nextSet;
     });
+    setConfirmed((s) => {
+      const nextSet = new Set(s);
+      if (motor > 0) nextSet.add(ch);
+      else nextSet.delete(ch);
+      return nextSet;
+    });
     setMenuOut(null);
   }
 
   function pickArm(n: number) {
     if (phase === "order") {
       const spinCh = spin?.key.startsWith("out:") ? Number(spin.key.slice(4)) : null;
-      const ch = spinCh ?? selOut;
-      if (ch == null) {
-        setNote({ tone: "warn", text: t("Pick an output first: spin it, or press its card.") });
-        return;
-      }
+      const ch = spinCh ?? curOut;
+      if (ch == null) return;
       if (spin) stopSpin();
       assign(ch, n);
+      const next = orderList[orderList.indexOf(ch) + 1];
+      if (next != null) setSelOut(next);
       return;
     }
     if (phase === "idle") {
@@ -499,6 +531,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
     if (frame.servo) nextDraft[7] = 7;
     setDraft(nextDraft);
     setTested(new Set());
+    setConfirmed(new Set());
   }
 
   async function saveOrder() {
@@ -631,7 +664,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
   const label = (n: number) => {
     const spot = frame.spots.find((s) => s.n === n);
     const chans = motorsOf(phase === "order" ? draft : live, n);
-    const where = chans.length ? t("output {list}", { list: chans.join(", ") }) : t("no output");
+    const where = chans.length ? t("output {list}", { list: chans.map((c) => `SERVO${c}`).join(", ") }) : t("no output");
     const layer = spot?.layer === "top" ? `, ${t("upper")}` : spot?.layer === "bottom" ? `, ${t("lower")}` : "";
     return `${t("Motor {n}", { n })}${layer}, ${where}`;
   };
@@ -640,7 +673,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
     const outs: Record<number, string> = {};
     for (const s of frame.spots) {
       const chans = motorsOf(map, s.n);
-      if (chans.length) outs[s.n] = `OUT ${chans.join("·")}`;
+      if (chans.length) outs[s.n] = `SERVO${chans.join("·")}`;
     }
     return outs;
   };
@@ -655,9 +688,14 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
     else if (reboot === "back") marks[s.n] = recheckMotor?.n === s.n ? "current" : recheck[s.n] ? "done" : "dim";
     else if (phase === "order") {
       const chans = motorsOf(draft, s.n);
+      // The output a tap assigns to: the one spinning, else the current row. Its motor now is the suggestion.
+      const target = spin?.key.startsWith("out:") ? Number(spin.key.slice(4)) : curOut;
+      const targetMotor = target != null ? draft[target] ?? live[target] ?? 0 : 0;
       if (chans.length > 1) marks[s.n] = "warn";
       else if (chans.length && tested.has(chans[0])) marks[s.n] = "done";
-      else if (spin?.key.startsWith("out:") || selOut != null) marks[s.n] = "pick";
+      else if (targetMotor === s.n && !(target != null && confirmed.has(target))) marks[s.n] = "suggest";
+      else if (chans.length && confirmed.has(chans[0])) marks[s.n] = "confirmed";
+      else if (spin?.key.startsWith("out:") || curOut != null) marks[s.n] = "pick";
       else marks[s.n] = chans.length ? "pending" : "pending";
     } else if (phase === "direction" || phase === "done") {
       const a = answers[s.n];
@@ -677,6 +715,8 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
       marks={marks}
       arrows={diagramArrows}
       outs={diagramOuts}
+      letters
+      levels={motorLevels(frame, params, liveOut)}
       onPick={pickable && !blocked && reboot === "idle" ? pickArm : undefined}
       label={label}
       servoLabel={t("Servo")}
@@ -686,7 +726,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
   const stepName: Record<Phase, string> = {
     safety: t("Safety check"),
     order: t("Order"),
-    idle: t("Idle"),
+    idle: t("Idle throttle"),
     direction: t("Direction"),
     done: t("Done"),
   };
@@ -770,55 +810,59 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
     const maxMotor = Math.max(...frame.spots.map((s) => s.n), frame.servo ? 7 : 0);
     body = (
       <>
-        <div className="mw-headline"><h3>{t("Match outputs to motors")}</h3><p>{t("Spin an output, then tap the arm that turned.")}</p></div>
+        <div className="mw-headline"><h3>{t("Match outputs to motors")}</h3><p>{t("The marked row is current: tap the arm it drives on the drawing, or pick the motor from its list. ▶ spins the output for {s} s to check.", { s: SPIN_S })}</p></div>
         <div className="mw-row-between">
           <span className="mw-dim mw-sm">{t("{n} of {total} motors on an output", { n: assigned, total: frame.spots.length })}</span>
           <button type="button" className="mw-link" disabled={busy} onClick={fillInOrder}>{t("Fill 1–{n} in order", { n: Math.max(...frame.spots.map((s) => s.n)) })}</button>
         </div>
-        <div className="mw-cards" role="list">
+        <div className="mw-cards" role="list" onScroll={() => setMenuOut(null)}>
           {shown.map((ch) => {
             const m = draft[ch] ?? live[ch] ?? 0;
             const isServo = !!frame.servo && m === 7 && !frame.spots.some((s) => s.n === 7);
             const others = m > 0 ? motorsOf(draft, m).filter((c) => c !== ch) : [];
             const spinning = spin?.key === `out:${ch}`;
             const needsBoot = m > 0 && dshot && (bootMap.current?.[ch] ?? 0) === 0 && (live[ch] ?? 0) !== m;
-            const state = spinning ? "spin" : others.length ? "dup" : needsBoot ? "boot" : m > 0 ? (tested.has(ch) ? "ok" : "set") : m === -1 || ch > maxMotor ? "off" : "empty";
+            const state = spinning ? "spin" : others.length ? "dup" : needsBoot ? "boot" : m > 0 ? (tested.has(ch) ? "ok" : confirmed.has(ch) ? "conf" : "set") : m === -1 || ch > maxMotor ? "off" : "empty";
             return (
-              <div key={ch} role="listitem" className={`mw-card is-${state}${selOut === ch ? " sel" : ""}`}>
+              <div key={ch} role="listitem" className={`mw-card is-${state}${curOut === ch ? " sel" : ""}`}>
                 <div className="mw-card-row" onClick={() => setSelOut(ch)}>
-                  <span className="mw-out">OUT {ch}</span>
-                  {isServo ? <span className="mw-chip servo">{t("Yaw servo")}</span>
-                    : m > 0 ? <span className={`mw-chip ${state === "ok" ? "ok" : state === "dup" || state === "boot" ? "warn" : state === "spin" ? "cyan" : ""}`}>{state === "ok" ? Icon.check("var(--ok)", 11) : state === "dup" ? Icon.warn("var(--amber)", 11) : null}M{m}</span>
-                    : state === "off" ? <span className="mw-chip off">{t("Not a motor")}</span>
-                    : <span className="mw-chip empty">{t("No motor")}</span>}
-                  <span className="mw-hint">
-                    {state === "set" ? t("not spun yet") : state === "empty" ? t("tap an arm to assign") : state === "boot" ? t("reboot to spin") : state === "dup" ? t("also on OUT {list}", { list: others.join(", ") }) : ""}
-                  </span>
-                  <span className="mw-grow" />
+                  <span className="mw-out">SERVO{ch}</span>
                   {spinning ? (
-                    <button type="button" className="mw-btn danger xs" onClick={(ev) => { ev.stopPropagation(); stopSpin(); }}>{Icon.stop()}<span>{t("Stop")}</span></button>
+                    <button type="button" className="mw-ib stop" onClick={(ev) => { ev.stopPropagation(); stopSpin(); }} aria-label={t("Stop")} title={t("Stop")}>{Icon.stop()}</button>
                   ) : (
                     <button
                       type="button"
-                      className="mw-ib"
+                      className="mw-ib play"
                       disabled={busy || blocked || needsBoot || !!spin}
                       onClick={(ev) => { ev.stopPropagation(); void spinOutput(ch); }}
-                      aria-label={t("Spin output {n}", { n: ch })}
-                      title={needsBoot ? t("reboot to spin") : t("Spin output {n}", { n: ch })}
+                      aria-label={t("Spin SERVO{n}", { n: ch })}
+                      title={needsBoot ? t("reboot to spin") : t("Spin SERVO{n}", { n: ch })}
                     >
                       {Icon.play()}
                     </button>
                   )}
+                  <span className="mw-arrow" aria-hidden="true">→</span>
                   <button
                     type="button"
-                    className="mw-ib ghost"
+                    className={`mw-fn mw-chip ${isServo ? "servo" : m > 0 ? (state === "ok" ? "ok" : state === "conf" ? "conf" : state === "dup" || state === "boot" ? "warn" : state === "spin" ? "cyan" : "") : state === "off" ? "off" : "empty"}`}
                     aria-haspopup="menu"
                     aria-expanded={menuOut === ch}
-                    aria-label={t("Output {n} options", { n: ch })}
-                    onClick={(ev) => { ev.stopPropagation(); setMenuOut(menuOut === ch ? null : ch); setSelOut(ch); }}
+                    aria-label={t("Function of SERVO{n}", { n: ch })}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      const box = ev.currentTarget.getBoundingClientRect();
+                      setMenuAt({ left: box.left, top: box.bottom + 4, bottom: box.top - 4 });
+                      setMenuOut(menuOut === ch ? null : ch);
+                      setSelOut(ch);
+                    }}
                   >
-                    {Icon.dots}
+                    {state === "ok" || state === "conf" ? Icon.check("var(--ok)", 11) : state === "dup" ? Icon.warn("var(--amber)", 11) : null}
+                    {isServo ? t("Yaw servo") : m > 0 ? t("Motor {n}", { n: m }) : state === "off" ? t("Not a motor") : t("No motor")}
+                    {Icon.chevD("currentColor", 10)}
                   </button>
+                  <span className="mw-hint">
+                    {state === "set" ? t("not spun yet") : state === "conf" ? t("confirmed by hand") : state === "empty" ? t("tap an arm to assign") : state === "boot" ? t("reboot to spin") : state === "dup" ? t("also on {list}", { list: others.map((c) => `SERVO${c}`).join(", ") }) : ""}
+                  </span>
                 </div>
                 {spinning && spin ? (
                   <div className="mw-card-live"><Countdown until={spin.until} /><b>{t("Spinning — tap the arm that turned")}</b></div>
@@ -826,12 +870,18 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
                 {others.length ? (
                   <div className="mw-card-fix">
                     <span>{t("Motor {n} is on two outputs.", { n: m })}</span>
-                    <button type="button" className="mw-btn quiet xs" onClick={() => { for (const c of others) assign(c, -1); }}>{t("Keep OUT {n}", { n: ch })}</button>
+                    <button type="button" className="mw-btn quiet xs" onClick={() => { for (const c of others) assign(c, -1); }}>{t("Keep SERVO{n}", { n: ch })}</button>
                   </div>
                 ) : null}
-                {menuOut === ch ? (
-                  <div className="mw-menu" role="menu">
-                    <div className="mw-menu-h">{t("Assign OUT {n} to", { n: ch })}</div>
+                {menuOut === ch && menuAt ? createPortal(
+                  <div
+                    ref={menuRef}
+                    className="mw-menu"
+                    role="menu"
+                    // Below the button; above it when the window has no room underneath.
+                    style={menuAt.top + 170 > window.innerHeight ? { left: menuAt.left, bottom: window.innerHeight - menuAt.bottom } : { left: menuAt.left, top: menuAt.top }}
+                  >
+                    <div className="mw-menu-h">{t("Assign SERVO{n} to", { n: ch })}</div>
                     <div className="mw-menu-grid">
                       {frame.spots.map((s) => (
                         <button key={s.n} type="button" role="menuitemradio" aria-checked={m === s.n} className={m === s.n ? "on" : ""} onClick={() => assign(ch, s.n)}>{s.n}</button>
@@ -839,7 +889,8 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
                     </div>
                     {frame.servo ? <button type="button" role="menuitem" className="mw-menu-i" onClick={() => assign(ch, 7)}>{t("Yaw servo")}</button> : null}
                     <button type="button" role="menuitem" className="mw-menu-i" onClick={() => assign(ch, -1)}>{t("Not a motor")}</button>
-                  </div>
+                  </div>,
+                  document.body,
                 ) : null}
               </div>
             );
@@ -847,7 +898,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
         </div>
         {outputs.rest.length ? (
           <button type="button" className="mw-fold" aria-expanded={allOuts} onClick={() => setAllOuts(!allOuts)}>
-            <span>{allOuts ? t("Hide other outputs") : t("Outputs {a}–{b}", { a: outputs.rest[0], b: outputs.rest[outputs.rest.length - 1] })}</span>
+            <span>{allOuts ? t("Hide other outputs") : t("Outputs SERVO{a}–{b}", { a: outputs.rest[0], b: outputs.rest[outputs.rest.length - 1] })}</span>
             <span className="mw-dim">{allOuts ? "" : t("not motors")}</span>
             {Icon.chevD()}
           </button>
@@ -939,7 +990,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
         <div className="mw-sums">
           {flow.includes("order") ? <Sum icon={Icon.check("var(--ok)", 18)} label={t("Order")} value={outChanges ? t("{n} changed", { n: outChanges }) : t("OK")} /> : null}
           {flow.includes("direction") ? <Sum icon={<RotIcon dir={1} size={18} />} label={t("Direction")} value={swaps ? t("{n} to fix", { n: swaps }) : nRev ? t("{n} reversed", { n: nRev }) : t("OK")} warn={swaps > 0} /> : null}
-          {idleChange ? <Sum icon={Icon.sliders("var(--ok)", 18)} label={t("Idle")} value={`${Math.round(idleChange.to * 100)}%`} /> : null}
+          {idleChange ? <Sum icon={Icon.sliders("var(--ok)", 18)} label={t("Idle throttle")} value={`${Math.round(idleChange.to * 100)}%`} /> : null}
         </div>
         {todo.map((s) => (
           <div key={s.n} className="mw-todo">
@@ -1080,7 +1131,7 @@ export function MotorSetup({ onClose, scope, fromAssistant = false }: { onClose:
                   {!dshot ? <span className="mw-dim mw-sm">{t("Reversing in the ESC needs DShot. With PWM, swap two motor wires instead.")}</span> : null}
                 </EscRow>
                 <EscRow tone={num(params, "SERVO_DSHOT_ESC") ? "ok" : ""} label={t("ESC firmware")} param="SERVO_DSHOT_ESC" value={escName(num(params, "SERVO_DSHOT_ESC"))} />
-                <EscRow tone="" label={t("Reversed in ESC")} param="SERVO_BLH_RVMASK" value={reversedOuts.length ? reversedOuts.map((ch) => `OUT ${ch}`).join(", ") : t("None")} />
+                <EscRow tone="" label={t("Reversed in ESC")} param="SERVO_BLH_RVMASK" value={reversedOuts.length ? reversedOuts.map((ch) => `SERVO${ch}`).join(", ") : t("None")} />
               </div>
             </aside>
           </>

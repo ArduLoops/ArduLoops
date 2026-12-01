@@ -4,7 +4,7 @@ import { useT } from "../i18n/i18n";
 import { frameFromParams, motorOfFunction } from "../lib/motorFrames";
 import { getSetupSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
-import { MotorDiagram } from "./MotorDiagram";
+import { MotorDiagram, motorLevels } from "./MotorDiagram";
 import { MotorSetup, type MotorScope } from "./MotorSetup";
 import { OUTPUTS, OutputsTable, pnum, SelectField, StepFooter, StepNum, Switch, useLiveOutputs, useParamDraft } from "./OutputSetup";
 
@@ -79,8 +79,10 @@ export function MotorsStep() {
               frame={frame}
               size={200}
               marks={Object.fromEntries(frame.spots.map((s) => [s.n, motorAt.has(s.n) ? "done" : "pending"]))}
-              outs={Object.fromEntries(frame.spots.filter((s) => motorAt.has(s.n)).map((s) => [s.n, `OUT ${motorAt.get(s.n)}`]))}
+              outs={Object.fromEntries(frame.spots.filter((s) => motorAt.has(s.n)).map((s) => [s.n, `SERVO${motorAt.get(s.n)}`]))}
               arrows
+              letters
+              levels={motorLevels(frame, params, live)}
               label={(n) => t("Motor {n}", { n })}
               servoLabel={t("Servo")}
             />
@@ -98,14 +100,14 @@ export function MotorsStep() {
               2,
               "todo",
               "Direction",
-              reversedOuts.length ? t("Reversed in the ESC: {list}", { list: reversedOuts.map((o) => `OUT ${o}`).join(", ") }) : t("Spin each motor and compare with the arrows."),
+              reversedOuts.length ? t("Reversed in the ESC: {list}", { list: reversedOuts.map((o) => `SERVO${o}`).join(", ") }) : t("Spin each motor and compare with the arrows."),
               "Check",
               { steps: ["direction"] },
             )}
             {wizRow(
               3,
               arm != null && arm > 0 && (min == null || min > arm) ? "done" : "warn",
-              "Idle",
+              "Idle throttle",
               arm != null ? t("Spin armed {arm} · min {min}", { arm: arm.toFixed(2), min: min != null ? min.toFixed(2) : "—" }) : "—",
               "Set",
               { steps: ["idle"] },
@@ -128,7 +130,7 @@ export function MotorsStep() {
               <div className="ops-field">
                 <span className="ops-field-copy">
                   <b>{t("RPM telemetry (bidirectional DShot)")}</b>
-                  <span>SERVO_BLH_BDMASK · {motorOuts.sort((a, b) => a - b).map((o) => `OUT ${o}`).join(", ")}</span>
+                  <span>SERVO_BLH_BDMASK · {motorOuts.sort((a, b) => a - b).map((o) => `SERVO${o}`).join(", ")}</span>
                 </span>
                 <Switch
                   on={rpmOn}

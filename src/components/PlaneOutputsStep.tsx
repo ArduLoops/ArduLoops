@@ -97,7 +97,7 @@ export function PlaneOutputsStep() {
               </div>
               <PwmBar min={mn} trim={tr} max={mx} live={pwm} />
               <div className="po-mtm"><span>{mn ?? "—"}</span><span>{t("trim {v}", { v: tr ?? "—" })}</span><span>{mx ?? "—"}</span></div>
-              {extraOuts(s.fn, o).length ? <span className="po-also">{t("Also on {list}, listed under Other outputs.", { list: extraOuts(s.fn, o).map((n) => `OUT ${n}`).join(", ") })}</span> : null}
+              {extraOuts(s.fn, o).length ? <span className="po-also">{t("Also on {list}, listed under Other outputs.", { list: extraOuts(s.fn, o).map((n) => `SERVO${n}`).join(", ") })}</span> : null}
               <span className="po-dim">{t(TEST[s.key] ?? "")}</span>
               <div className="po-srv-foot">
                 <span className="po-rev">
@@ -149,7 +149,7 @@ export function PlaneOutputsStep() {
                   frame={qFrame}
                   size={180}
                   marks={Object.fromEntries(qFrame.spots.map((s) => [s.n, liftAt.has(s.n) ? "done" : "pending"]))}
-                  outs={Object.fromEntries(qFrame.spots.filter((s) => liftAt.has(s.n)).map((s) => [s.n, `OUT ${liftAt.get(s.n)}`]))}
+                  outs={Object.fromEntries(qFrame.spots.filter((s) => liftAt.has(s.n)).map((s) => [s.n, `SERVO${liftAt.get(s.n)}`]))}
                   arrows
                   label={(n) => t("Motor {n}", { n })}
                   servoLabel={t("Servo")}

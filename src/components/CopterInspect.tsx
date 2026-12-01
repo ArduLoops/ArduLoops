@@ -22,6 +22,11 @@ import { axisTar, axisView, type Axis } from "../mav/axis";
 import { getLatest } from "../mav/store";
 import { usePicked } from "../mav/view";
 import type { Sample } from "../mav/types";
+import { useSyncExternalStore } from "react";
+import { frameFromParams } from "../lib/motorFrames";
+import { getSetupSnapshot, subscribe } from "../mav/store";
+import { MotorDiagram, motorLevels } from "./MotorDiagram";
+import { useLiveOutputs } from "./OutputSetup";
 
 function liveBits(node: NodeDef, s: Sample, axis: Axis): string {
   if (!node.live?.length) return "";
@@ -75,6 +80,30 @@ function ParamList({ node, axis }: { node: NodeDef; axis: Axis }) {
       {node.gains.map((g) => (
         <ParamRead key={g.key} gain={g} axis={axis} />
       ))}
+    </div>
+  );
+}
+
+/** The mixer's output: each motor's live PWM on the frame drawing. */
+function MotorsLive() {
+  const t = useT();
+  const params = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot).params || {};
+  const live = useLiveOutputs();
+  const frame = frameFromParams(params);
+  if (!frame) return null;
+  return (
+    <div className="mix-live">
+      <MotorDiagram
+        frame={frame}
+        size={180}
+        marks={{}}
+        arrows
+        letters
+        levels={motorLevels(frame, params, live)}
+        label={(n) => t("Motor {n}", { n })}
+        servoLabel={t("Servo")}
+      />
+      <span>{t("Roll and pitch move thrust between sides; yaw between CW and CCW motors.")}</span>
     </div>
   );
 }
@@ -135,6 +164,7 @@ export function CopterInspect({
             </p>
           ) : null}
           <LiveBits node={node} axis={axis} />
+          {node.id === "motors" ? <MotorsLive /> : null}
           <ParamList node={node} axis={axis} />
           {incoming.length ? (
             <div className="io">

@@ -13,6 +13,8 @@ import { CLASS_NAMES, motorFrame, type MotorFrame } from "../lib/motorFrames";
 import { noteUi, sameParam, send as sendCmd, writeParam } from "../mav/cmd";
 import { getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
+import { isSitl } from "../mav/sim";
+import { sitlModel } from "../lib/sitlModels";
 
 const GUIDE = "https://ardupilot.org/copter/docs/frame-type-configuration.html";
 
@@ -102,6 +104,8 @@ export function FrameStep() {
   const [wizard, setWizard] = useState<"class" | "type" | null>(null);
   const armed = useStorePicked((s) => !!s.armed);
   const ready = sample.ok && !armed;
+  const sim = sitlModel("copter", useStorePicked((s) => s.sitl_model));
+  const simOff = sample.ok && isSitl(params) && sim != null && savedCls != null && (sim.params.FRAME_CLASS !== savedCls || sim.params.FRAME_TYPE !== savedType);
 
   const row = (n: number, state: "done" | "warn" | "todo", title: string, detail: string, which: "class" | "type" | null, primary = false) => (
     <div className="ms-wstep">
@@ -117,6 +121,7 @@ export function FrameStep() {
       {sample.ok && savedCls != null && !drawable ? (
         <div className="frs-note warn">{t("Saved: {name} (FRAME_CLASS {n}). This page draws motor-matrix frames; set this one in Params.", { name: CLASS_NAMES[savedCls] ?? "?", n: savedCls })}</div>
       ) : null}
+      {simOff && sim ? <div className="frs-note warn">{t("SITL simulates {model}. The motors here follow FRAME_CLASS and FRAME_TYPE, so they do not match the physics.", { model: sim.label })}</div> : null}
       <div className="ms-top">
         <div className="ms-art fs-art">
           {savedFrame && drawable ? (
@@ -125,6 +130,7 @@ export function FrameStep() {
               size={220}
               marks={Object.fromEntries(savedFrame.spots.map((s) => [s.n, "pending"]))}
               arrows
+              letters
               label={(n) => t("Motor {n}", { n })}
               servoLabel={t("Servo")}
             />
@@ -215,7 +221,7 @@ export function FrameWizard({ start, onClose, fromAssistant }: { start: "class" 
   const left = (
     <div className="sw-art">
       {frame ? (
-        <MotorDiagram frame={frame} size={240} marks={Object.fromEntries(frame.spots.map((s) => [s.n, "pending"]))} arrows label={(n) => t("Motor {n}", { n })} servoLabel={t("Servo")} />
+        <MotorDiagram frame={frame} size={240} marks={Object.fromEntries(frame.spots.map((s) => [s.n, "pending"]))} arrows letters label={(n) => t("Motor {n}", { n })} servoLabel={t("Servo")} />
       ) : <div className="fs-empty">{t("Pick a frame class")}</div>}
       <b>{frame?.title ?? ""}</b>
     </div>

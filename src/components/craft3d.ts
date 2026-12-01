@@ -22,6 +22,15 @@ import {
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 export type CraftVehicle = "plane" | "copter";
+/**
+ * What to draw beyond the vehicle kind. Copter: one entry per arm end (x right, y forward, outermost at 1; `coax` for a
+ * stacked pair). Plane: the surface layout. `key` tells two shapes apart. Without a shape: Quad X, conventional plane.
+ */
+export type CraftShape = {
+  key: string;
+  arms?: { x: number; y: number; coax: boolean }[];
+  layout?: "conventional" | "wing" | "vtail";
+};
 export type CraftViewCam = "rear" | "side" | "top";
 
 export type CraftPose = {
@@ -59,36 +68,53 @@ function addPart(
   root.add(wrap);
 }
 
-function buildPlane(fill: Material, edge: Material): Group {
+function buildPlane(fill: Material, edge: Material, layout: CraftShape["layout"]): Group {
   const g = new Group();
+  if (layout === "wing") {
+    // Flying wing: a short pod, a swept wing in two halves, and winglets.
+    addPart(g, new BoxGeometry(0.16, 0.1, 0.5), fill, edge, 0, 0, -0.06);
+    addPart(g, new ConeGeometry(0.07, 0.2, 6), fill, edge, 0, 0, -0.41, -Math.PI / 2, 0, 0, 35);
+    for (const side of [-1, 1]) {
+      addPart(g, new BoxGeometry(0.86, 0.03, 0.34), fill, edge, side * 0.47, 0.01, 0.06, 0, side * -0.38, 0);
+      addPart(g, new BoxGeometry(0.02, 0.14, 0.16), fill, edge, side * 0.86, 0.07, 0.3);
+    }
+    return g;
+  }
   addPart(g, new BoxGeometry(0.16, 0.14, 1.02), fill, edge, 0, 0, 0.04);
   addPart(g, new ConeGeometry(0.08, 0.28, 6), fill, edge, 0, 0, -0.58, -Math.PI / 2, 0, 0, 35);
   addPart(g, new BoxGeometry(1.72, 0.03, 0.32), fill, edge, 0, 0.01, -0.04);
+  if (layout === "vtail") {
+    for (const side of [-1, 1]) addPart(g, new BoxGeometry(0.34, 0.02, 0.16), fill, edge, side * 0.15, 0.1, 0.48, 0, 0, side * 0.6);
+    return g;
+  }
   addPart(g, new BoxGeometry(0.5, 0.02, 0.16), fill, edge, 0, 0.02, 0.48);
   addPart(g, new BoxGeometry(0.025, 0.28, 0.2), fill, edge, 0, 0.16, 0.46);
   return g;
 }
 
-function buildCopter(fill: Material, edge: Material): Group {
+const QUAD_X = [-1, 1].flatMap((x) => [-1, 1].map((y) => ({ x: x * Math.SQRT1_2, y: y * Math.SQRT1_2, coax: false })));
+
+function buildCopter(fill: Material, edge: Material, shape: CraftShape["arms"]): Group {
   const g = new Group();
+  const arms = shape?.length ? shape : QUAD_X;
+  const reach = 0.57;
+  // Props shrink as arms crowd: neighbours must not overlap.
+  const prop = Math.min(0.18, reach * Math.sin(Math.PI / arms.length) * 0.92);
   addPart(g, new BoxGeometry(0.32, 0.1, 0.36), fill, edge, 0, 0, 0);
   addPart(g, new ConeGeometry(0.07, 0.16, 6), fill, edge, 0, 0, -0.24, -Math.PI / 2, 0, 0, 35);
-  addPart(g, new BoxGeometry(1.12, 0.035, 0.045), fill, edge, 0, 0, 0, 0, Math.PI / 4);
-  addPart(g, new BoxGeometry(1.12, 0.035, 0.045), fill, edge, 0, 0, 0, 0, -Math.PI / 4);
-  const span = 0.4;
-  for (const [x, z] of [
-    [-span, -span],
-    [span, -span],
-    [-span, span],
-    [span, span],
-  ] as const) {
-    addPart(g, new CylinderGeometry(0.18, 0.18, 0.012, 16), fill, edge, x, 0.06, z, 0, 0, 0, 40);
+  for (const a of arms) {
+    const px = a.x * reach;
+    const pz = -a.y * reach;
+    const len = Math.hypot(px, pz);
+    addPart(g, new BoxGeometry(len, 0.035, 0.045), fill, edge, px / 2, 0, pz / 2, 0, Math.atan2(-pz, px));
+    addPart(g, new CylinderGeometry(prop, prop, 0.012, 16), fill, edge, px, 0.06, pz, 0, 0, 0, 40);
+    if (a.coax) addPart(g, new CylinderGeometry(prop, prop, 0.012, 16), fill, edge, px, -0.05, pz, 0, 0, 0, 40);
   }
   return g;
 }
 
-function buildVehicle(vehicle: CraftVehicle, fill: Material, edge: Material): Group {
-  return vehicle === "plane" ? buildPlane(fill, edge) : buildCopter(fill, edge);
+function buildVehicle(vehicle: CraftVehicle, shape: CraftShape | null, fill: Material, edge: Material): Group {
+  return vehicle === "plane" ? buildPlane(fill, edge, shape?.layout) : buildCopter(fill, edge, shape?.arms);
 }
 
 function makeFill(hex: number, opacity: number): MeshLambertMaterial {
@@ -146,7 +172,7 @@ function lookingDown(camera: PerspectiveCamera, controls: OrbitControls): boolea
 }
 
 export type CraftView = {
-  setVehicle: (vehicle: CraftVehicle) => void;
+  setVehicle: (vehicle: CraftVehicle, shape?: CraftShape | null) => void;
   setCam: (cam: CraftViewCam) => void;
   setAlive: (on: boolean) => void;
   setGrounded: (on: boolean) => void;
@@ -197,8 +223,9 @@ export function createCraftView(
   let grounded = false;
   let lastAct: CraftPose = { roll: 0, pitch: 0, yaw: 0 };
   let lastTar: CraftPose = { roll: 0, pitch: 0, yaw: 0 };
-  let act = buildVehicle(vehicle, actFill, actEdge);
-  let tar = buildVehicle(vehicle, tarFill, tarEdge);
+  let shape: CraftShape | null = null;
+  let act = buildVehicle(vehicle, shape, actFill, actEdge);
+  let tar = buildVehicle(vehicle, shape, tarFill, tarEdge);
   tar.scale.setScalar(1.03);
   scene.add(tar, act);
   snapCam(camera, controls, cam);
@@ -229,14 +256,15 @@ export function createCraftView(
   backdrop();
 
   return {
-    setVehicle(next) {
-      if (next === vehicle) return;
+    setVehicle(next, nextShape = null) {
+      if (next === vehicle && (nextShape?.key ?? "") === (shape?.key ?? "")) return;
       vehicle = next;
+      shape = nextShape;
       scene.remove(act, tar);
       disposeTree(act);
       disposeTree(tar);
-      act = buildVehicle(vehicle, actFill, actEdge);
-      tar = buildVehicle(vehicle, tarFill, tarEdge);
+      act = buildVehicle(vehicle, shape, actFill, actEdge);
+      tar = buildVehicle(vehicle, shape, tarFill, tarEdge);
       tar.scale.setScalar(1.03);
       scene.add(tar, act);
       pose();

@@ -1,13 +1,16 @@
 import "./MotorDiagram.css";
 import type { KeyboardEvent } from "react";
-import type { MotorFrame } from "../lib/motorFrames";
+import { motorOfFunction, type MotorFrame } from "../lib/motorFrames";
 
-export type MotorMark = "pending" | "pick" | "current" | "done" | "reversed" | "warn" | "error" | "dim";
+/** `suggest`: the motor the current output already drives; one tap confirms it. `confirmed`: matched by hand, not seen spinning. */
+export type MotorMark = "pending" | "pick" | "suggest" | "confirmed" | "current" | "done" | "reversed" | "warn" | "error" | "dim";
 
 const CX = 110;
 const COLOR: Record<MotorMark, string> = {
   pending: "#3a4552",
   pick: "var(--cyan)",
+  suggest: "var(--ok)",
+  confirmed: "var(--ok)",
   current: "var(--cyan)",
   done: "var(--ok)",
   reversed: "var(--amber)",
@@ -46,12 +49,23 @@ function rotArrows(cx: number, cy: number, r: number, dir: 1 | -1, color: string
   });
 }
 
+/** Pie slice from 12 o'clock, clockwise, `frac` of a full turn. */
+function sector(cx: number, cy: number, r: number, frac: number): string {
+  if (frac >= 0.999) return `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx} ${cy + r} A ${r} ${r} 0 1 1 ${cx} ${cy - r} Z`;
+  const a = frac * 2 * Math.PI;
+  const ex = cx + r * Math.sin(a);
+  const ey = cy - r * Math.cos(a);
+  return `M ${cx} ${cy} L ${cx} ${cy - r} A ${r} ${r} 0 ${frac > 0.5 ? 1 : 0} 1 ${ex} ${ey} Z`;
+}
+
 export function MotorDiagram({
   frame,
   size,
   marks,
   arrows = false,
   outs,
+  letters = false,
+  levels,
   onPick,
   label,
   servoLabel,
@@ -60,8 +74,12 @@ export function MotorDiagram({
   size: number;
   marks: Record<number, MotorMark>;
   arrows?: boolean;
-  /** Output label under the motor number, e.g. "OUT 3" or "OUT 3·4". */
+  /** Output label under the motor number, e.g. "SERVO3" or "SERVO3·4". */
   outs?: Record<number, string>;
+  /** Motor Test letter on each motor: A, B, C… in ArduPilot's test order (clockwise from the front). */
+  letters?: boolean;
+  /** Live output per motor, 0…1 of the PWM range. Drawn as a ring arc and a pie slice. */
+  levels?: Record<number, number | null>;
   onPick?: (n: number) => void;
   label: (n: number) => string;
   servoLabel: string;
@@ -84,6 +102,7 @@ export function MotorDiagram({
     return { spot, x: ax + Math.cos(a) * d, y: ay + Math.sin(a) * d };
   });
   const servoY = CX + reach + mr + 3;
+  const lr = mr >= 15 ? 6.5 : 5.5;
   const keyPick = (ev: KeyboardEvent, num: number) => {
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
@@ -101,11 +120,14 @@ export function MotorDiagram({
         const mark = marks[spot.n] ?? "pending";
         const color = COLOR[mark];
         const thin = mark === "pending" || mark === "pick" || mark === "dim";
+        const dashed = mark === "pick" || mark === "suggest";
         const out = outs?.[spot.n];
         const showOut = out != null && mr >= 15;
         const fs = mr >= 18 ? 15 : mr >= 15 ? 13 : 10;
         const text = mark === "pending" ? "var(--ink)" : mark === "dim" ? "var(--dim)" : color;
         const pickable = !!onPick && mark !== "dim";
+        const raw = levels?.[spot.n];
+        const level = raw == null || mark === "dim" ? null : Math.min(1, Math.max(0, raw));
         return (
           <g
             key={spot.n}
@@ -126,16 +148,22 @@ export function MotorDiagram({
               cx={x}
               cy={y}
               r={mr}
-              fill={mark === "pick" ? "#0f2230" : "#141a22"}
+              fill={mark === "pick" ? "#0f2230" : mark === "suggest" ? "#10241a" : "#141a22"}
               stroke={color}
               strokeWidth={thin ? 1.5 : 2.5}
-              strokeDasharray={mark === "pick" ? "4 3" : undefined}
+              strokeDasharray={dashed ? "4 3" : undefined}
             />
+            {level != null ? (
+              <g className="mw-level" aria-hidden="true">
+                {level > 0.02 ? <path d={sector(x, y, mr - 2, level)} fill="var(--cyan)" fillOpacity={0.45} /> : null}
+                <circle cx={x} cy={y} r={mr} fill="none" stroke="var(--cyan)" strokeWidth={3} pathLength={100} strokeDasharray={`${level * 100} 100`} transform={`rotate(-90 ${x} ${y})`} />
+              </g>
+            ) : null}
             <text x={x} y={showOut ? y + 1.5 : y + fs * 0.35} textAnchor="middle" fontSize={fs} fontWeight={700} fill={text}>
               {spot.n}
             </text>
             {showOut ? (
-              <text x={x} y={y + mr * 0.55} textAnchor="middle" fontSize={6.5} fill="var(--dim)" className="mw-mono">
+              <text x={x} y={y + mr * 0.55} textAnchor="middle" fontSize={6.5} fontWeight={600} fill="var(--dim)">
                 {out}
               </text>
             ) : null}
@@ -150,6 +178,20 @@ export function MotorDiagram({
               >
                 {spot.layer === "top" ? "T" : "B"}
               </text>
+            ) : null}
+            {letters && spot.test > 0 ? (
+              <g className="mw-letter">
+                <circle cx={x - mr * 0.72} cy={y - mr * 0.72} r={lr} fill="#141a22" stroke="var(--cyan)" strokeWidth={1.2} />
+                <text x={x - mr * 0.72} y={y - mr * 0.72 + lr * 0.42} textAnchor="middle" fontSize={lr * 1.25} fontWeight={700} fill="var(--cyan)">
+                  {String.fromCharCode(64 + spot.test)}
+                </text>
+              </g>
+            ) : null}
+            {mark === "confirmed" && mr >= 15 ? (
+              <g>
+                <circle cx={x + mr * 0.72} cy={y - mr * 0.72} r={7} fill="#141a22" stroke={color} strokeWidth={1.5} />
+                <path d={`M ${x + mr * 0.72 - 3} ${y - mr * 0.72 + 0.2} l 2 2 l 4 -4.4`} stroke={color} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+              </g>
             ) : null}
             {(mark === "done" || mark === "reversed") && mr >= 15 ? (
               <g>
@@ -174,4 +216,25 @@ export function MotorDiagram({
       ) : null}
     </svg>
   );
+}
+
+/**
+ * Each motor's live output as 0…1, from SERVO_OUTPUT_RAW on the output that carries it. The range is MOT_PWM_MIN/MAX,
+ * or 1000–2000 µs when those are 0 (ArduPilot then uses the throttle channel range, usually the same).
+ */
+export function motorLevels(frame: MotorFrame, params: Record<string, number>, live: (number | null)[]): Record<number, number | null> {
+  const lo = params.MOT_PWM_MIN > 0 ? params.MOT_PWM_MIN : 1000;
+  const hi = params.MOT_PWM_MAX > lo ? params.MOT_PWM_MAX : 2000;
+  const out: Record<number, number | null> = {};
+  for (const s of frame.spots) {
+    let pwm: number | null = null;
+    for (let o = 1; o <= live.length; o += 1) {
+      if (motorOfFunction(params[`SERVO${o}_FUNCTION`] ?? 0) === s.n) {
+        pwm = live[o - 1];
+        break;
+      }
+    }
+    out[s.n] = pwm == null ? null : (pwm - lo) / (hi - lo);
+  }
+  return out;
 }

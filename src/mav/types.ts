@@ -144,6 +144,8 @@ export type Sample = {
   sitl_lan?: string;
   /** "native" or "wasm" for the SITL this app started. */
   sitl_engine?: string;
+  /** SITL physics model: "plane", or a copter frame such as "x". */
+  sitl_model?: string;
   /** SITL builds this app can start, the default first. */
   sitl_engines?: string[];
 };
@@ -222,6 +224,8 @@ export type Cmd =
       home: string;
       speedup: number;
       engine?: "native" | "wasm";
+      /** Copter physics model (`-M`). */
+      model?: string;
     }
   | { op: "sitl_stop" };
 

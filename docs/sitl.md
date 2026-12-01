@@ -4,6 +4,8 @@
 
 ![SITL rail. Choose copter or plane, then Start. Home and speed-up sit under that.](sitl.png)
 
+The buttons under the vehicle pick the physics: Quad +, X, BF X, Hexa +, Hexa X, or Octa + for a copter; conventional, flying wing, or V-tail for a plane. The physics is fixed at **Start**. Parameters do not change it. A fresh EEPROM gets the matching FRAME_CLASS and FRAME_TYPE, or the matching surface outputs, and **Init** writes them over the stand dump. When the saved frame or surfaces differ from the physics, the Frame or Airframe step says so.
+
 What **Start** launches depends on the machine:
 
 | OS | What runs |

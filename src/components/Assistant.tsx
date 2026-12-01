@@ -396,7 +396,7 @@ function MotorFlow({ t, p }: { t: (k: string, vars?: Record<string, string | num
   const scope = wizardScope(p.payload);
   if (!scope) return null;
   const on = scope.motors?.length ? ` · ${scope.motors.map((n) => `M${n}`).join(", ")}` : "";
-  const name = { order: t("Order"), direction: t("Direction"), idle: t("Idle") };
+  const name = { order: t("Order"), direction: t("Direction"), idle: t("Idle throttle") };
   const steps = scope.steps?.length ? scope.steps : (["order", "direction"] as const);
   const chips = [t("Safety check"), ...steps.map((s) => (s === "idle" ? name.idle : `${name[s]}${on}`)), t("Done")];
   return (

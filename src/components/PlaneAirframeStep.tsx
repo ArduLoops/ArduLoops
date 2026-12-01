@@ -12,6 +12,8 @@ import { LAYOUT_NAMES, OUTPUTS, classifyLayout, outputPlan, surfacesFor, type La
 import { noteUi, sameParam, send as sendCmd, writeParam } from "../mav/cmd";
 import { getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
+import { isSitl } from "../mav/sim";
+import { sitlModel } from "../lib/sitlModels";
 
 const GUIDE = "https://ardupilot.org/plane/docs/servo-functions.html";
 
@@ -111,7 +113,7 @@ function AirframeArt({ kind, rows }: { kind: LayoutKind | null; rows: PlanRow[] 
       <PlaneMark kind={kind} large />
       {rows.flatMap((row) => (TAG_AT[row.key] ?? []).map(([x, y], i) => (
         <g key={`${row.key}${i}`} className={`pas-tag${row.out == null ? " missing" : row.changed ? " changed" : ""}`}>
-          <title>{`${t(row.title)} · ${row.out != null ? `OUT ${row.out}` : t("no output")}`}</title>
+          <title>{`${t(row.title)} · ${row.out != null ? `SERVO${row.out}` : t("no output")}`}</title>
           <circle cx={x} cy={y} r="6.5" />
           <text x={x} y={y + 2.6}>{row.out ?? "—"}</text>
         </g>
@@ -151,6 +153,8 @@ export function PlaneAirframeStep() {
   // The setup view can show a plane while the link is a copter: write only to a plane.
   const plane = sample.ok && sample.frame === "plane";
   const ready = plane && !armed && !loading;
+  const sim = sitlModel("plane", useStorePicked((s) => s.sitl_model));
+  const simOff = plane && !loading && isSitl(params) && sim?.layout != null && saved !== sim.layout;
 
   const qNow = num(params, "Q_ENABLE");
   const qClsNow = num(params, "Q_FRAME_CLASS");
@@ -162,7 +166,7 @@ export function PlaneAirframeStep() {
   const surfacesLine = !plane || loading ? t("How the surfaces are laid out")
     : saved == null ? t("No surface is on an output yet.")
       : saved === "other" ? t("Not one of the three layouts · set output by output on the Outputs step")
-        : `${t(LAYOUT_NAMES[saved])} · ${rows.filter((r) => r.key !== "throttle").map((r) => `${t(r.title)} ${r.out != null ? `OUT ${r.out}` : "—"}`).join(", ")}`;
+        : `${t(LAYOUT_NAMES[saved])} · ${rows.filter((r) => r.key !== "throttle").map((r) => `${t(r.title)} ${r.out != null ? `SERVO${r.out}` : "—"}`).join(", ")}`;
   const liftLine = !plane ? t("Whether it takes off like a copter")
     : qNow == null ? t("This firmware has no QuadPlane support.")
     : !qNow ? t("Plane only · Q_ENABLE 0")
@@ -173,10 +177,11 @@ export function PlaneAirframeStep() {
     <div className="frs">
       {!plane ? <div className="frs-note info">{t("Connect a plane to read its outputs.")}</div> : null}
       {loading ? <div className="frs-note info">{t("Reading parameters from the board ({n}). The layout shows when they have all arrived.", { n: loading })}</div> : null}
+      {simOff && sim ? <div className="frs-note warn">{t("SITL simulates {model}. The surfaces here follow SERVOn_FUNCTION, so they do not match the physics.", { model: t(sim.label) })}</div> : null}
       <div className="ms-top">
         <div className="ms-art fs-art">
           <AirframeArt kind={plane && !loading ? saved : null} rows={rows} />
-          <span>{plane && !loading && saved && saved !== "other" ? `${t(LAYOUT_NAMES[saved])} · ${rows.filter((r) => r.out != null).map((r) => `OUT ${r.out}`).sort().join(", ")}` : ""}</span>
+          <span>{plane && !loading && saved && saved !== "other" ? `${t(LAYOUT_NAMES[saved])} · ${rows.filter((r) => r.out != null).map((r) => `SERVO${r.out}`).sort().join(", ")}` : ""}</span>
         </div>
         <div className="ms-cards">
           <div className="ms-card">
@@ -364,7 +369,7 @@ export function AirframeWizard({ start, onClose, fromAssistant }: { start: "surf
           <div className="pas-omap">
             {[...plan.rows].sort((a, b) => (a.out ?? 99) - (b.out ?? 99)).map((row) => (
               <div key={row.key} className={`pas-orow${row.changed ? " changed" : ""}${row.out == null ? " missing" : ""}`}>
-                <span className="pas-out">{row.out != null ? `OUT ${row.out}` : "—"}</span>
+                <span className="pas-out">{row.out != null ? `SERVO${row.out}` : "—"}</span>
                 <b>{t(row.title)}</b>
                 <span className="pas-fn">{row.changed && row.from != null ? `${row.from} → ` : ""}{row.fn}</span>
                 <span className="pas-ok" aria-hidden="true">{row.out == null ? "!" : row.changed ? "•" : "✓"}</span>
@@ -372,7 +377,7 @@ export function AirframeWizard({ start, onClose, fromAssistant }: { start: "surf
             ))}
             {plan.cleared.length ? (
               <div className="pas-orow changed">
-                <span className="pas-out">{plan.cleared.map((o) => `OUT ${o}`).join(", ")}</span>
+                <span className="pas-out">{plan.cleared.map((o) => `SERVO${o}`).join(", ")}</span>
                 <b>{t("Freed")}</b>
                 <span className="pas-fn">→ 0</span>
                 <span className="pas-ok" aria-hidden="true">•</span>

@@ -171,8 +171,8 @@ export function MotorWizard() {
           <div className="mw-entry-rows">
             <div className="mw-sr head"><b>{frame.title}</b></div>
             {row(matched === frame.spots.length ? "ok" : "warn", t("Outputs"), t("{n} of {total} matched", { n: matched, total: frame.spots.length }))}
-            {row("", t("Reversed in ESC"), reversed.length ? reversed.map((ch) => `OUT ${ch}`).join(", ") : t("None"))}
-            {row("", t("Idle"), arm != null ? `${Math.round(arm * 100)}%` : "—")}
+            {row("", t("Reversed in ESC"), reversed.length ? reversed.map((ch) => `SERVO${ch}`).join(", ") : t("None"))}
+            {row("", t("Idle throttle"), arm != null ? `${Math.round(arm * 100)}%` : "—")}
             {row(safetyOn ? "warn" : "ok", t("Safety switch"), safetyOn ? t("Required") : t("Off"))}
           </div>
         </div>
@@ -434,7 +434,7 @@ export function ServoWizard({ onDone }: { onDone?: (measures: WizardMeasures) =>
           return (
             <div key={surface.title} className="wiz-slot">
               <b>{t(surface.title)}</b>
-              <span>{surface.output ? t("Output {n}", { n: surface.output }) : t("Not on an output yet.")}</span>
+              <span>{surface.output ? `SERVO${surface.output}` : t("Not on an output yet.")}</span>
               {surface.output ? (
                 <button type="button" className={on ? "wiz-card on" : "wiz-card"} onClick={() => setFlip((all) => ({ ...all, [surface.title]: !on }))}>
                   <b>{on ? t("Reverse") : t("Normal")}</b>

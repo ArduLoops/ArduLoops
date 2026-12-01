@@ -42,6 +42,13 @@
   .sim-pick button:disabled:hover { background: var(--sunk); }
   .sim-pick button:disabled:not(.on):not(.live):not(.busy) { opacity: 0.42; color: var(--dim); }
   .sim-pick svg { width: 100%; height: 52px; display: block; }
+  .sim-models { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 0 0 8px; }
+  .sim-models button {
+    margin: 0; padding: 4px 2px; font-size: 11px; line-height: 1.15; white-space: normal; overflow-wrap: anywhere;
+    background: var(--sunk); color: var(--dim); box-shadow: inset 0 0 0 1px var(--btn); filter: none;
+  }
+  .sim-models button.on { color: var(--ink); box-shadow: inset 0 0 0 1px var(--cyan); }
+  .sim-models button:disabled:not(.on) { opacity: 0.42; }
   .sim-pick b { font-size: 11px; font-weight: 650; letter-spacing: 0.02em; }
   .sim-pick .pip {
     position: absolute; top: 6px; right: 6px;
@@ -168,6 +175,8 @@
   /* Base button states (styles/buttons.css) are in a lower layer now; these keep the ones that used to win here. */
   button:where(.sim-pick button).hot { background: #6b2424; }
   button:where(.sim-pick button:hover):disabled:hover { background: var(--btn); }
+  button:where(.sim-models button):hover:not(:disabled) { background: #12161c; color: var(--ink); }
+  button:where(.sim-models button):disabled:hover { background: var(--sunk); }
   .srow { display: grid; grid-template-columns: 16px 1fr 46px; align-items: center;
     gap: 8px; margin: 4px 0; font-size: 12px; color: var(--dim); }
   .srow b { font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 650;

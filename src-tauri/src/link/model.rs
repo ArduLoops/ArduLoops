@@ -312,6 +312,9 @@ pub struct Sample {
     /// "native" or "wasm" for the SITL this app started.
     #[serde(default)]
     pub sitl_engine: String,
+    /// SITL physics model (`-M`): "plane", or a copter frame such as "x" or "hexa".
+    #[serde(default)]
+    pub sitl_model: String,
     /// SITL builds this app can start, the default first.
     #[serde(default)]
     pub sitl_engines: Vec<String>,
@@ -422,6 +425,7 @@ impl Sample {
             sitl_rss_mb: 0.0,
             sitl_lan: String::new(),
             sitl_engine: String::new(),
+            sitl_model: String::new(),
             sitl_engines: Vec::new(),
             logs: Vec::new(),
             log_list_expected: None,
@@ -594,6 +598,9 @@ pub enum Cmd {
         /// "native", "wasm", or empty for the platform default.
         #[serde(default)]
         engine: String,
+        /// Copter physics model; empty or unknown is "+".
+        #[serde(default)]
+        model: String,
     },
     #[serde(rename = "sitl_stop")]
     SitlStop,

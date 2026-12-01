@@ -16,7 +16,7 @@ export function pnum(params: Record<string, number>, name: string): number | nul
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** Live output PWM, OUT 1 first; null until SERVO_OUTPUT_RAW arrives. */
+/** Live output PWM, SERVO1 first; null until SERVO_OUTPUT_RAW arrives. */
 export function useLiveOutputs(): (number | null)[] {
   return useStorePicked(
     (s) => Array.from({ length: OUTPUTS }, (_, i) => {
@@ -298,7 +298,7 @@ export function OutputPicker({ vehicle, draft, out, label }: { vehicle: "copter"
       {Array.from({ length: OUTPUTS }, (_, i) => i + 1).map((o) => {
         const fn = draft.value(`SERVO${o}_FUNCTION`);
         const what = o === out || fn == null ? "" : Math.round(fn) === 0 ? ` · ${t("free")}` : ` · ${functionName(vehicle, Math.round(fn))}`;
-        return <option key={o} value={o}>{`OUT ${o}${what}`}</option>;
+        return <option key={o} value={o}>{`SERVO${o}${what}`}</option>;
       })}
     </select>
   );
@@ -353,7 +353,7 @@ export function OutputsTable({
   return (
     <div className="ops-table" role="table">
       <div className="ops-tr head" role="row">
-        <span>{t("Out")}</span><span>{t("Function")}</span><span>{t("Min / trim / max")}</span><span>{t("Live")}</span><span>{t("Rev")}</span>
+        <span>{t("Output")}</span><span>{t("Function")}</span><span>{t("Min / trim / max")}</span><span>{t("Live")}</span><span>{t("Rev")}</span>
       </div>
       {shown.map((o) => {
         const fn = fnOf(o) as number;
@@ -362,7 +362,7 @@ export function OutputsTable({
           const cell = locked(o, fn);
           return (
             <div key={o} className="ops-tr motor" role="row">
-              <span className="ops-out">OUT {o}</span>
+              <span className="ops-out">SERVO{o}</span>
               <span className="ops-locked">{cell.name}</span>
               <span className="ops-spin">{cell.spin}</span>
               <span className="ops-live"><PwmBar min={val(`SERVO${o}_MIN`)} trim={null} max={val(`SERVO${o}_MAX`)} live={pwm} small />{pwm ?? "—"}<RpmTag rpm={rpm[o - 1]} /></span>
@@ -374,8 +374,8 @@ export function OutputsTable({
         const rev = val(`SERVO${o}_REVERSED`);
         return (
           <div key={o} className="ops-tr" role="row">
-            <span className="ops-out">OUT {o}</span>
-            <select aria-label={t("Function of OUT {n}", { n: o })} value={fn} onChange={(e) => draft.set(`SERVO${o}_FUNCTION`, Number(e.target.value))}>
+            <span className="ops-out">SERVO{o}</span>
+            <select aria-label={t("Function of SERVO{n}", { n: o })} value={fn} onChange={(e) => draft.set(`SERVO${o}_FUNCTION`, Number(e.target.value))}>
               {options.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
             </select>
             <span className="ops-mtm">
@@ -398,16 +398,16 @@ export function OutputsTable({
               })}
             </span>
             <span className="ops-live"><PwmBar min={val(`SERVO${o}_MIN`)} trim={val(`SERVO${o}_TRIM`)} max={val(`SERVO${o}_MAX`)} live={pwm} small />{pwm ?? "—"}<RpmTag rpm={rpm[o - 1]} /></span>
-            <span>{rev != null ? <Switch on={rev === 1} label={t("Reverse OUT {n}", { n: o })} onChange={(on) => draft.set(`SERVO${o}_REVERSED`, on ? 1 : 0)} /> : null}</span>
+            <span>{rev != null ? <Switch on={rev === 1} label={t("Reverse SERVO{n}", { n: o })} onChange={(on) => draft.set(`SERVO${o}_REVERSED`, on ? 1 : 0)} /> : null}</span>
           </div>
         );
       })}
       {free.length ? (
         <div className="ops-tr free" role="row">
           <select className="ops-pick" aria-label={t("Free output")} value={slot} onChange={(e) => setTarget(Number(e.target.value))}>
-            {free.map((o) => <option key={o} value={o}>OUT {o}</option>)}
+            {free.map((o) => <option key={o} value={o}>SERVO{o}</option>)}
           </select>
-          <select aria-label={t("Function of OUT {n}", { n: slot })} value={0} onChange={(e) => { draft.set(`SERVO${slot}_FUNCTION`, Number(e.target.value)); setTarget(null); }}>
+          <select aria-label={t("Function of SERVO{n}", { n: slot })} value={0} onChange={(e) => { draft.set(`SERVO${slot}_FUNCTION`, Number(e.target.value)); setTarget(null); }}>
             <option value={0}>{t("Choose…")}</option>
             {list.filter(([v]) => v > 0).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
           </select>

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { runtimeLabParams } from "../mav/labInit";
+import { DEFAULT_SITL_MODEL, SITL_MODELS, sitlModel } from "../lib/sitlModels";
 import { send } from "../mav/cmd";
 import { SITL_LINK } from "../mav/link";
 import {
@@ -114,6 +115,8 @@ type SitlPrefs = {
   speedup: number;
   /** Unset: the app's default build (first of `sitl_engines`). */
   engine?: SitlEngine;
+  /** Physics model per vehicle, one of SITL_MODELS. */
+  models: Record<"copter" | "plane", string>;
 };
 
 function loadSitlPrefs(): SitlPrefs {
@@ -124,9 +127,13 @@ function loadSitlPrefs(): SitlPrefs {
     const home = typeof raw.home === "string" && raw.home.trim() ? raw.home.trim() : DEFAULT_HOME;
     const speedup = Math.min(10, Math.max(1, Math.round(Number(raw.speedup) || 1)));
     const engine: SitlEngine | undefined = raw.engine === "wasm" || raw.engine === "native" ? raw.engine : undefined;
-    return { vehicle, wipe, home, speedup, engine };
+    const models = {
+      copter: sitlModel("copter", raw.models?.copter)?.model ?? DEFAULT_SITL_MODEL.copter,
+      plane: sitlModel("plane", raw.models?.plane)?.model ?? DEFAULT_SITL_MODEL.plane,
+    };
+    return { vehicle, wipe, home, speedup, engine, models };
   } catch {
-    return { vehicle: "copter", wipe: false, home: DEFAULT_HOME, speedup: 1 };
+    return { vehicle: "copter", wipe: false, home: DEFAULT_HOME, speedup: 1, models: { ...DEFAULT_SITL_MODEL } };
   }
 }
 
@@ -145,6 +152,7 @@ export function startSitl(vehicle: "copter" | "plane"): void {
     home: prefs.home,
     speedup: prefs.speedup,
     engine: prefs.engine,
+    model: prefs.models[prefs.vehicle],
   });
 }
 
@@ -246,7 +254,8 @@ function sitlLine(sample: Sample, t: (key: string, vars?: Record<string, string 
     const hb = sample.frame === "plane" || sample.frame === "copter" ? sample.frame : "";
     if (sample.ok && hb === vehicle) {
       const wasm = sample.sitl_engine === "wasm" ? " · WASM" : "";
-      return t("Running {vehicle} · tcp 5770", { vehicle: t(vehicle) }) + wasm + load;
+      const model = sitlModel(vehicle, sample.sitl_model);
+      return t("Running {vehicle} · tcp 5770", { vehicle: t(vehicle) }) + (model ? ` · ${vehicle === "plane" ? t(model.label) : model.label}` : "") + wasm + load;
     }
     return t("Waiting for HEARTBEAT on 5770") + load;
   }
@@ -290,6 +299,7 @@ function SitlLaunch({
       home: prefs.home,
       speedup: prefs.speedup,
       engine,
+      model: prefs.models[prefs.vehicle],
     });
     addLog(t("Start") + " · " + t(prefs.vehicle) + (engine === "wasm" ? " · WASM" : ""), "cmd");
   }
@@ -369,6 +379,8 @@ function SitlLaunch({
     }
     const vehicle = sample.frame === "plane" ? "plane" : "copter";
     const params = runtimeLabParams(vehicle);
+    // The stand dump is a Quad X or a conventional plane. On SITL the frame and outputs follow the physics model.
+    Object.assign(params, sitlModel(vehicle, sample.sitl_model)?.params);
     send({ op: "init", params });
     addLog(
       t("Init · {n} parameters · {vehicle}", {
@@ -399,6 +411,16 @@ function SitlLaunch({
               {live || spin ? <span className="pip" aria-hidden="true" /> : null}
               <SitlThumb kind={v} />
               <b>{t(v)}</b>
+            </button>
+          );
+        })}
+      </div>
+      <div className="sim-models" role="group" aria-label={t("Physics")} title={t("What SITL simulates. Parameters do not change it.")}>
+        {SITL_MODELS[prefs.vehicle].map((m) => {
+          const on = prefs.models[prefs.vehicle] === m.model;
+          return (
+            <button key={m.model} type="button" className={on ? "on" : undefined} aria-pressed={on} disabled={busy || running} onClick={() => setPref({ models: { ...prefs.models, [prefs.vehicle]: m.model } })}>
+              {prefs.vehicle === "plane" ? t(m.label) : m.label}
             </button>
           );
         })}

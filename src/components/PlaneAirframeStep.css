@@ -48,7 +48,7 @@
   .pas-orow b { flex: 1; font-size: 13px; font-weight: 600; }
   .pas-orow.changed { border-color: #1f5a73; background: var(--cyan-bg); }
   .pas-orow.missing { border-color: #5a2a2c; }
-  .pas-out { width: 92px; color: var(--ink-2); font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 11px; }
+  .pas-out { width: 92px; color: var(--ink-2); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .pas-fn { color: var(--dim); font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 11px; }
   .pas-orow.changed .pas-fn { color: var(--cyan); }
   .pas-ok { width: 14px; text-align: center; color: var(--ok); font-weight: 700; }
