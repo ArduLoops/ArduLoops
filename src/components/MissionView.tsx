@@ -1,5 +1,5 @@
 import "./MissionView.css";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type KeyboardEvent as ReactKeyboardEvent, type CSSProperties } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { noteUi, readMission, send, uploadMission } from "../mav/cmd";
@@ -9,23 +9,34 @@ import { usePicked, useVehicle } from "../mav/view";
 import { setScreenView, type MissionDetail } from "../lib/setupView";
 import { WorkspaceTabs, type WorkspaceId } from "./WorkspaceTabs";
 import { MissionEditor, actBadge, actText, type ActState } from "./MissionEditor";
+import { ACT_ICON, actGroup } from "./actIcons";
 import {
   ACTS,
   MAX_POINTS,
   boardToPlan,
   buildMission,
+  cleanAct,
   cleanPoint,
   endsHome,
+  flownLegs,
+  flownPath,
+  onAgentMissionUpload,
   sameMission,
   type BoardItem,
+  type Act,
   type Built,
   type Finish,
   type LatLon,
   type Plan,
   type Pt,
   type SeqRole,
+  type Vehicle,
 } from "../lib/missionPlan";
 import { hookMissionRun, onMissionItem, resetMissionRun, startedAt } from "../lib/missionRun";
+
+const SIDE_W_KEY = "arduloops_mission_side_w";
+const SIDE_W_MIN = 200;
+const SIDE_W_MAX = 480;
 
 const M_PER_DEG = 111_320;
 const TRAIL_CAP = 700;
@@ -637,10 +648,6 @@ function altMax(vehicle: string): number {
   return vehicle === "plane" ? 400 : 120;
 }
 
-function clampAlt(n: number, vehicle: string): number {
-  return Math.min(altMax(vehicle), Math.max(2, Math.round(n)));
-}
-
 function loadPlan(vehicle: "copter" | "plane"): Plan {
   const alt = vehicle === "plane" ? 60 : 20;
   try {
@@ -648,12 +655,17 @@ function loadPlan(vehicle: "copter" | "plane"): Plan {
     const points = Array.isArray(raw.points)
       ? (raw.points as unknown[]).map((pt) => cleanPoint(pt, vehicle)).filter((pt): pt is Pt => pt != null).slice(0, MAX_POINTS)
       : [];
+    const pre = Array.isArray(raw.pre) ? (raw.pre as unknown[]).map((a) => cleanAct(a, vehicle)).filter((a): a is Act => a != null) : [];
     const nextAlt = Number(raw.alt);
-    return {
+    const plan: Plan = {
       points,
-      alt: Number.isFinite(nextAlt) && nextAlt > 0 ? clampAlt(nextAlt, vehicle) : alt,
-      finish: raw.finish === "loiter" ? "loiter" : "rtl",
+      alt: Number.isFinite(nextAlt) && nextAlt > 0 && nextAlt <= 10_000 ? nextAlt : alt,
+      finish: raw.finish === "loiter" || raw.finish === "none" ? raw.finish : "rtl",
     };
+    if (pre.length) plan.pre = pre;
+    if (raw.takeoff === false) plan.takeoff = false;
+    else if (raw.takeoff && Number.isFinite(Number(raw.takeoff.p1))) plan.takeoff = { p1: Number(raw.takeoff.p1) };
+    return plan;
   } catch {
     return { points: [], alt, finish: "rtl" };
   }
@@ -979,7 +991,7 @@ export function MissionView({
       const role = on ? b?.roles[seq] : undefined;
       if (role?.role !== "act") return;
       const act = pl.points[role.point]?.acts?.[role.act];
-      if (act) addLog(t("Point {n}: {what}", { n: role.point + 1, what: actText(act, t) }), "ok");
+      if (act) addLog(t("Point {n}: {what}", { n: role.point + 1, what: actText(act, t, vehicle) }), "ok");
       setTick((n) => n + 1);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1000,6 +1012,26 @@ export function MissionView({
     }, 1500);
     return () => window.clearTimeout(id);
   }, [pose.ok]);
+  // After the assistant uploads a mission the user approved, the editor follows the board.
+  const agentLoad = useRef<(items: BoardItem[]) => void>(() => {});
+  agentLoad.current = (items) => {
+    setBoardMission(items);
+    const { plan: next, skipped } = boardToPlan(items, vehicle, plan.alt);
+    setPlan(next);
+    setAltText(String(next.alt));
+    setSel(null);
+    if (skipped) say(t("{n} items this screen does not edit were left out.", { n: skipped }), true);
+    else say(t("Loaded the mission the assistant uploaded."), false);
+  };
+  useEffect(
+    () =>
+      onAgentMissionUpload(() => {
+        void readMission().then((r) => {
+          if ("items" in r) agentLoad.current(r.items);
+        });
+      }),
+    [],
+  );
   useEffect(() => {
     if (pose.mode !== "AUTO") return;
     const id = window.setInterval(() => setTick((n) => n + 1), 1000);
@@ -1211,20 +1243,62 @@ export function MissionView({
   async function onUpload() {
     if (!origin || busy) return;
     setBusy(true);
-    const b = buildMission(origin, { ...plan, alt: clampAlt(plan.alt, vehicle) }, vehicle);
+    const b = buildMission(origin, plan, vehicle);
     const err = await uploadMission(b.items);
     if (!err) {
       resetMissionRun();
       // Read it back: the plan counts as on board only once the vehicle returns the same items.
       const got = await readBack();
       setBusy(false);
-      if (got && !sameMission(b.items, got)) say(t("The board returned a different mission."), true);
+      if (got && !sameMission(b.items, got, vehicle)) say(t("The board returned a different mission."), true);
       else say("Mission uploaded", false);
       return;
     }
     setBusy(false);
     say(err, true);
   }
+
+  // The erase button asks once more, then forgets after a few seconds.
+  const [eraseArmed, setEraseArmed] = useState(false);
+  // The side panel's width: drag the line between the map and the panel; kept between visits.
+  const [sideW, setSideW] = useState(() => {
+    const v = Number(localStorage.getItem(SIDE_W_KEY));
+    return v >= SIDE_W_MIN && v <= SIDE_W_MAX ? v : 240;
+  });
+  function dragSide(e: ReactPointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const x0 = e.clientX;
+    const w0 = sideW;
+    let w = w0;
+    const move = (ev: PointerEvent) => {
+      w = Math.round(Math.min(SIDE_W_MAX, Math.max(SIDE_W_MIN, w0 + x0 - ev.clientX)));
+      setSideW(w);
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      localStorage.setItem(SIDE_W_KEY, String(w));
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  function nudgeSide(e: ReactKeyboardEvent<HTMLDivElement>) {
+    const d = e.key === "ArrowLeft" ? 16 : e.key === "ArrowRight" ? -16 : 0;
+    if (!d) return;
+    e.preventDefault();
+    const w = Math.min(SIDE_W_MAX, Math.max(SIDE_W_MIN, sideW + d));
+    setSideW(w);
+    localStorage.setItem(SIDE_W_KEY, String(w));
+  }
+  useEffect(() => {
+    if (!eraseArmed) return;
+    const id = window.setTimeout(() => setEraseArmed(false), 4000);
+    return () => window.clearTimeout(id);
+  }, [eraseArmed]);
 
   async function onErase() {
     if (!pose.ok || busy) return;
@@ -1245,8 +1319,8 @@ export function MissionView({
   function onLoadBoard() {
     if (!boardMission) return;
     const { plan: next, skipped } = boardToPlan(boardMission, vehicle, plan.alt);
-    setPlan({ ...next, alt: clampAlt(next.alt, vehicle) });
-    setAltText(String(clampAlt(next.alt, vehicle)));
+    setPlan(next);
+    setAltText(String(next.alt));
     setSel(null);
     if (skipped) say(t("{n} items this screen does not edit were left out.", { n: skipped }), true);
   }
@@ -1270,9 +1344,10 @@ export function MissionView({
   const offHot = (offM ?? 0) > 2;
   const hdg = pose.hdg == null ? null : ((Math.round(pose.hdg) % 360) + 360) % 360;
   const noteText = note ? (KNOWN.has(note) ? t(note) : note) : null;
-  const route = [origin, ...plan.points, endsHome(plan) ? origin : null].filter(isLat);
-  const built = origin ? buildMission(origin, { ...plan, alt: clampAlt(plan.alt, vehicle) }, vehicle) : null;
-  const synced = !!(built && boardMission && sameMission(built.items, boardMission));
+  // Spline legs are drawn as the curve ArduCopter flies; straight legs stay straight.
+  const route = origin ? flownPath(origin, plan) : plan.points.filter(isLat);
+  const built = origin ? buildMission(origin, plan, vehicle) : null;
+  const synced = !!(built && boardMission && sameMission(built.items, boardMission, vehicle));
   builtRef.current = { built, plan, synced };
   const livePoint = (() => {
     if (!synced || !built || pose.mode !== "AUTO" || pose.wpSeq == null) return null;
@@ -1363,7 +1438,36 @@ export function MissionView({
       <div className="work-bar">
         <WorkspaceTabs current={current} ids={ids} onSelect={onWorkspace} />
         <div className="mission-acts">
-          <button type="button" className="cyan" disabled={!origin || busy} onClick={() => void onUpload()}>
+          <button
+            type="button"
+            className="mission-icon"
+            disabled={!pose.ok || busy}
+            onClick={() => void onRead()}
+            title={t("Read from board")}
+            aria-label={t("Read from board")}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M5 6.5l3 3 3-3M3 11v2.5h10V11" /></svg>
+          </button>
+          <button
+            type="button"
+            className={"mission-icon" + (eraseArmed ? " armed" : "")}
+            disabled={!pose.ok || busy}
+            onClick={() => {
+              if (eraseArmed) {
+                setEraseArmed(false);
+                void onErase();
+              } else setEraseArmed(true);
+            }}
+            onBlur={() => setEraseArmed(false)}
+            title={eraseArmed ? t("Click again to erase the mission on the board") : t("Erase mission")}
+            aria-label={eraseArmed ? t("Click again to erase the mission on the board") : t("Erase mission")}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" /></svg>
+            {eraseArmed ? <span>{t("Erase?")}</span> : null}
+          </button>
+          <span className="mission-acts-sep" aria-hidden="true" />
+          <button type="button" className="cyan mission-upload" disabled={!origin || busy} onClick={() => void onUpload()}>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.5v-7M5 5.5l3-3 3 3M3 11v2.5h10V11" /></svg>
             {busy ? t("Uploading…") : t("Upload mission")}
           </button>
           <button type="button" disabled={!pose.ok || busy} onClick={() => onMode("AUTO")} title={t("Start the mission")}>
@@ -1374,7 +1478,7 @@ export function MissionView({
           </button>
         </div>
       </div>
-      <div className="mission-body">
+      <div className="mission-body" style={{ "--side-w": `${sideW}px` } as CSSProperties}>
         <div className={"mission-map" + (layer === "grid" ? "" : " tiled")} ref={mapRef}>
           <svg
             ref={svgRef}
@@ -1483,6 +1587,22 @@ export function MissionView({
           </div>
           {!view ? <p className="mission-empty">{t("No position yet.")}</p> : null}
         </div>
+        <div
+          className="mission-split"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("Panel width")}
+          aria-valuenow={sideW}
+          aria-valuemin={SIDE_W_MIN}
+          aria-valuemax={SIDE_W_MAX}
+          tabIndex={0}
+          onPointerDown={dragSide}
+          onKeyDown={nudgeSide}
+          onDoubleClick={() => {
+            setSideW(240);
+            localStorage.removeItem(SIDE_W_KEY);
+          }}
+        />
         <aside className="mission-side">
           <label>
             {t("Altitude, m")}
@@ -1599,14 +1719,6 @@ export function MissionView({
               </>
             ) : null}
           </ul>
-          <div className="mission-board">
-            <button type="button" disabled={!pose.ok || busy} onClick={() => void onRead()}>
-              {t("Read from board")}
-            </button>
-            <button type="button" disabled={!pose.ok || busy} onClick={() => void onErase()}>
-              {t("Erase mission")}
-            </button>
-          </div>
           {boardMission ? (
             <p className={synced ? "mission-hint mission-sync on" : "mission-hint mission-sync off"}>
               {synced
@@ -1855,12 +1967,14 @@ function MissionMarks({
   const t = useT();
   const { points } = plan;
   const loiterR = loiterRadius(loiterOf(0, tune).r, tune, e2t) / mpp;
-  const speedLegs: { a: LatLon; b: LatLon; v: number }[] = [];
+  // Each leg as it is flown: a spline leg is a curve, so the speed mark follows it.
+  const legs = flownLegs(origin, plan);
+  const speedLegs: { path: LatLon[]; v: number }[] = [];
   let speed: number | null = null;
   points.forEach((p, i) => {
     for (const a of p.acts ?? []) if (a.kind === "speed") speed = a.a;
-    const next = i + 1 < points.length ? points[i + 1] : endsHome(plan) ? origin : null;
-    if (speed != null && next) speedLegs.push({ a: p, b: next, v: speed });
+    const path = legs[i + 1];
+    if (speed != null && path) speedLegs.push({ path, v: speed });
   });
   return (
     <g className="mission-marks" pointerEvents="none">
@@ -1869,11 +1983,18 @@ function MissionMarks({
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#ce93d8" />
         </marker>
       </defs>
-      {speedLegs.map((s, k) => {
-        const a = xy(s.a);
-        const b = xy(s.b);
-        return <line key={`v${k}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#4fc3f7" strokeWidth="5" strokeOpacity="0.28" strokeLinecap="round" />;
-      })}
+      {speedLegs.map((s, k) => (
+        <polyline
+          key={`v${k}`}
+          points={s.path.map((q) => { const p = xy(q); return `${p.x.toFixed(1)},${p.y.toFixed(1)}`; }).join(" ")}
+          fill="none"
+          stroke="#4fc3f7"
+          strokeWidth="5"
+          strokeOpacity="0.28"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
       {points.map((p, i) => {
         const at = xy(p);
         const kind = p.kind ?? "wp";
@@ -1914,7 +2035,7 @@ function MissionMarks({
                 markerEnd="url(#mission-jump-arrow)"
               />,
               <text key={`jt${j}`} x={(at.x + 2 * cx + b.x) / 4} y={(at.y + 2 * cy + b.y) / 4} fill="#ce93d8" fontSize="11" textAnchor="middle">
-                {actBadge(a, t)}
+                {actBadge(a, t, vehicle as Vehicle)}
               </text>,
             );
           }
@@ -1953,16 +2074,32 @@ function MissionMarks({
           const y = anchor.y + 8;
           shown.forEach((a, j) => {
             const st = actState(i, j);
-            const text = st?.state === "wait" && st.left ? `${actBadge(a, t)} ${st.left}` : actBadge(a, t);
-            const w = text.length * 6.2 + 8;
+            const short = actBadge(a, t, vehicle as Vehicle);
+            const text = st?.state === "wait" && st.left ? [short, st.left].filter(Boolean).join(" ") : short;
+            // An icon chip: the group's icon, then the short value when there is one.
+            const w = 17 + (text ? text.length * 6.2 + 3 : 0);
             const fill = st?.state === "done" ? "#1d2a22" : st?.state === "wait" ? "#3a2a10" : "#1b2530";
             const ink = st?.state === "done" ? "#81c784" : st?.state === "wait" ? "#ffb74d" : ACTS[a.kind].cond ? "#b0bec5" : "#e8eef4";
             out.push(
               <g key={`b${j}`} className="mission-badge">
+                <title>{actText(a, t, vehicle as Vehicle)}</title>
                 <rect x={x} y={y} width={w} height="15" rx="4" fill={fill} stroke={ink} strokeOpacity="0.5" />
-                <text x={x + 4} y={y + 11} fill={ink} fontSize="10">
-                  {text}
-                </text>
+                <g
+                  transform={`translate(${x + 2.5} ${y + 1.5}) scale(0.75)`}
+                  fill="none"
+                  stroke={ink}
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={`mission-badge-icon ${actGroup(a)}`}
+                >
+                  {ACT_ICON[actGroup(a)]}
+                </g>
+                {text ? (
+                  <text x={x + 17} y={y + 11} fill={ink} fontSize="10">
+                    {text}
+                  </text>
+                ) : null}
               </g>,
             );
             x += w + 3;

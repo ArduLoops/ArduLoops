@@ -1,3 +1,4 @@
+import { getLang } from "../i18n/i18n";
 export const DEFAULT_MODELS: Record<string, string[]> = {
   gemini: ["gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
   openai: ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-astra"],
@@ -25,6 +26,20 @@ export function formatUsd(usd?: number): string {
   if (usd < 0.01) return `$${usd.toFixed(4)}`;
   if (usd < 1) return `$${usd.toFixed(3)}`;
   return `$${usd.toFixed(2)}`;
+}
+
+/** AI credits as ArduLoops Cloud counts them: one credit is one cent of model spend (arduloops-api plans.ts CREDITS_PER_USD). */
+export const CREDITS_PER_USD = 100;
+
+/**
+ * Credits spent, from USD, in whole credits rounded up: any spend shows at least 1. The server meters the
+ * exact USD and shows the balance rounded down, so a shown spend is never below what left the balance.
+ */
+export function formatCredits(usd?: number): string {
+  if (usd == null || usd <= 0) return "";
+  // The epsilon keeps float noise (0.15 * 100 = 15.000000000000002) from adding a credit.
+  const credits = Math.max(1, Math.ceil(usd * CREDITS_PER_USD - 1e-6));
+  return credits.toLocaleString(getLang() === "uk" ? "uk-UA" : "en-US");
 }
 
 export function formatTokens(n?: number): string {

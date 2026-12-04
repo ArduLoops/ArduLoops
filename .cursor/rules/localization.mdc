@@ -9,4 +9,17 @@ alwaysApply: true
 - Add the matching Ukrainian entry to `src/i18n/uk.ts` in the same change. Do not add Russian UI literals or leave untranslated fallback strings.
 - Include button labels, tabs, placeholders, validation messages, empty states, `aria-label` values, and titles.
 - Keep telemetry, parameter names, firmware IDs, MAVLink text, and user-provided values unmodified.
-- Before finishing a UI change, run the web build and check that every new source phrase has its Ukrainian entry.
+- Before finishing a UI change, run the web build and `npm run i18n`, and check that every new source phrase has its Ukrainian entry.
+
+## Assistant starters
+
+- Every phrase the app puts in the assistant's composer lives in `src/i18n/starters.ts`: empty-chat and screen starters, log presets, Ask, Fix, and the ask buttons on setup steps. The button label that puts a phrase in the composer stays beside it. Other UI text stays in its component.
+- Write each phrase as a string literal after `label:` or `text:`. `scripts/check-i18n.mjs` reads them from that file. Components translate them with `t(phrase.text, vars)`.
+- Their Ukrainian entries go in `src/i18n/uk_starters.ts`, not in `uk.ts`. `uk.ts` merges that file. A word used elsewhere in the UI, such as "Change", stays in `uk.ts`.
+- The English phrase is the key. When you change it, change the key in `uk_starters.ts` in the same edit.
+- A starter never sends itself. `askAssistant` and `openAssistant` only fill the composer; the user sends.
+
+## Mission commands
+
+- Every mission command ArduPilot stores is in `src/lib/missionCommands.json`. The bridge, the assistant's mission tools and the Mission screen read it.
+- Its labels, units and notes are English source phrases. `scripts/check-i18n.mjs` reads them from that file. Their Ukrainian entries, and the Mission screen phrases that go with them, go in `src/i18n/uk_mission.ts`, which `uk.ts` merges.

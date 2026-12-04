@@ -1713,49 +1713,70 @@ struct MissionPost {
 }
 
 /// Home, takeoff, 40 points with up to 8 actions each, and the finish.
-const MISSION_MAX_ITEMS: usize = 400;
+pub(crate) const MISSION_MAX_ITEMS: usize = 400;
 
-fn mission_items_ok(items: &[MissionItem]) -> Result<(), &'static str> {
+/// The ranges a mission item may carry, from `crate::mission_catalog`. An error names the
+/// item and the field, so a caller can fix it.
+pub(crate) fn mission_items_ok(items: &[MissionItem]) -> Result<(), String> {
     if items.len() > MISSION_MAX_ITEMS {
-        return Err("Too many waypoints");
+        return Err(format!("Too many items: {} (at most {MISSION_MAX_ITEMS})", items.len()));
     }
-    let within = |v: f64, lo: f64, hi: f64| v.is_finite() && v >= lo && v <= hi;
-    for item in items {
-        let positioned = matches!(
-            item.kind.as_str(),
-            "waypoint" | "takeoff" | "loiter" | "loiter_time" | "loiter_turns" | "land" | "roi" | "land_start"
-        );
-        if !positioned && !matches!(
-            item.kind.as_str(),
-            "rtl" | "speed" | "servo" | "relay" | "cam_dist" | "jump" | "delay" | "distance" | "yaw"
-        ) {
-            return Err("Bad mission");
-        }
-        if !item.lat.is_finite() || !item.lon.is_finite() || !item.alt.is_finite() {
-            return Err("Bad mission");
-        }
-        if positioned && (item.lat.abs() > 90.0 || item.lon.abs() > 180.0) {
-            return Err("Bad mission");
-        }
-        if item.alt.abs() > 5000.0 {
-            return Err("Bad mission");
-        }
-        let ok = match item.kind.as_str() {
-            "loiter_time" => within(item.p1, 0.0, 3600.0),
-            "loiter_turns" => within(item.p1, 0.0, 100.0),
-            "speed" => within(item.p1, 0.0, 3.0) && within(item.p2, 0.5, 100.0),
-            "servo" => within(item.p1, 1.0, 32.0) && within(item.p2, 500.0, 2500.0),
-            "relay" => within(item.p1, 0.0, 15.0) && within(item.p2, 0.0, 1.0),
-            "cam_dist" => within(item.p1, 0.0, 1000.0),
-            // Target is an earlier item; repeats -1 is forever.
-            "jump" => within(item.p1, 1.0, items.len() as f64 - 1.0) && within(item.p2, -1.0, 100.0),
-            "delay" => within(item.p1, 0.0, 3600.0),
-            "distance" => within(item.p1, 0.0, 10_000.0),
-            "yaw" => within(item.p1, 0.0, 360.0),
-            _ => true,
+    let last = items.len() as f64 - 1.0;
+    for (i, item) in items.iter().enumerate() {
+        let kind = item.kind.as_str();
+        let Some(c) = crate::mission_catalog::by_kind(kind) else {
+            return Err(format!("Item {i}: unknown kind `{kind}`"));
         };
-        if !ok {
-            return Err("Bad mission");
+        let numbers = [item.lat, item.lon, item.alt, item.p1, item.p2, item.p3, item.p4, item.x, item.y, item.z];
+        if numbers.iter().any(|v| !v.is_finite()) {
+            return Err(format!("Item {i} ({kind}): every number must be finite"));
+        }
+        if c.loc {
+            if item.lat.abs() > 90.0 || item.lon.abs() > 180.0 {
+                return Err(format!("Item {i} ({kind}): lat must be within ±90 and lon within ±180"));
+            }
+            if item.alt.abs() > 10_000.0 {
+                return Err(format!("Item {i} ({kind}): alt must be within ±10000 m"));
+            }
+            if !matches!(item.frame.as_deref(), None | Some("relative") | Some("absolute") | Some("terrain")) {
+                return Err(format!("Item {i} ({kind}): frame must be relative, absolute or terrain"));
+            }
+        }
+        let p = [item.p1, item.p2, item.p3, item.p4];
+        // A value in a field the command does not keep would be dropped without a word.
+        let named = [("p1", item.p1), ("p2", item.p2), ("p3", item.p3), ("p4", item.p4), ("x", item.x), ("y", item.y), ("z", item.z)];
+        if let Some((name, v)) = named.iter().find(|(name, v)| *v != 0.0 && !c.p.iter().chain(c.xyz.iter()).any(|f| f.f == *name)) {
+            return Err(format!(
+                "Item {i} ({kind}): {name} is {v}, but {kind} keeps no {name}. It keeps: {}",
+                crate::mission_catalog::fields_text(c)
+            ));
+        }
+        let fields = c.p.iter().map(|f| (f, crate::mission_catalog::param_index(&f.f).map(|k| p[k]).unwrap_or(0.0)));
+        let values = c.xyz.iter().map(|f| {
+            let v = match f.f.as_str() {
+                "x" => item.x,
+                "y" => item.y,
+                _ => item.z,
+            };
+            (f, v)
+        });
+        for (f, v) in fields.chain(values) {
+            // An item reference (DO_JUMP) names an item of this mission.
+            let hi = if f.item { Some(last) } else { f.max };
+            if f.min.is_some_and(|lo| v < lo) || hi.is_some_and(|hi| v > hi) {
+                let range = match (f.min, hi) {
+                    (Some(lo), Some(hi)) => format!("{lo} to {hi}"),
+                    (Some(lo), None) => format!("{lo} or more"),
+                    (None, Some(hi)) => format!("up to {hi}"),
+                    (None, None) => String::new(),
+                };
+                return Err(format!(
+                    "Item {i} ({kind}): {} ({}) is {v}, it must be {range}. {kind} keeps: {}",
+                    f.f,
+                    f.label,
+                    crate::mission_catalog::fields_text(c)
+                ));
+            }
         }
     }
     Ok(())
@@ -2020,7 +2041,7 @@ mod mission_tests {
     use super::*;
 
     fn item(kind: &str, p1: f64, p2: f64) -> MissionItem {
-        MissionItem { kind: kind.into(), lat: -35.36, lon: 149.16, alt: 60.0, p1, p2, p3: 0.0, p4: 0.0 }
+        MissionItem { kind: kind.into(), lat: -35.36, lon: 149.16, alt: 60.0, p1, p2, ..Default::default() }
     }
 
     #[test]
@@ -2048,21 +2069,66 @@ mod mission_tests {
     }
 
     #[test]
+    fn spline_waypoints_upload_with_their_hold_time() {
+        let items = vec![item("waypoint", 0.0, 0.0), item("takeoff", 0.0, 0.0), item("spline", 5.0, 0.0), item("waypoint", 3.0, 2.0)];
+        assert_eq!(mission_items_ok(&items), Ok(()));
+    }
+
+    #[test]
+    fn stored_params_pass_and_a_refusal_names_the_item_and_field() {
+        let mut yaw = item("yaw", 30.0, 20.0);
+        yaw.p3 = -1.0;
+        yaw.p4 = 1.0;
+        let mut circle = item("loiter_turns", 3.0, 0.0);
+        circle.p3 = -80.0;
+        circle.p4 = 1.0;
+        let items = vec![item("waypoint", 0.0, 0.0), item("takeoff", 15.0, 0.0), circle, yaw];
+        assert_eq!(mission_items_ok(&items), Ok(()));
+        let mut bad = items.clone();
+        bad[3].p3 = 2.0;
+        let err = mission_items_ok(&bad).unwrap_err();
+        assert!(err.starts_with("Item 3 (yaw): p3 (direction)"), "{err}");
+        assert!(err.contains("yaw keeps: p1"), "the refusal lists the kind's fields: {err}");
+    }
+
+    #[test]
+    fn a_value_in_a_field_the_kind_does_not_keep_is_refused() {
+        let base = vec![item("waypoint", 0.0, 0.0), item("takeoff", 0.0, 0.0)];
+        let mut gripper = item("gripper", 1.0, 1.0);
+        gripper.p3 = 3.0;
+        let mut camera = item("digicam_control", 0.0, 0.0);
+        camera.x = 1.0;
+        let mut items = base.clone();
+        items.push(camera.clone());
+        assert_eq!(mission_items_ok(&items), Ok(()));
+        let mut bad = base.clone();
+        bad.push(gripper);
+        let err = mission_items_ok(&bad).unwrap_err();
+        assert!(err.starts_with("Item 2 (gripper): p3 is 3, but gripper keeps no p3. It keeps: p1"), "{err}");
+        let mut bad = base.clone();
+        camera.z = 2.0;
+        bad.push(camera);
+        assert!(mission_items_ok(&bad).is_err());
+    }
+
+    #[test]
     fn values_outside_the_limits_are_refused() {
         let base = vec![item("waypoint", 0.0, 0.0), item("takeoff", 0.0, 0.0), item("waypoint", 0.0, 0.0)];
         for bad in [
             item("servo", 0.0, 1500.0),
             item("servo", 9.0, 3000.0),
             item("relay", 0.0, 2.0),
-            item("speed", 0.0, 0.0),
+            item("speed", 0.0, 500.0),
             item("jump", 9.0, 1.0),
-            item("jump", 2.0, 500.0),
+            item("jump", 2.0, 40000.0),
             item("delay", -1.0, 0.0),
             item("unknown", 0.0, 0.0),
+            item("spline", -1.0, 0.0),
+            item("waypoint", 70000.0, 0.0),
         ] {
             let mut items = base.clone();
             items.push(bad.clone());
-            assert_eq!(mission_items_ok(&items), Err("Bad mission"), "{}", bad.kind);
+            assert!(mission_items_ok(&items).is_err(), "{}", bad.kind);
         }
     }
 }

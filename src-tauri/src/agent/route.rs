@@ -686,12 +686,8 @@ fn complete_turn(
     let system = system_prompt(lang, sample, bench, log_id, earlier.is_some());
     let prompt = conversation_prompt(&history, log_id, earlier.is_some());
     let images = turn_images(&body["images"]);
-    let reply = converse(&provider, &model, &key, reasoning, &system, lang, &prompt, images, sample, c, tx, chat, log_id);
-    let (text, cost, tokens) = match reply {
-        Ok((text, cost, tokens)) => (Ok(text), cost, tokens),
-        Err(err) => (Err(err), 0.0, 0),
-    };
-    save_work(c, chat, now_ms().saturating_sub(started), cost, tokens);
+    let RunOutcome { reply: text, cost, tokens } = converse(&provider, &model, &key, reasoning, &system, lang, &prompt, images, sample, c, tx, chat, log_id);
+    save_work(c, chat, now_ms().saturating_sub(started), cost, tokens, key.is_empty());
     schedule_compact(chat, &provider, &model, &key);
     let reply = match text {
         Ok(text) => text,

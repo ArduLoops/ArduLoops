@@ -30,7 +30,7 @@ export function useAssistantRemote(enabled: boolean, onOptions: () => void) {
       } else if (msg.type === "main-ask") {
         // An Ask from a detached panel (a chart, the log findings): this window's assistant takes it.
         const detail = msg.detail as AskDetail;
-        if (!detail.send && !detail.keep) requestComposerFocus();
+        if (!detail.keep) requestComposerFocus();
         window.dispatchEvent(new CustomEvent<AskDetail>(ASK_ASSISTANT, { detail }));
         void focusWindow(MAIN_LABEL);
       }
@@ -94,7 +94,7 @@ export function useAssistantDetached(enabled: boolean) {
       else if (msg.type === "setup-view") replaceSetupView((msg.view as SetupView | null) ?? null);
       else if (msg.type === "assistant-ask") {
         const detail = msg.detail as AskDetail;
-        if (!detail.send && !detail.keep) requestComposerFocus();
+        if (!detail.keep) requestComposerFocus();
         window.dispatchEvent(new CustomEvent<AskDetail>(ASK_ASSISTANT, { detail }));
       }
     });

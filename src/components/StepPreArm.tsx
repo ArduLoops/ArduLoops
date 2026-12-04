@@ -1,6 +1,7 @@
 import "./StepPreArm.css";
 import { useT } from "../i18n/i18n";
 import { prearmStep } from "../lib/setupSteps";
+import { FIX } from "../i18n/starters";
 import { PREARM_FRESH_S } from "../lib/vehicleHeader";
 import { useStorePicked } from "../mav/view";
 import { FixButton } from "./HardwareSetup";
@@ -21,7 +22,7 @@ export function StepPreArm({ step }: { step: string }) {
       {lines.map((line) => (
         <div key={line} className="frs-note err sst-prearm">
           <span>{line}</span>
-          <FixButton small text={t("Fix: {line}", { line })} focus={line.slice(0, 32)} />
+          <FixButton small text={t(FIX.line.text, { line })} focus={line.slice(0, 32)} />
         </div>
       ))}
     </>

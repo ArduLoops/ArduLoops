@@ -1181,3 +1181,181 @@ mod tool_guard_tests {
         assert_eq!(guard_tool(|| json!({ "ok": true })), json!({ "ok": true }));
     }
 }
+
+#[cfg(test)]
+mod mission_tool_tests {
+    use super::{mission_edit_plan, mission_from_board, mission_items_check, mission_offset_m, mission_start, mission_to_home, mission_to_splines, tool_schema};
+    use serde_json::{json, Value};
+
+    fn board_item(seq: u32, cmd: u32, frame: u32, lat: f64, lon: f64, alt: f64, p1: f64) -> Value {
+        json!({ "seq": seq, "cmd": cmd, "frame": frame, "p1": p1, "p2": 0.0, "p3": 0.0, "p4": 0.0, "lat": lat, "lon": lon, "alt": alt })
+    }
+
+    /// Home, takeoff where it was planned, two waypoints (one holds 5 s), a speed change, a loiter, RTL.
+    fn planned_far_away() -> Vec<Value> {
+        let mut speed = board_item(3, 178, 2, 0.0, 0.0, 0.0, 1.0);
+        speed["p2"] = json!(8.0);
+        vec![
+            board_item(0, 16, 0, -35.3632, 149.1652, 584.0, 0.0),
+            board_item(1, 22, 3, -35.3632, 149.1652, 30.0, 0.0),
+            board_item(2, 16, 3, -35.3622, 149.1652, 30.0, 5.0),
+            speed,
+            board_item(4, 16, 3, -35.3622, 149.1665, 40.0, 0.0),
+            board_item(5, 19, 3, -35.3632, 149.1665, 40.0, 20.0),
+            board_item(6, 20, 2, 0.0, 0.0, 0.0, 0.0),
+        ]
+    }
+
+    fn metres(a: &Value, b: &Value) -> (f64, f64) {
+        mission_offset_m((a["lat"].as_f64().unwrap(), a["lon"].as_f64().unwrap()), (b["lat"].as_f64().unwrap(), b["lon"].as_f64().unwrap()))
+    }
+
+    #[test]
+    fn waypoints_become_splines_and_nothing_else_changes() {
+        let items = mission_from_board(&planned_far_away()).unwrap();
+        let (out, summary) = mission_to_splines(&items, &[]).unwrap();
+        assert_eq!(summary["converted_items"], json!([2, 4]));
+        let kinds: Vec<&str> = out.iter().map(|it| it["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["waypoint", "takeoff", "spline", "speed", "spline", "loiter_time", "rtl"]);
+        assert_eq!(out[2]["p1"], json!(5.0), "the hold time stays");
+        assert_eq!(out[2]["lat"], items[2]["lat"]);
+        assert_eq!(out[4]["alt"], json!(40.0));
+        mission_items_check(&out).unwrap();
+
+        let (one, _) = mission_to_splines(&items, &[4]).unwrap();
+        assert_eq!(one[2]["kind"], "waypoint");
+        assert_eq!(one[4]["kind"], "spline");
+        assert!(mission_to_splines(&items, &[5]).unwrap_err().contains("loiter_time"));
+        assert!(mission_to_splines(&items, &[0]).is_err());
+    }
+
+    #[test]
+    fn splines_are_for_copters_only() {
+        let board = planned_far_away();
+        let args = json!({ "op": "splines" });
+        assert!(mission_edit_plan("splines", &args, &board, "copter", None).is_ok());
+        let err = mission_edit_plan("splines", &args, &board, "plane", None).unwrap_err();
+        assert!(err.contains("ArduCopter"), "{err}");
+        let replace = json!({ "op": "replace", "items": [
+            { "kind": "waypoint", "lat": 0, "lon": 0, "alt": 0 },
+            { "kind": "spline", "lat": -35.36, "lon": 149.16, "alt": 30 }
+        ] });
+        assert!(mission_edit_plan("replace", &replace, &[], "plane", None).is_err());
+        assert!(mission_edit_plan("replace", &replace, &[], "copter", Some((-35.0, 149.0))).is_ok());
+    }
+
+    #[test]
+    fn the_mission_moves_onto_home_with_its_shape_and_altitudes() {
+        let items = mission_from_board(&planned_far_away()).unwrap();
+        let home = (50.4501, 30.5234);
+        let (out, summary) = mission_to_home(&items, home).unwrap();
+        // The first waypoint is the start, and it lands on home. The takeoff is at home too.
+        assert_eq!(summary["start_item"], json!(2));
+        assert!((out[2]["lat"].as_f64().unwrap() - home.0).abs() < 1e-9);
+        assert!((out[2]["lon"].as_f64().unwrap() - home.1).abs() < 1e-9);
+        assert_eq!(out[1]["lat"], json!(home.0));
+        assert_eq!(out[0]["lat"], json!(home.0));
+        assert_eq!(summary["moved_items"], json!(3));
+        // Every leg keeps its length and bearing within a few centimetres.
+        for (a, b) in [(2, 4), (4, 5), (2, 5)] {
+            let before = metres(&items[a], &items[b]);
+            let after = metres(&out[a], &out[b]);
+            assert!((before.0 - after.0).abs() < 0.05 && (before.1 - after.1).abs() < 0.05, "{a}->{b}: {before:?} {after:?}");
+        }
+        for i in 1..out.len() {
+            assert_eq!(out[i]["alt"], items[i]["alt"], "item {i} altitude");
+        }
+        // Actions without a place stay at 0, 0.
+        assert_eq!(out[3]["lat"], json!(0.0));
+        assert_eq!(out[6]["lon"], json!(0.0));
+        assert!(summary["shift_m"].as_f64().unwrap() > 1_000_000.0);
+        mission_items_check(&out).unwrap();
+        assert!(mission_edit_plan("move_to_home", &json!({}), &planned_far_away(), "plane", None).unwrap_err().contains("home"));
+    }
+
+    /// What the Mission screen uploads: home and takeoff both on the current home, the waypoints far away.
+    #[test]
+    fn a_takeoff_stamped_with_home_does_not_hide_the_offset() {
+        let home = (-35.354261, 149.17623);
+        let board = vec![
+            board_item(0, 16, 0, home.0, home.1, 584.0, 0.0),
+            board_item(1, 22, 3, home.0, home.1, 30.0, 0.0),
+            board_item(2, 16, 3, -35.3625, 149.165, 30.0, 0.0),
+            board_item(3, 16, 3, -35.3615, 149.165, 30.0, 0.0),
+            board_item(4, 20, 2, 0.0, 0.0, 0.0, 0.0),
+        ];
+        let items = mission_from_board(&board).unwrap();
+        let (out, summary) = mission_to_home(&items, home).unwrap();
+        assert_eq!(summary["start_item"], json!(2));
+        assert!(summary["shift_m"].as_f64().unwrap() > 1_000.0, "{summary}");
+        assert!((out[2]["lat"].as_f64().unwrap() - home.0).abs() < 1e-9);
+        assert_eq!(out[1]["lat"], json!(home.0), "the takeoff stays at home");
+        let leg = metres(&out[2], &out[3]);
+        assert!((leg.1 - 111.32).abs() < 0.1 && leg.0.abs() < 0.1, "{leg:?}");
+        let text = super::mission_change_text(&{ let mut s = summary.clone(); s["op"] = json!("move_to_home"); s });
+        assert!(text.contains("item 2 (waypoint)") && text.contains("onto home"), "{text}");
+    }
+
+    #[test]
+    fn a_takeoff_here_starts_at_the_first_waypoint() {
+        let mut board = planned_far_away();
+        board[1] = board_item(1, 22, 3, 0.0, 0.0, 30.0, 0.0);
+        let items = mission_from_board(&board).unwrap();
+        let (lat, lon, seq) = mission_start(&items).unwrap();
+        assert_eq!(seq, 2);
+        assert_eq!((lat, lon), (-35.3622, 149.1652));
+        let (out, _) = mission_to_home(&items, (-35.0, 149.0)).unwrap();
+        assert_eq!(out[1]["lat"], json!(0.0), "a takeoff here stays here");
+        assert!((out[2]["lat"].as_f64().unwrap() + 35.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_stored_command_and_frame_is_kept_and_others_are_refused() {
+        let mut board = planned_far_away();
+        board[3] = board_item(3, 93, 2, 0.0, 0.0, 0.0, 1.0);
+        let items = mission_from_board(&board).unwrap();
+        assert_eq!(items[3]["kind"], json!("nav_delay"));
+        let mut board = planned_far_away();
+        board[4]["frame"] = json!(10);
+        let items = mission_from_board(&board).unwrap();
+        assert_eq!(items[4]["frame"], json!("terrain"));
+        let mut board = planned_far_away();
+        board[4]["frame"] = json!(0);
+        assert!(mission_to_home(&mission_from_board(&board).unwrap(), (-35.0, 149.0)).unwrap_err().contains("sea level"));
+        let mut board = planned_far_away();
+        board[3] = board_item(3, 31000, 2, 0.0, 0.0, 0.0, 1.0);
+        assert!(mission_from_board(&board).unwrap_err().contains("MAV_CMD 31000"));
+        assert!(mission_from_board(&[]).is_err());
+    }
+
+    #[test]
+    fn a_command_of_another_vehicle_is_refused() {
+        let replace = json!({ "items": [
+            { "kind": "waypoint", "lat": 0, "lon": 0, "alt": 0 },
+            { "kind": "vtol_takeoff", "lat": 0, "lon": 0, "alt": 20 },
+            { "kind": "land", "lat": 0, "lon": 0, "alt": 0 }
+        ] });
+        assert!(mission_edit_plan("replace", &replace, &[], "plane", Some((-35.0, 149.0))).is_ok());
+        assert!(mission_edit_plan("replace", &replace, &[], "copter", Some((-35.0, 149.0))).unwrap_err().contains("ArduPlane"));
+    }
+
+    #[test]
+    fn mission_edits_wait_for_a_card() {
+        let tools = tool_schema();
+        let list = tools.as_array().expect("schema");
+        let desc = |name: &str| list.iter().find(|tool| tool["name"] == name).and_then(|tool| tool["description"].as_str()).unwrap_or("").to_string();
+        let edit = desc("mission_edit");
+        assert!(edit.contains("Nothing is uploaded until the user approves the card"), "{edit}");
+        assert!(edit.contains("Safe mode does not skip"));
+        let kinds = list
+            .iter()
+            .find(|tool| tool["name"] == "mission_edit")
+            .and_then(|tool| tool.pointer("/parameters/properties/items/items/properties/kind/description"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(kinds.contains("- `spline` (NAV_SPLINE_WAYPOINT): place; p1"), "common kinds come with their fields: {kinds}");
+        assert!(kinds.contains("`winch` DO_WINCH"), "every stored command is listed");
+        assert!(!kinds.contains("- `winch`"), "a rare kind is listed by name only");
+        assert!(!desc("mission_read").is_empty());
+    }
+}

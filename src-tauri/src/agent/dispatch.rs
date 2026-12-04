@@ -1083,6 +1083,8 @@ fn run_tool(
             bridge_get(&format!("/scripts/file?name={}", url_query(name)), 20)
         }
         "script_write" | "script_delete" | "script_restart" => script_change_tool(name, args, c, chat),
+        "mission_read" => mission_read_tool(sample),
+        "mission_edit" => mission_edit_tool(args, sample, c, chat),
         "wizard_widget" => wizard_widget(args, sample, c, chat),
         "mav_command" => mav_command_tool(args, sample, c, chat),
         "wait" => wait_tool(args, c, chat),

@@ -611,6 +611,14 @@ fn restore_interval_cmds() -> Vec<(f32, f32)> {
     cmds
 }
 
+/// After the board booted again on an open link: the live set, then the diagnostics intervals.
+/// Interval commands only; no parameter writes.
+fn reboot_interval_cmds() -> Vec<(f32, f32)> {
+    let mut cmds = restore_interval_cmds();
+    cmds.extend_from_slice(DIAG_INTERVALS);
+    cmds
+}
+
 /// Interval commands one at a time. Two full sets back to back (a log that fails at once)
 /// were ~1.8 KB in a few ms; the board's serial receive buffer dropped part of them and the
 /// rates stayed wherever the lost commands left them.
@@ -628,6 +636,17 @@ impl IntervalQueue {
         self.cmds = cmds.into();
     }
 
+    /// One more command at the end, unless the same message already waits.
+    fn push(&mut self, cmd: (f32, f32)) {
+        if !self.cmds.iter().any(|(mid, _)| *mid == cmd.0) {
+            self.cmds.push_back(cmd);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.cmds.is_empty()
+    }
+
     fn drive(&mut self, conn: &dyn MavConnection<MavMessage>, st: &LinkState, now: Instant) {
         if self.sent_at.is_some_and(|at| now.duration_since(at) < INTERVAL_GAP) {
             return;
@@ -637,6 +656,89 @@ impl IntervalQueue {
         };
         command_long(conn, st.target_system, st.target_component, MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, mid, us);
         self.sent_at = Some(now);
+    }
+}
+
+/// Messages every ArduPilot board sends once asked, whatever its hardware, and that the UI reads.
+/// The rest of the live set may rightly never come (SIM_STATE on a real board, MAG_CAL outside a
+/// calibration, a second IMU, HOME before a fix), so it is not watched.
+const WATCHED_STREAMS: &[f32] = &[MSG_RC_CHANNELS, MSG_SERVO_OUTPUT_RAW, MSG_VFR_HUD, MSG_GLOBAL_POSITION_INT, MSG_SYS_STATUS];
+
+/// Silence after a set was queued that is not counted: the board needs time to start the streams.
+const WATCH_GRACE: Duration = Duration::from_secs(5);
+/// A watched message is silent after max(3 intervals, this).
+const WATCH_MIN_SILENCE: Duration = Duration::from_secs(3);
+/// Gaps before the 2nd, 3rd... repeat of one message. After the last, that message is left alone
+/// until it arrives again or a new set is queued: a board that refuses it (no free interval slot)
+/// costs at most 5 commands.
+const WATCH_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+];
+
+/// Asks again for a watched message that stopped or never started: a SET_MESSAGE_INTERVAL lost on
+/// the link, or refused by the board. One command per message, with growing gaps and a cap.
+#[derive(Default)]
+struct StreamWatch {
+    /// When the live set was last queued; `None` while the streams are quieted on purpose.
+    since: Option<Instant>,
+    last_seen: HashMap<u32, Instant>,
+    /// Repeats sent for a message since it was last seen, and when the last one went out.
+    tries: HashMap<u32, (usize, Instant)>,
+}
+
+impl StreamWatch {
+    fn watched(id: u32) -> bool {
+        WATCHED_STREAMS.iter().any(|mid| *mid as u32 == id)
+    }
+
+    fn seen(&mut self, id: u32, now: Instant) {
+        if Self::watched(id) {
+            self.last_seen.insert(id, now);
+            self.tries.remove(&id);
+        }
+    }
+
+    /// A full live set was just queued or sent: silence counts from now, repeats start over.
+    fn start(&mut self, now: Instant) {
+        self.since = Some(now);
+        self.tries.clear();
+    }
+
+    /// The streams are quieted on purpose (a log download): watch nothing.
+    fn pause(&mut self) {
+        self.since = None;
+    }
+
+    /// Interval commands for the watched messages that are silent and due a repeat.
+    fn due(&mut self, now: Instant) -> Vec<(f32, f32)> {
+        let Some(since) = self.since else { return Vec::new() };
+        if now.duration_since(since) < WATCH_GRACE {
+            return Vec::new();
+        }
+        let mut cmds = Vec::new();
+        for &mid in WATCHED_STREAMS {
+            let id = mid as u32;
+            let Some(&(_, us)) = STREAM_INTERVALS.iter().find(|(m, _)| *m == mid) else { continue };
+            let limit = Duration::from_micros((us as u64).saturating_mul(3)).max(WATCH_MIN_SILENCE);
+            let quiet_from = self.last_seen.get(&id).map_or(since, |t| (*t).max(since));
+            if now.duration_since(quiet_from) < limit {
+                continue;
+            }
+            let ask = match self.tries.get(&id) {
+                None => true,
+                Some(&(n, at)) => n <= WATCH_BACKOFF.len() && now.duration_since(at) >= WATCH_BACKOFF[n - 1],
+            };
+            if ask {
+                let n = self.tries.get(&id).map_or(0, |t| t.0) + 1;
+                log::info!("streams: message {id} silent, asking again ({n})");
+                self.tries.insert(id, (n, now));
+                cmds.push((mid, us));
+            }
+        }
+        cmds
     }
 }
 
@@ -706,16 +808,20 @@ fn apply_stream_rates(conn: &dyn MavConnection<MavMessage>, st: &LinkState) {
     }
 }
 
+/// Diagnostics intervals: SYS_STATUS, OPTICAL_FLOW, OPTICAL_FLOW_RAD, DISTANCE_SENSOR,
+/// RANGEFINDER (the voltage reading), EKF_STATUS_REPORT.
+const DIAG_INTERVALS: &[(f32, f32)] = &[
+    (1.0, 1_000_000.0),
+    (100.0, 100_000.0),
+    (106.0, 100_000.0),
+    (132.0, 200_000.0),
+    (173.0, 200_000.0),
+    (193.0, 500_000.0),
+];
+
 fn request_diagnostics(conn: &dyn MavConnection<MavMessage>, st: &LinkState) {
     // Read-only requests; do not change persistent sensor/stream parameters.
-    for (id, interval) in [
-        (1.0, 1_000_000.0),
-        (100.0, 100_000.0),
-        (106.0, 100_000.0),
-        (132.0, 200_000.0),
-        (173.0, 200_000.0), // RANGEFINDER, the voltage reading
-        (193.0, 500_000.0),
-    ] {
+    for &(id, interval) in DIAG_INTERVALS {
         command_long(
             conn,
             st.target_system,

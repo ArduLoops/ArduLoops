@@ -1,3 +1,4 @@
+import { FIX } from "../i18n/starters";
 export type StepState = "done" | "warn" | "fail" | "todo" | "opt" | "off";
 
 /** A step's own summary: `live` = set up and reading; `off` = the hardware is turned off on purpose (settled, not done). */
@@ -25,12 +26,12 @@ const PREARM_TOPIC: { re: RegExp; label: string; ask: string }[] = [
   {
     re: /\bGPS|EK[23] sources|\bfix\b|HDOP|satellite|position estimate|\bhome\b/i,
     label: "GPS · assistant",
-    ask: "Fix: {line}. Check the GPS: whether a serial port is set to it, whether it reports a fix, and whether the EKF sources (EK3_SRC*) match the sensors this vehicle has. Propose the changes.",
+    ask: FIX.gps.text,
   },
   {
     re: /\bEKF|\bEK[23]\b|AHRS|\bposition\b|velocity variance|yaw/i,
     label: "EKF · assistant",
-    ask: "Fix: {line}. Find what the EKF is waiting for on this vehicle (sensors, sources, health) and propose the changes.",
+    ask: FIX.ekf.text,
   },
 ];
 
@@ -45,9 +46,9 @@ export function prearmStep(text: string): string | null {
   return null;
 }
 
-/** The request Fix sends for a PreArm line, as an English phrase with {line} for i18n. */
+/** The request Fix puts in the composer for a PreArm line, as an English phrase with {line} for i18n. */
 export function prearmAsk(text: string): string {
-  return prearmStep(text) == null ? prearmTopic(text)?.ask ?? "Fix: {line}" : "Fix: {line}";
+  return prearmStep(text) == null ? prearmTopic(text)?.ask ?? FIX.line.text : FIX.line.text;
 }
 
 /** A step's parameter list holds exact names and prefixes ending in `*` (`COMPASS_*`, `SERVO*`). */

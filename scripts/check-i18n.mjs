@@ -14,7 +14,8 @@ function walk(dir) {
   return out;
 }
 
-const ukSrc = readFileSync(join(root, "i18n", "uk.ts"), "utf8");
+// uk_starters.ts and uk_mission.ts are merged into uk (uk.ts), so their keys count as uk keys.
+const ukSrc = ["uk.ts", "uk_starters.ts", "uk_mission.ts"].map((f) => readFileSync(join(root, "i18n", f), "utf8")).join("\n");
 const ukKeys = new Set();
 {
   const re = /(?:^|\n)\s*(?:(\w+)|"((?:\\.|[^"\\])*)")\s*:/g;
@@ -25,7 +26,7 @@ const ukKeys = new Set();
 const used = new Set();
 const tRe = /\bt\(\s*"((?:\\.|[^"\\])*)"/g;
 for (const file of walk(root)) {
-  if (file.replace(/\\/g, "/").endsWith("i18n/uk.ts")) continue;
+  if (/i18n\/uk(_starters|_mission)?\.ts$/.test(file.replace(/\\/g, "/"))) continue;
   const src = readFileSync(file, "utf8");
   tRe.lastIndex = 0;
   let m;
@@ -39,6 +40,13 @@ for (const rel of ["cascade.ts", "mav/axis.ts", "plane/cascade.ts"]) {
   while ((m = re.exec(src))) {
     if (m[1].length > 1) used.add(m[1]);
   }
+}
+{
+  // Assistant starters: every phrase is a literal after `label:` or `text:`.
+  const src = readFileSync(join(root, "i18n/starters.ts"), "utf8");
+  const re = /(?:label|text):\s*"((?:\\.|[^"\\])*)"/g;
+  let m;
+  while ((m = re.exec(src))) used.add(m[1].replace(/\\"/g, '"'));
 }
 {
   const src = readFileSync(join(root, "lib/traces.ts"), "utf8");
@@ -65,6 +73,16 @@ for (const rel of ["cascade.ts", "mav/axis.ts", "plane/cascade.ts"]) {
     }
     for (const m of src.matchAll(/ends:\s*"((?:\\.|[^"\\])*)"|outer:\s*"((?:\\.|[^"\\])*)"|inner:\s*"((?:\\.|[^"\\])*)"/g)) {
       used.add(m[1] || m[2] || m[3]);
+    }
+  }
+}
+{
+  // Mission commands: every label, unit and note of the catalog is shown on the Mission screen.
+  const cat = JSON.parse(readFileSync(join(root, "lib/missionCommands.json"), "utf8"));
+  for (const c of cat.commands) {
+    used.add(c.label);
+    for (const f of [...(c.p || []), ...(c.xyz || [])]) {
+      for (const k of ["label", "unit", "note"]) if (f[k]) used.add(f[k]);
     }
   }
 }

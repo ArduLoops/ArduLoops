@@ -445,8 +445,10 @@ impl Sample {
 }
 
 /// One item in a mission upload. Item 0 is home and is written as absolute altitude.
-/// `p1`..`p4` are the command's param1..param4 (see `mission_shape`).
-#[derive(Debug, Clone, Deserialize)]
+/// `kind` is a command of `crate::mission_catalog`; `p1`..`p4` are its param1..param4.
+/// `frame` (`relative`, `absolute`, `terrain`) applies to an item with a place; `x`, `y`, `z`
+/// are values for an item without one (see `mission_shape`).
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct MissionItem {
     pub kind: String,
     pub lat: f64,
@@ -460,6 +462,14 @@ pub struct MissionItem {
     pub p3: f64,
     #[serde(default)]
     pub p4: f64,
+    #[serde(default)]
+    pub frame: Option<String>,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub z: f64,
 }
 
 /// One item read back from the vehicle, as MISSION_ITEM_INT carries it.
@@ -475,6 +485,9 @@ pub struct BoardItem {
     pub lat: f64,
     pub lon: f64,
     pub alt: f32,
+    /// x and y as sent: an item without a place may carry values there.
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -715,6 +728,9 @@ struct LinkState {
     params_heard_at: Instant,
     /// The largest time_boot_ms seen; a much smaller one is a new boot.
     boot_ms: u32,
+    /// The board booted again on a link that stayed open (radio, UDP): it forgot the message
+    /// intervals this app set, so the session sends them again.
+    new_boot: bool,
     /// When the one PARAM_REQUEST_LIST of the by-list fallback went out.
     params_list_at: Option<Instant>,
     /// Repeats of PARAM_REQUEST_LIST after a stream that left many gaps.
@@ -764,6 +780,7 @@ impl LinkState {
             ftp_capable: None,
             params_heard_at: Instant::now(),
             boot_ms: 0,
+            new_boot: false,
             params_list_at: None,
             params_list_tries: 0,
             params_file_retry_at: None,

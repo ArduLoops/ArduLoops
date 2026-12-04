@@ -12,6 +12,7 @@ mod firmware;
 mod firmware_native;
 mod http;
 mod link;
+mod mission_catalog;
 mod mcp;
 mod migrate;
 mod ports;

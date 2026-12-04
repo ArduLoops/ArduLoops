@@ -2,6 +2,7 @@ import "./LogFindings.css";
 import { useEffect, useState } from "react";
 import { useT } from "../i18n/i18n";
 import { openAssistant } from "../lib/assistantAsk";
+import { LOG_PRESETS, type LogPreset } from "../i18n/starters";
 import { APP_HTTP } from "../mav/link";
 import { FloatWindow } from "./FloatWindow";
 
@@ -41,41 +42,15 @@ export function argsText(args: ToolArgs): string {
   return parts.join(" · ");
 }
 
-type Preset = "review" | "incident" | "tuneQuality" | "tune" | "hardware";
-
-/** The questions offered for a log: a short label and the prompt it puts in the composer. English source phrases. */
-const LOG_PRESETS: Record<Preset, { label: string; text: string }> = {
-  review: {
-    label: "Flight review",
-    text: "What happened in this flight, and what in the log tool results is worth fixing? Start with the most important.",
-  },
-  incident: {
-    label: "Incident",
-    text: "Analyze what happened before and during the event: the timeline, the most likely cause (mechanics, power, failsafe, EKF, control), and what to check on the vehicle before the next flight.",
-  },
-  tuneQuality: {
-    label: "Tune quality",
-    text: "How well is this vehicle tuned? Look at the response on each axis, filters and noise, and vibrations. Does it need a retune, and if so, of what?",
-  },
-  tune: {
-    label: "Tune",
-    text: "From this log, propose parameter changes (notch, filters, PID) as a proposal, with the reason for each change.",
-  },
-  hardware: {
-    label: "Hardware and safety",
-    text: "Check hardware and safety: vibrations, power, motor balance and center of gravity, compass, failsafe settings. What must be fixed before the next flight?",
-  },
-};
-
 const TUNING_TOOLS = new Set(["log_filter_review", "log_pid_review"]);
 const INCIDENT_FLAGS = new Set<FlagKind>(["crash", "fs", "err"]);
 
 /** The presets in the order this log calls for: an incident first after a crash, failsafe or errors; tuning first when tuning rules fired. */
-function presetOrder(flags: Flag[], findings: Finding[]): Preset[] {
+function presetOrder(flags: Flag[], findings: Finding[]): LogPreset[] {
   const incident = flags.some((f) => INCIDENT_FLAGS.has(f.kind));
   const tuning = findings.some((f) => TUNING_TOOLS.has(f.tool));
   const hardware = findings.some((f) => !TUNING_TOOLS.has(f.tool)) || flags.some((f) => f.kind === "batt" || f.kind === "clip");
-  const order: Preset[] = [];
+  const order: LogPreset[] = [];
   if (incident) order.push("incident");
   if (tuning) order.push("tuneQuality", "tune");
   if (hardware) order.push("hardware");

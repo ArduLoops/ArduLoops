@@ -25,7 +25,7 @@ A missing part of this station is reported at https://github.com/ArduLoops/ArduL
 A Markdown link with an `arduloops://open?…` address opens that place in this app's main window when the user clicks it. It changes only what the screen shows; it reads nothing and writes nothing to the vehicle. Its label is the place as the screen names it, in the user's language, for example `[Open Logs](arduloops://open?frame=copter&ws=controller&pane=logs)`.
 
 - `frame` — `copter`, `plane`, or `home`. Without it the screen keeps its frame.
-- `ws` — the workspace tab: `loops`, `controller`, `mission`, `lua`, or `audit`.
+- `ws` — the workspace tab: `loops`, `controller`, `mission`, `lua`, or `audit`. These are the only workspace tabs, and each carries that name on screen; in Ukrainian `контури`, `контролер`, `місія`, `lua`, `аудит`.
 - `pane` — the Controller tab, with `ws=controller`: `setup`, `logs`, `params`, or `firmware`.
 - `step` — a Setup step, with `pane=setup`. Copter: `frame`, `level`, `compass`, `battery`, `motors`, `radio`, `modes`, `failsafe`. Plane: `airframe`, `level`, `compass`, `airspeed`, `battery`, `servos`, `radio`, `modes`, `failsafe`. These are the `setup_status` step ids. Without it Setup opens on its Overview.
 

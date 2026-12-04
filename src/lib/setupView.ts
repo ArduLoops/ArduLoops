@@ -13,7 +13,7 @@ export type MissionDetail = {
   /** Actions and conditions attached to the points. */
   actions?: number;
   alt_m: number;
-  finish: "rtl" | "loiter";
+  finish: "rtl" | "loiter" | "none";
   legs_m: number[];
   total_m: number;
   sharpest_turn_deg: number | null;

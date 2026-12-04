@@ -280,7 +280,7 @@ fn outcome_item(status: &str, name: &str, old: Option<f64>, value: f64, payload:
     match status {
         "applied" => {
             let mut item = json!({"status": "applied", "name": name, "old": old, "new": value});
-            for key in ["result", "linked", "detail", "frame", "mode", "armed", "already_linked", "note"] {
+            for key in ["result", "linked", "detail", "frame", "mode", "armed", "already_linked", "note", "summary"] {
                 if let Some(value) = extra.get(key).filter(|value| !value.is_null()) {
                     item[key] = value.clone();
                 }
@@ -741,6 +741,7 @@ fn run_saved(kind: &str, param: &str, value: f64, payload: &str, tx: &Sender<Cmd
             let args: Value = serde_json::from_str(payload).unwrap_or_else(|_| json!({}));
             bridge_post("/firmware/flash", &args, 60)
         }
+        "mission" => mission_upload(payload),
         _ => json!({ "ok": false, "error": "Unknown saved action" }),
     };
     if action_failed(&result) {

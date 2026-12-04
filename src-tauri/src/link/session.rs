@@ -545,6 +545,8 @@ pub fn run_loop(
         let mut banner_asks = 0u32;
         let mut log_quiet = false;
         let mut intervals = IntervalQueue::default();
+        let mut watch = StreamWatch::default();
+        let mut last_tick = Instant::now();
         let mut restore_again = false;
         let mut log_rates_at = Instant::now();
 
@@ -567,6 +569,12 @@ pub fn run_loop(
             }
 
             let now = Instant::now();
+            // A blocking exchange (file transfer, mission upload) held the loop: messages that
+            // came meanwhile were not read, so that gap is not silence of the streams.
+            if now.duration_since(last_tick) > Duration::from_secs(1) && watch.since.is_some() {
+                watch.start(now);
+            }
+            last_tick = now;
             st.sample.t = wall_time();
             // Radios and UDP keep the socket through a reboot; the heartbeat just stops.
             if st.sample.heartbeat_at > 0.0 && st.sample.t - st.sample.heartbeat_at > 1.5 {
@@ -602,6 +610,16 @@ pub fn run_loop(
                 last_att = Some(now);
                 log_rates_at = now;
                 intervals.replace(restore_interval_cmds());
+                watch.start(now);
+                restore_again = true;
+            }
+            // The board booted again but the link stayed (radio, UDP): ATTITUDE may come back
+            // from its saved MAVn_EXTRA1 rate while every interval this app set is gone.
+            if std::mem::take(&mut st.new_boot) && stream_followup && !log_quiet {
+                log::info!("streams: board booted again, sending the intervals again");
+                log_rates_at = now;
+                intervals.replace(reboot_interval_cmds());
+                watch.start(now);
                 restore_again = true;
             }
             let att_gone = if st.active_log_download.is_some() {
@@ -646,8 +664,10 @@ pub fn run_loop(
                 log_rates_at = now;
                 if log_quiet {
                     intervals.replace(quiet_interval_cmds());
+                    watch.pause();
                 } else {
                     intervals.replace(restore_interval_cmds());
+                    watch.start(now);
                     restore_again = true;
                 }
             } else if log_quiet && now.duration_since(log_rates_at) > Duration::from_secs(5) {
@@ -656,6 +676,22 @@ pub fn run_loop(
             } else if restore_again && now.duration_since(log_rates_at) > Duration::from_secs(3) {
                 restore_again = false;
                 intervals.replace(restore_interval_cmds());
+                watch.start(now);
+            }
+            // Only on a link that is otherwise healthy and idle: ATTITUDE flowing, no set or log
+            // in progress. A starved link gets no extra commands.
+            let att_fresh = last_att.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1));
+            if stream_followup
+                && att_fresh
+                && !log_quiet
+                && !restore_again
+                && st.active_log_download.is_none()
+                && !rebooting()
+                && intervals.is_empty()
+            {
+                for cmd in watch.due(now) {
+                    intervals.push(cmd);
+                }
             }
             intervals.drive(&*conn, &st, now);
             // Without it the board has no id, so the header shows no name or note. Ask again every 3 s, up to 10 times.
@@ -726,6 +762,7 @@ pub fn run_loop(
                     };
                     last_att = Some(Instant::now());
                     last_hb = Instant::now();
+                    watch.start(Instant::now());
                     emit_sample(&on_sample, &latest, &st, &sitl);
                     last_emit = Instant::now();
                 }
@@ -735,6 +772,7 @@ pub fn run_loop(
             match conn.recv() {
                 Ok((hdr, msg)) => {
                     let is_att = matches!(msg, MavMessage::ATTITUDE(_));
+                    watch.seen(mavlink::Message::message_id(&msg), Instant::now());
                     handle_msg(&mut st, &hdr, msg);
                     reboot_heartbeat(st.sample.heartbeat_at);
                     if !requested_initial && st.sample.heartbeat_at > 0.0 {
@@ -749,6 +787,9 @@ pub fn run_loop(
                         att_n += 1;
                         last_att = Some(Instant::now());
                         if !stream_followup {
+                            // This ATTITUDE may also be the one that saw a new boot; the full set goes now anyway.
+                            st.new_boot = false;
+                            watch.start(Instant::now());
                             request_streams(&*conn, &st);
                             apply_stream_rates(&*conn, &st);
                             request_diagnostics(&*conn, &st);

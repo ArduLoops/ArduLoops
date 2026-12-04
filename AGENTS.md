@@ -2,7 +2,7 @@
 
 Standing conventions are in `.cursor/rules/`. Follow the rule file. Do not copy it back into this document.
 
-- `.cursor/rules/localization.mdc` — English source phrases and Ukrainian translations for UI text.
+- `.cursor/rules/localization.mdc` — English source phrases and Ukrainian translations for UI text; assistant starters in `src/i18n/starters.ts` and `uk_starters.ts`; mission commands in `src/lib/missionCommands.json` and `uk_mission.ts`.
 - `.cursor/rules/dev-server.mdc` — start and check the web app and the MAVLink bridge.
 - `.cursor/rules/database.mdc` — catalog migrations.
 - `.cursor/rules/vehicle.mdc` — what may be sent to a real vehicle, and what counts as a check.

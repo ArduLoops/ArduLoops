@@ -22,6 +22,7 @@ import { nextSteps, prearmAsk, prearmStep, prearmTopic, stepOfParam, stepParamNa
 const settled = (state: StepState) => state === "done" || state === "off";
 import { navigate, useNavParam } from "../lib/nav";
 import { askAssistant, openAssistant, showAssistant } from "../lib/assistantAsk";
+import { FIX, stepAskStarters, WALK } from "../i18n/starters";
 import { getSetupView, getWaitingCards, setSetupView, setViewFocus, subscribeSetupView, type WaitingCard } from "../lib/setupView";
 import { APP_HTTP } from "../mav/link";
 import { PREARM_FRESH_S, preArmState } from "../lib/vehicleHeader";
@@ -229,7 +230,7 @@ function AskButton({ label, onClick }: { label: string; onClick: () => void }) {
 
 const SPARK = "M12 1.8c.35 3.1 1.55 5.2 3.7 7.35 2.15 2.15 4.25 3.35 7.35 3.7-3.1.35-5.2 1.55-7.35 3.7-2.15 2.15-3.35 4.25-3.7 7.35-.35-3.1-1.55-5.2-3.7-7.35-2.15-2.15-4.25-3.35-7.35-3.7 3.1-.35 5.2-1.55 7.35-3.7 2.15-2.15 3.35-4.25 3.7-7.35Z";
 
-/** Sends one sentence to the assistant at once, in a new chat; writes still stop on cards. */
+/** Puts one sentence in the assistant's composer, in a new chat; the user sends it. */
 export function FixButton({ text, focus, small, onSent }: { text: string; focus?: string; small?: boolean; onSent?: () => void }) {
   const t = useT();
   return (
@@ -410,7 +411,7 @@ function SetupOverview({
                 </span>
                 <Chevron />
               </button>
-              {st.state === "fail" || st.state === "warn" ? <FixButton small text={t("Fix: {step} — {reason}", { step: item.title, reason: st.reason })} /> : null}
+              {st.state === "fail" || st.state === "warn" ? <FixButton small text={t(FIX.step.text, { step: item.title, reason: st.reason })} /> : null}
             </div>
           ))}
         </div>
@@ -557,17 +558,6 @@ export function SetupStatusFeed() {
   return null;
 }
 
-/** Questions offered when Ask opens the chat, from what the step shows now. */
-function askStarters(t: Translate, title: string, frame: string, st: StepFace | undefined, drafted: boolean): string[] {
-  const out: string[] = [];
-  if (drafted) out.push(t("Are my unwritten changes right for this {frame}?", { frame: t(frame) }));
-  if (st?.state === "fail") out.push(t("Why does “{reason}” stop arming, and how do I fix it?", { reason: st.reason }));
-  else if (st?.state === "warn" && st.reason) out.push(t("What does “{reason}” mean here?", { reason: st.reason }));
-  else if (st?.state === "todo") out.push(t("What do I need to do on {step}?", { step: t(title) }));
-  out.push(t("Explain the {step} step for this {frame}.", { step: t(title), frame: t(frame) }));
-  return out.slice(0, 3);
-}
-
 export const HardwareSetup = memo(function HardwareSetup() {
   const t = useT();
   const { face, steps, states } = useSetupFace();
@@ -591,21 +581,9 @@ export const HardwareSetup = memo(function HardwareSetup() {
   const reasonOf = (st: StepFace) => stateReason(t, st);
   const openCount = required.length - done;
   const guide = frame === "plane" ? PLANE_GUIDE : COPTER_GUIDE;
-  const labelOf = (st: StepFace) => reasonOf(st) || t(STATE_LABEL[st.state]);
   const all = frame === "plane" ? PLANE : COPTER;
   const hiddenSteps = all.filter((item) => face.hidden.includes(item.id));
-  function walkMessage(): string {
-    // No link: nothing read from a vehicle, so no counts (the same rule as the Overview).
-    if (face.arm === "off") return t("Walk me through setup for this {frame}. No vehicle is linked yet.", { frame: t(frame) });
-    const open = steps
-      .map((item, i) => ({ item, st: states[i] }))
-      .filter(({ item, st }) => !item.optional && !settled(st.state))
-      .map(({ item, st }) => `${t(item.title)} (${labelOf(st)})`);
-    const parts = [t("Walk me through setup for this {frame}. {done} of {total} required steps are done.", { frame: t(frame), done, total: required.length })];
-    if (open.length) parts.push(t("Open steps: {list}.", { list: open.join("; ") }));
-    if (face.lines.length) parts.push(t("Pre-arm: {lines}.", { lines: face.lines.join("; ") }));
-    return parts.join(" ");
-  }
+  // The assistant reads the Setup status itself, so the request carries no counts or lists.
   const stepIndex = steps.indexOf(step);
   const stepWaits = !overview && waiting.has(step.id);
   return (
@@ -676,13 +654,13 @@ export const HardwareSetup = memo(function HardwareSetup() {
               <p>{overview ? t("First setup for a {frame}. Work top to bottom; the order matters.", { frame: t(frame) }) : t(step.body)}</p>
             </div>
             {overview ? (
-              <AskButton label={t("Walk me through setup")} onClick={() => askAssistant(walkMessage())} />
+              <AskButton label={t(WALK.label)} onClick={() => askAssistant(t(WALK.text, { frame: t(frame) }))} />
             ) : (
               <AskButton
                 label={t("Ask")}
                 onClick={() => {
                   setViewFocus(undefined);
-                  openAssistant(askStarters(t, step.title, frame, states[stepIndex], !!getSetupView()?.draft.length));
+                  openAssistant(stepAskStarters(t, step.title, frame, states[stepIndex], !!getSetupView()?.draft.length));
                 }}
               />
             )}

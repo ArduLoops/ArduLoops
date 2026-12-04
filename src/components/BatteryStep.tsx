@@ -2,6 +2,7 @@ import "./BatteryStep.css";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { askAssistant } from "../lib/assistantAsk";
+import { STEP_BUTTONS } from "../i18n/starters";
 import { useLinkedController } from "../lib/linkedController";
 import { CELL_VOLTS, CHEMISTRIES, guessCells, readProfile } from "../lib/vehicleProfile";
 import { noteUi, send as sendCmd, writeParam } from "../mav/cmd";
@@ -234,14 +235,14 @@ export function BatteryStep() {
               </div>
             ) : null}
             {monitor === 3 && pack.esc ? (
-              <button type="button" className="setup-fix" onClick={() => askAssistant(t("This board has a voltage-only battery sensor and the ESCs report current. Use the ESC current for mAh and capacity, and propose the parameters."))}>{t("Use ESC current")}</button>
+              <button type="button" className="setup-fix" onClick={() => askAssistant(t(STEP_BUTTONS.escCurrent.text))}>{t(STEP_BUTTONS.escCurrent.label)}</button>
             ) : null}
             {message ? <div className="mw-note warn">{Icon.warn()}<span>{t(message)}</span></div> : null}
           </div>
           <div className="ms-card">
             <div className="ms-card-head">
               <b>{t("Thresholds")}</b>
-              <button type="button" className="setup-fix" onClick={() => askAssistant(t("Set the battery thresholds and capacity for my pack. Ask me the cells, chemistry and capacity if you do not know them."))}>{t("Change")}</button>
+              <button type="button" className="setup-fix" onClick={() => askAssistant(t(STEP_BUTTONS.batteryLimits.text))}>{t(STEP_BUTTONS.batteryLimits.label)}</button>
             </div>
             {threshold("Arm above", volt(marks.arm), "BATT_ARM_VOLT")}
             {threshold("Low", `${volt(marks.low)}${lowAct != null ? ` → ${t(battActionName(vehicle, Math.round(lowAct)))}` : ""}`, "BATT_LOW_VOLT · BATT_FS_LOW_ACT")}
@@ -328,7 +329,7 @@ export function BatterySensorWizard({ onClose, fromAssistant }: { onClose: (repo
       <div className="mw-headline"><h3>{t(changed ? "Save the new sensor" : "The sensor is already set")}</h3><p>{t(changed ? "ArduPilot reads the sensor type at boot, so Save & reboot restarts the board." : "Nothing to change.")}</p></div>
       <div className="mw-sums"><div className="mw-sum"><span className="mw-dim mw-sm">{t("Monitor")}</span><b>{t(MONITOR_NAMES[choice.monitor] ?? "Sensor {n}", { n: choice.monitor })}</b><span className="mw-dim mw-sm">{changed ? `BATT_MONITOR ${stored ?? "—"} → ${choice.monitor}` : `BATT_MONITOR ${choice.monitor}`}</span></div></div>
       {pick === "module" || pick === "esc_pad" ? (
-        <button type="button" className="setup-fix" onClick={() => askAssistant(t("I use a {what} for the battery. Set its voltage and current pins and scales for this board, and propose the parameters.", { what: t(choice.title).toLowerCase() }))}>{t("Set its pins and scales")}</button>
+        <button type="button" className="setup-fix" onClick={() => askAssistant(t(STEP_BUTTONS.batteryPins.text, { what: t(choice.title).toLowerCase() }))}>{t(STEP_BUTTONS.batteryPins.label)}</button>
       ) : null}
     </>
   );
@@ -472,7 +473,7 @@ export function BatteryVoltageWizard({ onClose, fromAssistant }: { onClose: (rep
       <>
         <button type="button" className="mw-btn text" onClick={() => setPhase("measure")}>{t("Measure again")}</button>
         <div className="mw-row">
-          <button type="button" className="mw-btn quiet" onClick={() => askAssistant(t("My battery voltage reads {a} V but a meter shows {b} V. Check the battery sensor type, pins and scale.", { a: (board ?? 0).toFixed(2), b: (meter ?? 0).toFixed(2) }))}>{t("Check the sensor")}</button>
+          <button type="button" className="mw-btn quiet" onClick={() => askAssistant(t(STEP_BUTTONS.batteryMeter.text, { a: (board ?? 0).toFixed(2), b: (meter ?? 0).toFixed(2) }))}>{t(STEP_BUTTONS.batteryMeter.label)}</button>
           <button type="button" className="mw-btn primary" disabled={!ready || busy} onClick={() => void save()}>{t("Save anyway")}</button>
         </div>
       </>

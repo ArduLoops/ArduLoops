@@ -1,7 +1,18 @@
 @layer components {
   .mission-acts { margin-left: auto; display: flex; gap: 6px; flex: none; }
-  .mission-acts button { margin: 0; padding: 2px 8px; font-size: 12px; line-height: 16px; }
-  .mission-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 8px; }
+  .mission-acts button { margin: 0; padding: 2px 8px; font-size: 12px; line-height: 16px; display: inline-flex; align-items: center; gap: 4px; }
+  .mission-acts svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .mission-acts button.mission-icon { padding: 2px 5px; background: transparent; color: var(--dim); }
+  .mission-acts button.mission-icon:hover:not(:disabled) { background: var(--btn); color: var(--ink); }
+  .mission-acts button.mission-icon.armed { background: var(--hot); color: var(--bg); }
+  .mission-acts-sep { width: 1px; align-self: stretch; margin: 2px 2px; background: var(--line-strong); }
+  .mission-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 8px var(--side-w, 240px); }
+  .mission-split { cursor: col-resize; touch-action: none; position: relative; outline: none; }
+  .mission-split::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; border-radius: 1px; background: transparent;
+    transition: background 0.15s;
+  }
+  .mission-split:hover::after, .mission-split:focus-visible::after, .mission-split:active::after { background: var(--cyan); }
   .mission-map { position: relative; min-height: 0; background: var(--sunk); border-radius: 8px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
   .mission-map svg { display: block; width: 100%; height: 100%; cursor: crosshair; user-select: none; -webkit-user-select: none; }
   body.mission-drag, body.mission-drag * { user-select: none; -webkit-user-select: none; }
@@ -35,7 +46,8 @@
   .mission-kind .ghost { visibility: hidden; }
   .mission-read .off { color: var(--amber); }
   .mission-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--dim); pointer-events: none; }
-  .mission-side { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--dim); }
+  /* Tighter than the shared aside padding: the panel holds a dense list. The scrollbar takes the right edge. */
+  .mission-side { padding: 8px 4px 8px 8px; scrollbar-gutter: stable; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--dim); }
   .mission-side label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .mission-side input[type="number"] {
     width: 5.2em; background: var(--sunk); color: var(--ink); border: 0; border-radius: 6px; padding: 3px 6px;
@@ -48,31 +60,125 @@
   .mission-pts-head button { background: transparent; color: var(--dim); }
   .mission-pts-head button:hover { background: transparent; color: var(--ink); }
   .mission-pts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .mission-pts > li { display: flex; flex-direction: column; gap: 3px; padding: 2px 0; border-radius: 6px; }
-  .mission-pts > li.sel { background: var(--card-dim); padding: 4px 6px; }
-  .mission-pt-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .mission-pts > li { display: flex; flex-direction: column; gap: 4px; padding: 0; border-radius: 6px; }
+  .mission-pts > li.sel { background: var(--card-dim); padding: 0 2px 6px; }
+  .mission-pt-row { display: flex; align-items: center; gap: 2px; min-height: 26px; border-radius: 6px; }
+  .mission-pts > li:not(.sel) > .mission-pt-row:hover { background: var(--card-dim); }
   .mission-pts button { margin: 0; padding: 0 4px; background: transparent; color: var(--dim); font-size: 14px; }
   .mission-pts button:hover { background: transparent; color: var(--ink); }
-  .mission-pts button.mission-pt-name { font-size: 12px; padding: 0; text-align: left; color: var(--dim); }
-  .mission-pts li.on .mission-pt-name { color: var(--cyan); }
-  .mission-pts li.sel .mission-pt-name { color: var(--ink); }
+  .mission-pts button.mission-pt-name {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+    padding: 3px 4px; font-size: 12px; text-align: left; color: var(--dim);
+  }
+  .mission-pt-num {
+    flex: none; width: 18px; height: 18px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-size: 10px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ink);
+    box-shadow: inset 0 0 0 1.5px var(--wool);
+  }
+  .mission-pts li.sel .mission-pt-num { box-shadow: inset 0 0 0 1.5px var(--ink); }
+  .mission-pts li.on .mission-pt-num { background: var(--cyan); color: var(--bg); box-shadow: none; }
+  /* The point-type icon; the map readout's .mission-kind span is a different thing. */
+  svg.mission-kind {
+    flex: none; width: 14px; height: 14px;
+    fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+  }
+  svg.mission-kind.spline { color: var(--cyan); }
+  svg.mission-kind.time, svg.mission-kind.turns { color: var(--amber); }
+  svg.mission-kind.land { color: var(--ok); }
+  svg.mission-kind.cmd { color: var(--violet); }
+  .mission-pt-num-start { box-shadow: inset 0 0 0 1.5px var(--line-strong); color: var(--dim); }
+  .mission-pt-pos {
+    flex: 1; min-width: 0; display: flex; gap: 6px; overflow: hidden; white-space: nowrap;
+    font: 11px/1.3 "Cascadia Mono", Consolas, ui-monospace, monospace;
+  }
+  .mission-pt-pos > span:first-child { min-width: 5ch; }
+  .mission-pts li.sel .mission-pt-pos, .mission-pts button.mission-pt-name:hover .mission-pt-pos { color: var(--ink); }
+  .mission-pts li.on .mission-pt-pos { color: var(--cyan); }
+  .mission-pt-hold {
+    flex: none; padding: 0 5px; border-radius: 99px;
+    background: var(--sunk); color: var(--ink); font-size: 11px; line-height: 16px;
+  }
+  .mission-pt-alt {
+    flex: none; font: 11px/16px "Cascadia Mono", Consolas, ui-monospace, monospace; color: var(--dim);
+  }
+  .mission-pts button.mission-pt-del { flex: none; width: 22px; height: 22px; padding: 0; border-radius: 6px; }
+  @media (hover: hover) {
+    /* Over the row's right end, so the row keeps its width for the position and chips. */
+    .mission-pt-row { position: relative; }
+    .mission-pts button.mission-pt-del { position: absolute; right: 2px; top: 2px; background: var(--card-dim); opacity: 0; }
+    .mission-pts button.mission-pt-del:hover { background: var(--btn); }
+    .mission-pt-row:hover .mission-pt-del, .mission-pts li.sel .mission-pt-del, .mission-pts button.mission-pt-del:focus-visible { opacity: 1; }
+  }
   .mission-pt-edit { display: flex; flex-direction: column; gap: 4px; }
+  /* A long label ("Altitude above terrain, m") wraps; the field keeps its width and stays inside. */
+  .mission-pt-edit > label { justify-content: space-between; gap: 8px; line-height: 1.25; min-width: 0; }
+  .mission-pt-edit > label select { flex: 1; min-width: 0; max-width: 128px; }
+  .mission-pt-edit > label input[type="number"], .mission-act-fields input[type="number"] { width: 64px; flex: none; }
   .mission-pt-edit select, .mission-act-fields select {
     background: var(--sunk); color: var(--ink); border: 0; border-radius: 6px; padding: 3px 6px; font-size: 12px;
   }
-  .mission-acts-list { list-style: none; margin: 0 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .mission-act { display: flex; flex-direction: column; gap: 3px; padding-left: 6px; border-left: 2px solid transparent; }
+  .mission-acts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .mission-act { display: flex; flex-direction: column; gap: 3px; padding-left: 2px; border-left: 2px solid transparent; }
   .mission-act.gated { margin-left: 8px; border-left-color: var(--line-strong); }
   .mission-act.cond .mission-act-text { font-style: italic; }
   .mission-act.done .mission-act-text { color: var(--ok); }
   .mission-act.wait .mission-act-text { color: var(--amber); }
-  .mission-act-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .mission-act-row { display: flex; align-items: center; gap: 5px; }
+  .mission-act-row .mission-act-text { flex: 1; min-width: 0; }
+  .mission-act-icon {
+    flex: none; width: 13px; height: 13px; color: var(--dim);
+    fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+  }
+  /* One colour per kind of work; conditions (wait, distance, heading) share amber. */
+  .mission-act-icon.camera { color: var(--cyan); }
+  .mission-act-icon.target { color: #80cbc4; }
+  .mission-act-icon.payload { color: var(--violet); }
+  .mission-act-icon.loop { color: #ce93d8; }
+  .mission-act-icon.land { color: var(--ok); }
+  .mission-act-icon.clock, .mission-act-icon.distance, .mission-act-icon.heading { color: var(--amber); }
+  .mission-act-chips { list-style: none; margin: 0 0 0 26px; padding: 0; display: flex; flex-wrap: wrap; gap: 3px; }
+  .mission-act-chip {
+    display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 5px; border-radius: 5px;
+    background: var(--card-dim); color: var(--ink); font-size: 11px; white-space: nowrap; cursor: default;
+  }
+  .mission-act-chip.cond { font-style: italic; color: var(--dim); }
+  .mission-act-chip.done { color: var(--ok); }
+  .mission-act-chip.done .mission-act-icon { color: var(--ok); }
+  .mission-act-chip.wait { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
   .mission-act-tools { display: inline-flex; flex: none; }
   .mission-act-tools button { font-size: 12px; }
-  .mission-act-fields { display: flex; flex-wrap: wrap; gap: 4px 10px; }
-  .mission-act-fields label { gap: 4px; }
-  .mission-board { display: flex; gap: 4px; flex-wrap: wrap; }
-  .mission-board button { margin: 0; padding: 3px 8px; font-size: 12px; }
+  .mission-act-fields { display: flex; flex-direction: column; gap: 3px; }
+  /* Open point: one row per action; the open one becomes a card with its fields. */
+  .mission-section {
+    margin: 4px 0 0; padding-top: 4px; border-top: 1px solid var(--line-strong);
+    color: var(--dim); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
+  }
+  .mission-act-head {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; margin: 0; padding: 2px 4px;
+    background: transparent; color: var(--ink); border: 0; border-radius: 5px; font: inherit; font-size: 12px;
+    text-align: left; cursor: pointer;
+  }
+  .mission-act-head:hover { background: var(--sunk); }
+  .mission-act-head .mission-act-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mission-act.open { padding: 3px 4px 5px; background: var(--sunk); border-radius: 6px; border-left-color: var(--cyan); }
+  .mission-act.open .mission-act-head { font-weight: 600; }
+  .mission-act.open .mission-act-head .mission-act-text { white-space: normal; }
+  .mission-act.open .mission-act-head:hover { background: transparent; }
+  .mission-act.open .mission-act-fields { padding-left: 4px; }
+  /* Move and remove wait for the pointer or the open card, so the action name gets the width. */
+  @media (hover: hover) {
+    .mission-act-row:has(.mission-act-head) .mission-act-tools { display: none; }
+    .mission-act-row:has(.mission-act-head):hover .mission-act-tools,
+    .mission-act-row:has(.mission-act-head):focus-within .mission-act-tools,
+    .mission-act.open .mission-act-row .mission-act-tools { display: inline-flex; }
+  }
+  .mission-act-more {
+    align-self: flex-start; margin: 0; padding: 0; background: none; border: 0; color: var(--cyan);
+    font-size: 11px; cursor: pointer;
+  }
+  .mission-act-more:hover { text-decoration: underline; }
+  .mission-act-fields label { justify-content: space-between; align-items: center; gap: 6px; line-height: 1.25; }
   .mission-warn { color: var(--amber); margin-left: 8px; }
   .mission-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .mission-sync.on { color: var(--ok); }
@@ -92,7 +198,8 @@
   .mission-msg { color: var(--cyan); }
   .mission-msg.bad { color: var(--hot); }
   @media (max-width: 980px) {
-    .mission-body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 1fr) auto; }
+    .mission-body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 1fr) auto; gap: 8px; }
+    .mission-split { display: none; }
     .mission-side { max-height: 220px; }
   }
 }

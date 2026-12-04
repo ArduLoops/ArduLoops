@@ -43,6 +43,12 @@ include!("dispatch.rs");
 // Parameter writes, firmware calls, and tool batches.
 include!("actions.rs");
 
+// The vehicle's mission: read it, and edits that wait for a card.
+include!("mission.rs");
+
+// Model list prices for turns on the user's own key.
+include!("prices.rs");
+
 // The model loop and provider requests.
 include!("converse.rs");
 

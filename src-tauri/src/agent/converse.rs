@@ -2,6 +2,13 @@
 
 const TOOL_BUDGET: u32 = 100;
 
+/// One run's reply, and what it spent. The spend counts on every exit, a card hold or a stop included.
+struct RunOutcome {
+    reply: Result<String, String>,
+    cost: f64,
+    tokens: u64,
+}
+
 fn converse(
     provider: &str,
     model: &str,
@@ -16,7 +23,30 @@ fn converse(
     tx: &Sender<Cmd>,
     chat: &str,
     log_id: &str,
-) -> Result<(String, f64, u64), String> {
+) -> RunOutcome {
+    let mut cost = 0.0f64;
+    let mut tokens = 0u64;
+    let reply = converse_steps(provider, model, key, reasoning, system, lang, prompt, images, sample, c, tx, chat, log_id, &mut cost, &mut tokens);
+    RunOutcome { reply, cost, tokens }
+}
+
+fn converse_steps(
+    provider: &str,
+    model: &str,
+    key: &str,
+    reasoning: &str,
+    system: &str,
+    lang: &str,
+    prompt: &str,
+    images: Vec<genai::chat::Binary>,
+    sample: &Sample,
+    c: &Connection,
+    tx: &Sender<Cmd>,
+    chat: &str,
+    log_id: &str,
+    total_cost: &mut f64,
+    total_tokens: &mut u64,
+) -> Result<String, String> {
     let mut messages = vec![user_message(prompt, images)];
     let mut steer_after = latest_message_id(c, chat);
     let mut turn_id: Option<String> = None;
@@ -26,8 +56,6 @@ fn converse(
     let mut charts = ChartBook::default();
     let mut live_on = false;
     let hosted = key.is_empty();
-    let mut total_cost = 0.0f64;
-    let mut total_tokens = 0u64;
     for _ in 0..TOOL_BUDGET {
         if turn_halted() {
             return Err("stopped".into());
@@ -50,13 +78,13 @@ fn converse(
             provider_turn(provider, model, key, reasoning, system, &messages)?
         };
         apply_leaked_tools(&mut turn);
-        total_cost += turn.cost;
-        total_tokens += turn.tokens;
+        *total_cost += turn.cost;
+        *total_tokens += turn.tokens;
         if turn.calls.is_empty() {
             if turn.text.trim().is_empty() {
                 return Err("empty provider response".into());
             }
-            return Ok((turn.text, total_cost, total_tokens));
+            return Ok(turn.text);
         }
         messages.push(turn.assistant.unwrap_or_else(|| assistant_from_calls(turn.calls.clone())));
         let planned: Vec<(String, Value)> = turn.calls.iter().map(|call| {
@@ -69,7 +97,7 @@ fn converse(
         if batch.all_repeat {
             repeat_streak += 1;
             if repeat_streak >= 2 {
-                return Ok((polling_stopped(system), total_cost, total_tokens));
+                return Ok(polling_stopped(system));
             }
         } else {
             repeat_streak = 0;
@@ -351,24 +379,6 @@ fn turn_options(provider: &str, model: &str, reasoning: &str) -> genai::chat::Ch
         options = options.with_reasoning_effort(effort);
     }
     options
-}
-
-fn estimate_cost(provider: &str, model: &str, input_tokens: u64, output_tokens: u64) -> f64 {
-    let (input_rate, output_rate) = match provider {
-        "gemini" if model.contains("flash-lite") => (0.30, 2.50),
-        "gemini" if model.contains("pro") => (2.00, 12.00),
-        "gemini" => (0.75, 3.75),
-        "openai" if model.contains("luna") => (0.10, 0.50),
-        "openai" if model.contains("astra") => (10.00, 50.00),
-        "openai" => (2.00, 10.00),
-        "anthropic" if model.contains("haiku") => (1.00, 5.00),
-        "anthropic" if model.contains("opus") => (4.00, 20.00),
-        "anthropic" => (2.00, 10.00),
-        "xai" if model.contains("4.3") => (1.25, 2.50),
-        "xai" => (2.00, 6.00),
-        _ => (1.00, 5.00),
-    };
-    ((input_tokens as f64 * input_rate) + (output_tokens as f64 * output_rate)) / 1_000_000.0
 }
 
 fn install_tls() {
@@ -750,10 +760,22 @@ async fn stream_turn(
                     live_clear_reply();
                 }
                 if let Some(usage) = end.captured_usage.as_ref() {
-                    let prompt = usage.prompt_tokens.unwrap_or(0).max(0) as u64;
-                    let completion = usage.completion_tokens.unwrap_or(0).max(0) as u64;
-                    step_tokens = prompt + completion;
-                    step_cost = estimate_cost(model.adapter_kind.as_str(), model.model_name.as_str(), prompt, completion);
+                    // genai counts every prompt token in `prompt_tokens` (cache reads and writes included)
+                    // and thinking in `completion_tokens`, for every provider.
+                    let count = |v: Option<i32>| v.unwrap_or(0).max(0) as u64;
+                    let details = usage.prompt_tokens_details.as_ref();
+                    let tokens = StepTokens {
+                        input: count(usage.prompt_tokens),
+                        cache_read: count(details.and_then(|d| d.cached_tokens)),
+                        cache_write: count(details.and_then(|d| d.cache_creation_tokens)),
+                        output: count(usage.completion_tokens),
+                    };
+                    step_tokens = tokens.input + tokens.output;
+                    let provider = match model.adapter_kind.as_lower_str() {
+                        "openai_resp" => "openai",
+                        other => other,
+                    };
+                    step_cost = step_cost_usd(provider, model.model_name.as_str(), tokens, unix_now());
                     if step_tokens > 0 {
                         live_add_usage(step_cost, step_tokens);
                     }

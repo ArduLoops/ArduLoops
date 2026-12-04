@@ -39,33 +39,23 @@ export async function writeParam(name: string, value: number): Promise<string | 
   return body.error || `HTTP ${response.status}`;
 }
 
+/** One upload item. `kind` is a command of lib/missionCommands.json; the bridge sends the params it keeps. */
 export type MissionItem = {
-  kind:
-    | "waypoint"
-    | "takeoff"
-    | "rtl"
-    | "loiter"
-    | "loiter_time"
-    | "loiter_turns"
-    | "land"
-    | "speed"
-    | "servo"
-    | "relay"
-    | "cam_dist"
-    | "jump"
-    | "roi"
-    | "land_start"
-    | "delay"
-    | "distance"
-    | "yaw";
+  kind: string;
   lat: number;
   lon: number;
   alt: number;
-  /** param1..param4; the bridge's mission_shape says what each kind uses. */
+  /** param1..param4 of the command. */
   p1?: number;
   p2?: number;
   p3?: number;
   p4?: number;
+  /** The altitude of an item with a place: above home when absent. */
+  frame?: "absolute" | "terrain";
+  /** Values an item without a place carries in x, y, z (camera, gimbal, script arguments). */
+  x?: number;
+  y?: number;
+  z?: number;
 };
 
 /** The mission on the vehicle, or the reason it could not be read. */

@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import type { Components } from "react-markdown";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "./Assistant.css";
 import { ai, type AiStatus, type Chat, type CloudDoc, type LiveTurn, type LocalLog, type Msg, type Proposal } from "../assistant/api";
-import { DEFAULT_MODELS, formatTokens, formatUsd, loadCachedModels, syncModelsDev } from "../assistant/models";
+import { DEFAULT_MODELS, formatCredits, formatTokens, formatUsd, loadCachedModels, syncModelsDev } from "../assistant/models";
 import { IMAGES_PER_MESSAGE, imageFiles, shrinkImage } from "../assistant/images";
 import { Disconnected } from "./Disconnected";
 import { ProfileCard } from "./ProfileForm";
@@ -20,6 +20,8 @@ import { openOptionsInMain, useAssistantDetached, useAssistantRemote } from "../
 import { LiveHost, LiveView, liveSpecFromTools, type LiveSpec } from "./LivePlots";
 import { getLang, useT } from "../i18n/i18n";
 import { ASK_ASSISTANT, takeFocusRequest, type AskDetail } from "../lib/assistantAsk";
+import { emptyStarters, screenStarters } from "../i18n/starters";
+import { noteAgentMissionUpload } from "../lib/missionPlan";
 import { getAskStarters, getSetupView, getViewOff, sentView, setAskStarters, setViewOff, setWaitingCards, subscribeSetupView, viewLabel, type SetupView } from "../lib/setupView";
 import { getLuaQuote, quoteLabel, setLuaQuote, subscribeLuaQuote, type LuaQuote } from "../luaQuote";
 import { subscribe } from "../mav/store";
@@ -201,7 +203,28 @@ function scriptPayload(item: Proposal): { op: string; body: string } {
   }
 }
 
+function missionPayload(p: Proposal): { op: string; after: number; converted: number; shift: number | null } {
+  try {
+    const value = JSON.parse(p.payload ?? "") as { op?: unknown; summary?: Record<string, unknown> };
+    const s = value.summary ?? {};
+    return {
+      op: typeof value.op === "string" ? value.op : p.param,
+      after: Number(s.items_after) || 0,
+      converted: Array.isArray(s.converted_items) ? s.converted_items.length : 0,
+      shift: typeof s.shift_m === "number" ? s.shift_m : null,
+    };
+  } catch {
+    return { op: p.param, after: 0, converted: 0, shift: null };
+  }
+}
+
 function proposalTitle(tr: typeof import("../i18n/i18n").t, p: Proposal): string {
+  if (p.kind === "mission") {
+    const op = missionPayload(p).op;
+    if (op === "splines") return tr("Convert waypoints to splines");
+    if (op === "move_to_home") return tr("Move the mission to home");
+    return tr("Upload a new mission");
+  }
   if (p.kind === "script") {
     const op = scriptPayload(p).op;
     if (op === "delete") return tr("Delete {name}", { name: p.param });
@@ -307,6 +330,12 @@ function commentText(item: Proposal | undefined): string {
 }
 
 function changeLine(tr: typeof import("../i18n/i18n").t, item: Proposal): string {
+  if (item.kind === "mission") {
+    const m = missionPayload(item);
+    if (m.op === "splines") return tr("{n} waypoints become splines", { n: m.converted });
+    if (m.op === "move_to_home" && m.shift != null) return tr("Every point moves {m} m, altitudes stay", { m: Math.round(m.shift) });
+    return tr("{n} mission items", { n: m.after });
+  }
   if (item.kind === "script") {
     const script = scriptPayload(item);
     if (script.op === "delete") return tr("Delete {name}", { name: item.param });
@@ -547,8 +576,6 @@ export function Assistant({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   // Ask buttons elsewhere in the app send a prepared message; without an account they open Options.
-  const sendRef = useRef<typeof onSend | null>(null);
-  sendRef.current = onSend;
   const configuredRef = useRef(false);
   configuredRef.current = !!status?.configured;
   const optionsRef = useRef(onOpenOptions);
@@ -594,10 +621,6 @@ export function Assistant({
     };
     const askHere = (detail: AskDetail) => {
       setOpen(true);
-      if (detail.send) {
-        if (detail.text) void sendRef.current?.(undefined, detail.text, true);
-        return;
-      }
       if (detail.keep) return;
       if (detail.chat) {
         setViewOff(false);
@@ -605,7 +628,7 @@ export function Assistant({
         setChatId(detail.chat);
         return;
       }
-      // Ask: a new chat with the view chip on and nothing sent. A running turn is not cut.
+      // Ask: a new chat with the view chip on and the text in the composer, never sent. A running turn is not cut.
       if (!busyRef.current) newThreadRef.current?.();
       setAskStarters(detail.starters ?? []);
       if (detail.text) setDraft(detail.text);
@@ -912,6 +935,7 @@ export function Assistant({
     if (!pending.length) return;
     const idSet = new Set(pending.map((item) => item.id));
     const nextStatus = decision === "approve" ? "applied" : pending.some((item) => item.kind === "wizard") ? "cancelled" : "rejected_by_user";
+    const missions = new Set(decision === "approve" ? pending.filter((item) => item.kind === "mission").map((item) => item.id) : []);
     setProposals((prev) => prev.map((item) => idSet.has(item.id) ? { ...item, status: nextStatus } : item));
     setNote("");
     setFollowUser(true);
@@ -930,7 +954,11 @@ export function Assistant({
       sending.current = false;
       if (chatId) {
         const gen = openThread();
-        void ai.thread(chatId).then((thread) => adoptThread(gen, thread)).catch(() => {});
+        void ai.thread(chatId).then((thread) => {
+          adoptThread(gen, thread);
+          // The Mission screen loads the board's mission once the upload went through.
+          if (thread.proposals.some((p) => missions.has(p.id) && p.status === "applied")) noteAgentMissionUpload();
+        }).catch(() => {});
         void ai.live(chatId).then((row) => {
           if (row.active) {
             setBusy(true);
@@ -1456,23 +1484,31 @@ function ChatPane({
     if (narrow) setChatsOpen(false);
   }, [narrow]);
   const thread = useMemo(() => placeProposals(groupMessages(messages), proposals), [messages, proposals]);
-  const { chatCost, chatTokens, chatTurns } = useMemo(() => {
-    let cost = 0;
+  const totals = useMemo(() => turnTotals(messages, cloud), [messages, cloud]);
+  const { chatUsd, chatCredits, chatTokens, chatTurns } = useMemo(() => {
+    let usd = 0;
+    let credits = 0;
     let tokens = 0;
     let turns = 0;
     for (const b of thread) {
       if (b.kind === "tools") {
-        if (b.workedUsd) cost += b.workedUsd;
-        if (b.workedTokens) tokens += b.workedTokens;
         turns += 1;
       } else if (b.kind === "msg" && (b.msg.role === "user" || b.msg.role === "steer")) {
         turns += 1;
       }
     }
-    if (live?.cost) cost += live.cost;
+    for (const total of totals.values()) {
+      usd += total.usd;
+      credits += total.creditsUsd;
+      tokens += total.tokens;
+    }
+    if (live?.cost) {
+      if (cloud) credits += live.cost;
+      else usd += live.cost;
+    }
     if (live?.tokens) tokens += live.tokens;
-    return { chatCost: cost, chatTokens: tokens, chatTurns: turns };
-  }, [thread, live?.cost, live?.tokens]);
+    return { chatUsd: usd, chatCredits: credits, chatTokens: tokens, chatTurns: turns };
+  }, [thread, totals, cloud, live?.cost, live?.tokens]);
   const [earlier, setEarlier] = useState(0);
   useEffect(() => { setEarlier(0); }, [chatId]);
   const shownThread = useMemo(() => tailTurns(thread, 6 + earlier), [thread, earlier]);
@@ -1492,6 +1528,60 @@ function ChatPane({
     block.kind === "msg" && (block.msg.role === "user" || block.msg.role === "steer") ? index : found
   ), -1);
   const liveOnTools = liveTools > lastProposal && liveTools > lastUser;
+  let turnKey = TURN_START;
+  let turnGroups: number[] = [];
+  const renderBlock = (block: ThreadBlock, index: number): ReactNode => block.kind === "tools" ? (
+              <ToolGroup key={block.key} t={t} items={block.items} workedMs={block.workedMs} workedUsd={block.workedUsd} note={block.note} flow={index === liveTools ? flow : undefined} thought={keptThoughts[block.key]} live={busy && liveOnTools && index === liveTools ? live : null} cloud={cloud} hosted={block.workedHosted ?? totals.get(turnKey)?.hosted ?? cloud} />
+            ) : block.kind === "proposal" ? (
+              <ProposalCard key={block.key} t={t} items={block.items} busy={busy} onDecision={onDecision} onCancelWait={onCancelWait} onOpenWizard={onOpenWizard} wizardOpenId={wizardOpenId} />
+            ) : (
+              block.attach || block.quote || block.view || block.images?.length ? (
+                <div key={block.key} className="ai-user-block">
+                  <article className={block.msg.role}>
+                    {block.msg.role === "steer" ? <span className="ai-steer-label">{t("Note for later")}</span> : null}
+                    {block.msg.body}
+                  </article>
+                  {block.images?.length ? (
+                    <div className="ai-sent-images">
+                      {block.images.map((id) => (
+                        <button key={id} type="button" className="ai-thumb" aria-label={t("Image")} onClick={() => setZoom(id)}>
+                          <img src={ai.imageUrl(id)} alt="" loading="lazy" />
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  {block.attach ? <span className="ai-chip ai-chip-sent" title={block.attach}>{logName(block.attach)}</span> : null}
+                  {block.quote ? <span className="ai-chip ai-chip-line" title={block.quoteTitle}>{block.quote}</span> : null}
+                  {block.view ? <ViewChip body={block.view} t={t} /> : null}
+                </div>
+              ) : block.docs?.length && !block.msg.body ? (
+                <DocStrip key={block.key} docs={block.docs} />
+              ) : (
+              <article key={block.key} className={block.msg.role}>
+                {block.msg.role === "steer" ? <span className="ai-steer-label">{t("Note for later")}</span> : null}
+                {block.msg.role === "assistant" && block.msg.body === "This turn stopped before a reply." && index === thread.length - 1 ? (
+                  <div className="ai-resume">
+                    <AssistantMarkdown text={shownNotice(block.msg.body, t)} />
+                    <button type="button" disabled={busy} onClick={() => onSend(t("The tools above already returned. Continue from those results and do not call them again."))}>{t("Continue")}</button>
+                  </div>
+                ) : block.msg.role === "assistant" ? (
+                  <>
+                    <FailureNotice
+                      body={block.msg.body}
+                      t={t}
+                      onRetry={index === held.length - 1 && !busy && lastAsk ? () => onRetry(lastAsk.text, lastAsk.images) : undefined}
+                    />
+                    {block.msg.body && !failureParts(block.msg.body) && !TURN_NOTICES.includes(block.msg.body) ? (
+                      <CopyReply t={t} text={block.msg.body} lead={index === held.length - 1 ? nextButtons : null} />
+                    ) : null}
+                  </>
+                ) : block.msg.body}
+                {block.msg.role === "assistant" && block.msg.at !== -1 ? <ChartStrip charts={chartsUnder(held, index)} /> : null}
+                {block.msg.role === "assistant" && (block.msg.at !== -1 || block.docs?.length) ? <DocStrip docs={[...(block.docs ?? []), ...(block.msg.at === -1 ? [] : docsUnder(held, index))]} /> : null}
+                {block.msg.role === "assistant" && block.msg.at !== -1 && liveView?.index === index ? <LiveView spec={liveView.spec} /> : null}
+              </article>
+              )
+            );
   const seenChat = useRef(chatId);
   useEffect(() => { setKeptThoughts({}); }, [chatId]);
   useEffect(() => {
@@ -1731,7 +1821,7 @@ function ChatPane({
                 <div className="ai-prompts">
                   {((viewOn || logId) && askStarters.length
                     ? askStarters.map((s) => (typeof s === "string" ? { label: s, text: s } : s))
-                    : (viewOn && setupView && screenStarters(setupView, drone.ok, t)) || starterPrompts(drone.frame, drone.ok)).map((s) => (
+                    : (viewOn && setupView && screenStarters(setupView, drone.ok, t)) || emptyStarters(drone.frame, drone.ok)).map((s) => (
                     <button type="button" key={s.text} title={s.label === s.text ? undefined : t(s.text)} onClick={() => { onDraft(t(s.text)); box.current?.focus(); }}>{t(s.label)}</button>
                   ))}
                 </div>
@@ -1742,58 +1832,25 @@ function ChatPane({
                 {t("Show earlier")}
               </button>
             ) : null}
-            {held.map((block, index) => block.kind === "tools" ? (
-              <ToolGroup key={block.key} t={t} items={block.items} workedMs={block.workedMs} workedUsd={block.workedUsd} note={block.note} flow={index === liveTools ? flow : undefined} thought={keptThoughts[block.key]} live={busy && liveOnTools && index === liveTools ? live : null} />
-            ) : block.kind === "proposal" ? (
-              <ProposalCard key={block.key} t={t} items={block.items} busy={busy} onDecision={onDecision} onCancelWait={onCancelWait} onOpenWizard={onOpenWizard} wizardOpenId={wizardOpenId} />
-            ) : (
-              block.attach || block.quote || block.view || block.images?.length ? (
-                <div key={block.key} className="ai-user-block">
-                  <article className={block.msg.role}>
-                    {block.msg.role === "steer" ? <span className="ai-steer-label">{t("Note for later")}</span> : null}
-                    {block.msg.body}
-                  </article>
-                  {block.images?.length ? (
-                    <div className="ai-sent-images">
-                      {block.images.map((id) => (
-                        <button key={id} type="button" className="ai-thumb" aria-label={t("Image")} onClick={() => setZoom(id)}>
-                          <img src={ai.imageUrl(id)} alt="" loading="lazy" />
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  {block.attach ? <span className="ai-chip ai-chip-sent" title={block.attach}>{logName(block.attach)}</span> : null}
-                  {block.quote ? <span className="ai-chip ai-chip-line" title={block.quoteTitle}>{block.quote}</span> : null}
-                  {block.view ? <ViewChip body={block.view} t={t} /> : null}
-                </div>
-              ) : block.docs?.length && !block.msg.body ? (
-                <DocStrip key={block.key} docs={block.docs} />
-              ) : (
-              <article key={block.key} className={block.msg.role}>
-                {block.msg.role === "steer" ? <span className="ai-steer-label">{t("Note for later")}</span> : null}
-                {block.msg.role === "assistant" && block.msg.body === "This turn stopped before a reply." && index === thread.length - 1 ? (
-                  <div className="ai-resume">
-                    <AssistantMarkdown text={shownNotice(block.msg.body, t)} />
-                    <button type="button" disabled={busy} onClick={() => onSend(t("The tools above already returned. Continue from those results and do not call them again."))}>{t("Continue")}</button>
-                  </div>
-                ) : block.msg.role === "assistant" ? (
-                  <>
-                    <FailureNotice
-                      body={block.msg.body}
-                      t={t}
-                      onRetry={index === held.length - 1 && !busy && lastAsk ? () => onRetry(lastAsk.text, lastAsk.images) : undefined}
-                    />
-                    {block.msg.body && !failureParts(block.msg.body) && !TURN_NOTICES.includes(block.msg.body) ? (
-                      <CopyReply t={t} text={block.msg.body} lead={index === held.length - 1 ? nextButtons : null} />
-                    ) : null}
-                  </>
-                ) : block.msg.body}
-                {block.msg.role === "assistant" && block.msg.at !== -1 ? <ChartStrip charts={chartsUnder(held, index)} /> : null}
-                {block.msg.role === "assistant" && (block.msg.at !== -1 || block.docs?.length) ? <DocStrip docs={[...(block.docs ?? []), ...(block.msg.at === -1 ? [] : docsUnder(held, index))]} /> : null}
-                {block.msg.role === "assistant" && block.msg.at !== -1 && liveView?.index === index ? <LiveView spec={liveView.spec} /> : null}
-              </article>
-              )
-            ))}
+            {held.map((block, index) => {
+              if (block.kind === "msg" && block.msg.role === "user") {
+                turnKey = block.key;
+                turnGroups = [];
+              }
+              if (block.kind === "tools" && block.workedMs != null) turnGroups.push(block.workedMs);
+              const next = held[index + 1];
+              const ends = next ? next.kind === "msg" && next.msg.role === "user" : !busy;
+              const sum = ends ? totals.get(turnKey) : undefined;
+              // One group already shows the whole turn: the total would only repeat it.
+              const total = sum && !(turnGroups.length === 1 && Math.abs(turnGroups[0] - sum.ms) < 1000) ? sum : undefined;
+              const shown = renderBlock(block, index);
+              return total && total.ms > 0 ? (
+                <Fragment key={block.key}>
+                  {shown}
+                  <TurnTotal t={t} total={total} />
+                </Fragment>
+              ) : shown;
+            })}
             {busy && !live?.reply && !liveOnTools ? (
               <div className="ai-tools-live" role="status">
                 <p className="ai-tools ai-tools-status ai-thinking">
@@ -2056,7 +2113,7 @@ ${t("The assistant also gets the results of the local log tools for this log.")}
                       <div className="ai-chat-usage">
                         <span className="ai-chat-usage-label">{t("Chat usage")}</span>
                         <span className="ai-chat-usage-val">
-                          {formatUsd(chatCost) || "$0.00"}
+                          {chatCostLabel(t, chatUsd, chatCredits, cloud)}
                           {` · ${t("{n} tokens", { n: chatTokens > 0 ? formatTokens(chatTokens) : "0" })}`}
                           {chatTurns > 0 ? ` · ${t("{n} turns", { n: chatTurns })}` : ""}
                         </span>
@@ -2340,7 +2397,7 @@ const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { text: stri
 type ToolItem = { key: string; name: string; input?: string; output: string; usd?: number };
 type ThreadBlock =
   | { kind: "msg"; key: string; msg: Msg; at: number; attach?: string; images?: string[]; quote?: string; quoteTitle?: string; view?: string; docs?: SavedDoc[] }
-  | { kind: "tools"; key: string; items: ToolItem[]; workedMs?: number; workedUsd?: number; workedTokens?: number; note?: string; at: number }
+  | { kind: "tools"; key: string; items: ToolItem[]; workedMs?: number; workedUsd?: number; workedTokens?: number; workedHosted?: boolean; note?: string; at: number }
   | { kind: "proposal"; key: string; items: Proposal[]; at: number };
 
 /** The Setup view chip a sent message carried, as it was at send time. */
@@ -2399,18 +2456,82 @@ function parseToolJson(trimmed: string): { name: string; input?: string; output:
   return null;
 }
 
-function workInfo(body: string): { ms?: number; usd?: number; tokens?: number } {
+function workInfo(body: string): { ms?: number; usd?: number; tokens?: number; hosted?: boolean } {
   try {
-    const value = JSON.parse(body) as { ms?: unknown; usd?: unknown; tokens?: unknown };
+    const value = JSON.parse(body) as { ms?: unknown; usd?: unknown; tokens?: unknown; hosted?: unknown };
     return {
       ms: typeof value.ms === "number" && Number.isFinite(value.ms) ? value.ms : undefined,
       usd: typeof value.usd === "number" && Number.isFinite(value.usd) ? value.usd : undefined,
       tokens: typeof value.tokens === "number" && Number.isFinite(value.tokens) ? value.tokens : undefined,
+      hosted: typeof value.hosted === "boolean" ? value.hosted : undefined,
     };
   } catch {
     /* not a work record */
   }
   return {};
+}
+
+/** The turn a block belongs to: the key of the user message that opened it, or this before the first one. */
+const TURN_START = "turn-start";
+
+/** One turn's work, summed over every run in it (a turn goes on after an approved card). */
+type TurnTotalInfo = { ms: number; usd: number; creditsUsd: number; tokens: number; hosted: boolean };
+
+/**
+ * Work per turn, keyed like the user message blocks. Runs on ArduLoops Cloud count as AI credits
+ * (`creditsUsd`, still in USD), runs on the user's own key as dollars. Records saved before the
+ * flag existed count as `cloudNow`, the mode the assistant is in.
+ */
+function turnTotals(messages: Msg[], cloudNow: boolean): Map<string, TurnTotalInfo> {
+  const out = new Map<string, TurnTotalInfo>();
+  let key = TURN_START;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role === "user") {
+      key = `${msg.at}-${i}`;
+      continue;
+    }
+    if (msg.role !== "work") continue;
+    const info = workInfo(msg.body);
+    const total = out.get(key) ?? { ms: 0, usd: 0, creditsUsd: 0, tokens: 0, hosted: false };
+    total.ms += info.ms ?? 0;
+    total.tokens += info.tokens ?? 0;
+    if (info.hosted ?? cloudNow) {
+      total.hosted = true;
+      total.creditsUsd += info.usd ?? 0;
+    } else {
+      total.usd += info.usd ?? 0;
+    }
+    out.set(key, total);
+  }
+  return out;
+}
+
+/** Cost text in the unit the user pays in: AI credits on the Cloud, dollars on their own key. */
+function costLabel(t: (k: string, vars?: Record<string, string | number>) => string, usd: number, hosted: boolean): string {
+  if (hosted) {
+    const credits = formatCredits(usd);
+    return credits ? t("AI credits: {n}", { n: credits }) : "";
+  }
+  return formatUsd(usd);
+}
+
+function chatCostLabel(t: (k: string, vars?: Record<string, string | number>) => string, usd: number, creditsUsd: number, cloud: boolean): string {
+  const parts = [costLabel(t, creditsUsd, true), costLabel(t, usd, false)].filter(Boolean);
+  if (parts.length) return parts.join(" · ");
+  return cloud ? t("AI credits: {n}", { n: 0 }) : "$0.00";
+}
+
+function TurnTotal({ t, total }: { t: (k: string, vars?: Record<string, string | number>) => string; total: TurnTotalInfo }) {
+  const cost = total.hosted
+    ? [costLabel(t, total.creditsUsd, true), costLabel(t, total.usd, false)].filter(Boolean).join(" · ")
+    : costLabel(t, total.usd, false);
+  return (
+    <p className="ai-turn-total">
+      {workedLabel(t, total.ms)}
+      {cost ? <span className="ai-cost">{` · ${cost}`}</span> : null}
+    </p>
+  );
 }
 
 function workMs(body: string): number | undefined {
@@ -2514,7 +2635,7 @@ function groupMessages(messages: Msg[]): ThreadBlock[] {
       if (parsed.name !== "suggest_next") items.push({ key: `${messages[i].at}-${i}`, ...parsed });
       i += 1;
     }
-    let workedInfo: { ms?: number; usd?: number; tokens?: number } = {};
+    let workedInfo: { ms?: number; usd?: number; tokens?: number; hosted?: boolean } = {};
     if (i < messages.length && messages[i].role === "work") {
       workedInfo = workInfo(messages[i].body);
       i += 1;
@@ -2530,6 +2651,7 @@ function groupMessages(messages: Msg[]): ThreadBlock[] {
       workedMs: workedInfo.ms,
       workedUsd: workedInfo.usd,
       workedTokens: workedInfo.tokens,
+      workedHosted: workedInfo.hosted,
       note: groupNote || undefined,
       at: messages[start].at,
     });
@@ -2559,6 +2681,9 @@ function mergeToolRuns(blocks: ThreadBlock[]): ThreadBlock[] {
         at: prev.at,
         note: block.note || prev.note,
         workedMs: prev.workedMs == null && block.workedMs == null ? undefined : (prev.workedMs ?? 0) + (block.workedMs ?? 0),
+        workedUsd: prev.workedUsd == null && block.workedUsd == null ? undefined : (prev.workedUsd ?? 0) + (block.workedUsd ?? 0),
+        workedTokens: prev.workedTokens == null && block.workedTokens == null ? undefined : (prev.workedTokens ?? 0) + (block.workedTokens ?? 0),
+        workedHosted: prev.workedHosted ?? block.workedHosted,
       };
       continue;
     }
@@ -2953,8 +3078,37 @@ function latestLive(blocks: ThreadBlock[]): { index: number; spec: LiveSpec } | 
 }
 
 function toolTitle(item: ToolItem): string {
+  if (item.name === "mission_edit") {
+    const hint = missionHint(item.input, item.output);
+    if (hint) return `${item.name} · ${hint}`;
+  }
   const hint = nameHint(item.input) || nameHint(item.output);
   return hint ? `${item.name} · ${hint}` : item.name;
+}
+
+/** A mission edit by what it changes: "splines: items 2, 4" or "move_to_home: 1.4 km", not an item count. */
+function missionHint(input?: string, output?: string): string {
+  const parse = (raw?: string): Record<string, unknown> => {
+    try {
+      const value = JSON.parse(raw ?? "") as unknown;
+      return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  };
+  const args = parse(input);
+  const out = parse(output);
+  const first = Array.isArray(out.results) ? (out.results[0] as Record<string, unknown> | undefined) : undefined;
+  const summary = (out.summary ?? first?.summary ?? {}) as Record<string, unknown>;
+  const op = textBit(summary.op) || textBit(args.op);
+  if (!op) return "";
+  if (Array.isArray(summary.converted_items)) return `${op}: items ${summary.converted_items.join(", ")}`;
+  if (typeof summary.shift_m === "number") {
+    const m = summary.shift_m;
+    return `${op}: ${m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`}`;
+  }
+  if (typeof summary.items_after === "number") return `${op}: ${summary.items_after} items`;
+  return op;
 }
 
 function nameHint(raw?: string): string {
@@ -3238,86 +3392,33 @@ function changeBit(value: unknown): string {
   }).filter(Boolean).slice(0, 6).join(", ");
 }
 
-/** Four starts: before the first flight, tuning after it, the WebTools check, and a review of the last flight. */
-const STARTER_LABELS = [
-  "Prepare for the first flight",
-  "Tune from the newest log",
-  "WebTools check",
-  "Review the last flight",
-];
-
-type Starter = { label: string; text: string };
-
-/** One-tap questions for the screen the assistant sees; null where the screen has none of its own. Already translated. */
-function screenStarters(v: SetupView, linked: boolean, t: (s: string, vars?: Record<string, string | number>) => string): Starter[] | null {
-  if (v.view === "mission") {
-    return [
-      { label: t("Check the mission"), text: t("Check this mission for this vehicle: altitude, leg lengths and turns against the navigation settings. What would go wrong, and what should I change?") },
-      { label: t("How will it fly?"), text: t("How will this vehicle fly this mission with the current navigation settings? Where will it cut corners or overshoot, and why?") },
-      { label: t("Tune navigation"), text: t("Look at the navigation settings (L1 period and damping, waypoint radius, cruise speed) for this mission and propose changes as a proposal, with the reason for each.") },
-      { label: t("Failsafes on this mission"), text: t("What happens on this mission if the link or the battery fails? Check the failsafe settings that apply.") },
-    ];
-  }
-  if (v.view === "lua") {
-    const file = v.detail && "file" in v.detail ? v.detail.file : "";
-    if (!file) {
-      return [
-        ...(linked ? [{ label: t("Scripts on the vehicle"), text: t("Which Lua scripts are on the vehicle, and what does each one do?") }] : []),
-        { label: t("Write a script"), text: t("Help me write a Lua script for this vehicle. Ask what it should do first.") },
-      ];
-    }
-    return [
-      { label: t("Explain the script"), text: t("Explain what {file} does, how it is configured, and what it changes on the vehicle.", { file }) },
-      { label: t("Is it working?"), text: t("Is {file} running correctly? Check its messages and errors and tell me what is wrong.", { file }) },
-      { label: t("Change the script"), text: t("Help me change {file}. Ask what behavior I want first, then propose the edit.", { file }) },
-    ];
-  }
-  return null;
-}
-
-/**
- * Starts without a link: nothing can be read from the board, so they use the logs on this computer
- * (list_logs and the local log tools) and help to connect.
- */
-const OFFLINE_STARTERS: Starter[] = [
-  { label: "Connect the vehicle", text: "Help me connect my vehicle to ArduLoops: USB, telemetry radio, Wi-Fi or SITL. Ask what I have first." },
-  { label: "Review the newest log", text: "Take the newest log on this computer and review that flight: what it did, every warning, failsafe and error, vibration and power. What should be fixed?" },
-  { label: "Tune from a saved log", text: "Take the newest log on this computer and review the control loops and filters. What should change, and why? I will write the changes when the vehicle is linked." },
-  { label: "WebTools check of a log", text: "Check the newest log on this computer with the WebTools reviews that apply to it. Give each finding with its number and the parameter it points to." },
-];
-
-/** The four starts as a short label and the full message the click sends. */
-function starterPrompts(frame: string | undefined, linked: boolean): Starter[] {
-  if (!linked) return OFFLINE_STARTERS;
-  return starterTexts(frame).map((text, i) => ({ label: STARTER_LABELS[i] ?? text, text }));
-}
-
-function starterTexts(frame: string | undefined): string[] {
-  if (frame === "plane") {
-    return [
-      "Get this plane ready for its first flight. Read the Setup status first and skip what is already done; name only what is still missing or wrong, and help me finish it. Check and set up logging so the next log can be read by the WebTools reviews.",
-      "Download the newest log from the board, review the control loops and filters of this plane, and make the changes that give the best result. Then get the plane and me ready for the next test flight: what to fly and what to watch. When the tune is done, say so and suggest ending the tuning phase.",
-      "Download the newest log from the board and check this plane with the WebTools reviews that apply to it: HardwareReport, FilterReview, PIDReview, and MAGFit when a compass is fitted. Skip a review this plane or the log cannot support and say why. Give each finding with its number and the parameter it points to, and fix what needs fixing.",
-      "Download the newest log from the board and review that flight of this plane: what it did, every warning, failsafe, and error, vibration and power, and what changed since the previous log. Fix what needs fixing.",
-    ];
-  }
-  if (frame === "copter") {
-    return [
-      "Get this copter ready for its first flight. Read the Setup status first and skip what is already done; name only what is still missing or wrong, and help me finish it. Check and set up logging so the next log can be read by the WebTools reviews.",
-      "Download the newest log from the board, review the PID loops and filters of this copter, and make the changes that give the best result. Then get the copter and me ready for the next test flight: what to fly and what to watch. When the tune is done, say so and suggest ending the tuning phase.",
-      "Download the newest log from the board and check this copter with the WebTools reviews that apply to it: HardwareReport, FilterReview, PIDReview, motor balance, and MAGFit when a compass is fitted. Skip a review this copter or the log cannot support and say why. Give each finding with its number and the parameter it points to, and fix what needs fixing.",
-      "Download the newest log from the board and review that flight of this copter: what it did, every warning, failsafe, and error, vibration and power, and what changed since the previous log. Fix what needs fixing.",
-    ];
-  }
-  return [
-    "Get this vehicle ready for its first flight. Read the Setup status first and skip what is already done; name only what is still missing or wrong, and help me finish it. Check and set up logging so the next log can be read by the WebTools reviews.",
-    "Download the newest log from the board, review the control loops and filters, and make the changes that give the best result. Then get the vehicle and me ready for the next test flight: what to fly and what to watch. When the tune is done, say so and suggest ending the tuning phase.",
-    "Download the newest log from the board and check this vehicle with the WebTools reviews that apply to it. Skip a review this vehicle or the log cannot support and say why. Give each finding with its number and the parameter it points to, and fix what needs fixing.",
-    "Download the newest log from the board and review that flight: what it did, every warning, failsafe, and error, vibration and power, and what changed since the previous log. Fix what needs fixing.",
-  ];
-}
-
 const HEAVY_OUTPUT = 24_000;
+
+/** How many tools ran, and how many failed, as two quiet marks; the rows open on expand. */
+function ToolCount({ t, count, failed }: { t: (k: string, vars?: Record<string, string | number>) => string; count: number; failed: number }) {
+  const tools = t("Tools called: {n}", { n: count });
+  const fails = t("Failed: {n}", { n: failed });
+  return (
+    <span className="ai-tools-count">
+      <span title={tools} aria-label={tools}>
+        <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+          <path d="M10.6 2.2a3.3 3.3 0 0 0-3.9 4.4L2.4 10.9a1.4 1.4 0 0 0 2 2l4.3-4.3a3.3 3.3 0 0 0 4.4-3.9l-2 2-1.9-.5-.5-1.9z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+        </svg>
+        {count}
+      </span>
+      {failed ? (
+        <span className="ai-tools-fail" title={fails} aria-label={fails}>
+          <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M8 4.8v3.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            <circle cx="8" cy="11" r="0.75" fill="currentColor" />
+          </svg>
+          {failed}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 function SizeWarn({ title }: { title: string }) {
   return (
@@ -3387,13 +3488,18 @@ function ReasoningNote({ t, text }: { t: (k: string) => string; text: string }) 
 }
 
 const ToolGroup = memo(function ToolGroup({
-  t, items, workedMs, workedUsd, note, thought, live, flow,
+  t, items, workedMs, workedUsd, note, thought, live, flow, cloud, hosted,
 }: {
   t: (k: string, vars?: Record<string, string | number>) => string;
   items: ToolItem[];
+  /** Time and spend of the run that made this group: the steps up to its card or reply. */
   workedMs?: number;
   workedUsd?: number;
   note?: string;
+  /** The live run is on ArduLoops Cloud. */
+  cloud: boolean;
+  /** This turn ran on ArduLoops Cloud: tool costs in AI credits. */
+  hosted: boolean;
   thought?: string;
   live: LiveTurn | null;
   flow?: Sample["log_download"];
@@ -3403,19 +3509,23 @@ const ToolGroup = memo(function ToolGroup({
   const moved = thought && !(live && !live.reply) ? thought : "";
   const failed = useMemo(() => items.map((item) => toolFailed(item.output)), [items]);
   const heavyCount = useMemo(() => items.reduce((count, item) => count + (item.output.length > HEAVY_OUTPUT ? 1 : 0), 0), [items]);
+  const names = useMemo(() => [...new Set(items.map((item) => item.name))].join(", "), [items]);
+  const failCount = failed.filter(Boolean).length;
+  const cost = workedUsd ? costLabel(t, workedUsd, hosted) : "";
   return (
     <div className="ai-tools-live">
-    <details className={failed.some(Boolean) ? "ai-tools ai-has-fail" : "ai-tools"}>
+    <details className="ai-tools">
       <summary>
         {live && !live.tool ? <span className="ai-think-spin" aria-hidden /> : null}
         <span className="ai-tools-names">
-          {live ? running : workedMs != null ? workedLabel(t, workedMs) : t("Tools")}
-          {!live && workedUsd ? <span className="ai-cost">{` · ${formatUsd(workedUsd)}`}</span> : null}
+          {live ? running : workedMs != null ? workedLabel(t, workedMs) : names || t("Tools")}
+          {!live && cost ? <span className="ai-cost">{` · ${cost}`}</span> : null}
         </span>
+        {!live && items.length ? <ToolCount t={t} count={items.length} failed={failCount} /> : null}
         {live ? (
           <span className="ai-live-time-wrap">
             <LiveClock t={t} live={live} />
-            {live.cost ? <span className="ai-cost-live">{` · ${formatUsd(live.cost)}`}</span> : null}
+            {live.cost ? <span className="ai-cost-live">{` · ${costLabel(t, live.cost, cloud)}`}</span> : null}
           </span>
         ) : null}
         {heavyCount > 0 ? <SizeWarn title={t("Large results in this turn: {n}. They are kept whole.", { n: heavyCount })} /> : null}
@@ -3424,7 +3534,7 @@ const ToolGroup = memo(function ToolGroup({
         {moved ? <ReasoningNote t={t} text={moved} /> : null}
         {passed ? <PassedNote t={t} text={passed} /> : null}
         {items.map((item, index) => (
-          <ToolRow key={item.key} t={t} item={item} failed={failed[index]} />
+          <ToolRow key={item.key} t={t} item={item} failed={failed[index]} hosted={hosted} />
         ))}
       </ul>
     </details>
@@ -3434,14 +3544,15 @@ const ToolGroup = memo(function ToolGroup({
 });
 
 function ToolRow({
-  t, item, failed,
+  t, item, failed, hosted,
 }: {
   t: (k: string, vars?: Record<string, string | number>) => string;
   item: ToolItem;
+  hosted: boolean;
   failed: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const hint = nameHint(item.input) || nameHint(item.output);
+  const hint = (item.name === "mission_edit" && missionHint(item.input, item.output)) || nameHint(item.input) || nameHint(item.output);
   const output = open ? shownOutput(item) : "";
   return (
     <li>
@@ -3452,7 +3563,7 @@ function ToolRow({
             <SizeWarn title={t("Large result, kept whole. {n} characters.", { n: item.output.length })} />
           ) : null}
           {hint ? <span className="ai-tool-hint" title={hint}>{` · ${hint}`}</span> : null}
-          {item.usd ? <span className="ai-tool-cost" title={`$${item.usd.toFixed(4)}`}>{` · ${formatUsd(item.usd)}`}</span> : null}
+          {item.usd ? <span className="ai-tool-cost" title={hosted ? undefined : `$${item.usd.toFixed(4)}`}>{` · ${costLabel(t, item.usd, hosted)}`}</span> : null}
         </summary>
         {open && item.input !== undefined ? (
           <>

@@ -7,6 +7,7 @@ import { noteUi, sameParam, send as sendCmd, writeParam } from "../mav/cmd";
 import { getSnapshot } from "../mav/store";
 import { useStorePicked } from "../mav/view";
 import { openAssistant } from "../lib/assistantAsk";
+import { PARAM_ASK } from "../i18n/starters";
 import { setViewFocus, useViewDraft } from "../lib/setupView";
 
 export const OUTPUTS = 16;
@@ -188,7 +189,7 @@ export function FieldAsk({ name }: { name: string }) {
       onClick={(ev) => {
         ev.preventDefault();
         setViewFocus(name);
-        openAssistant([t("Is my value for {name} right for this vehicle?", { name }), t("What does {name} change in flight?", { name })]);
+        openAssistant(PARAM_ASK.map((q) => t(q.text, { name })));
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8c.35 3.1 1.55 5.2 3.7 7.35 2.15 2.15 4.25 3.35 7.35 3.7-3.1.35-5.2 1.55-7.35 3.7-2.15 2.15-3.35 4.25-3.7 7.35-.35-3.1-1.55-5.2-3.7-7.35-2.15-2.15-4.25-3.35-7.35-3.7 3.1-.35 5.2-1.55 7.35-3.7 2.15-2.15 3.35-4.25 3.7-7.35Z" /></svg>

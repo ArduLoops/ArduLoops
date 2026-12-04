@@ -969,19 +969,19 @@ mod mission_shape_tests {
     use super::*;
 
     fn item(kind: &str, p1: f64, p2: f64) -> MissionItem {
-        MissionItem { kind: kind.into(), lat: -35.36, lon: 149.16, alt: 60.0, p1, p2, p3: 0.0, p4: 0.0 }
+        MissionItem { kind: kind.into(), lat: -35.36, lon: 149.16, alt: 60.0, p1, p2, ..Default::default() }
     }
 
     #[test]
     fn actions_carry_their_params_and_no_position() {
-        let (cmd, mission_frame, x, y, z, p) = mission_shape(&item("servo", 9.0, 1900.0));
+        let (cmd, frame, x, y, z, p) = mission_shape(&item("servo", 9.0, 1900.0));
         assert_eq!(cmd, MavCmd::MAV_CMD_DO_SET_SERVO);
-        assert!(mission_frame);
+        assert_eq!(frame, MavFrame::MAV_FRAME_MISSION);
         assert_eq!((x, y, z), (0, 0, 0.0));
         assert_eq!(p, [9.0, 1900.0, 0.0, 0.0]);
         let (cmd, _, _, _, _, p) = mission_shape(&item("speed", 0.0, 18.0));
         assert_eq!(cmd, MavCmd::MAV_CMD_DO_CHANGE_SPEED);
-        assert_eq!(p, [0.0, 18.0, -1.0, 0.0]);
+        assert_eq!(p, [0.0, 18.0, 0.0, 0.0]);
         let (cmd, _, _, _, _, p) = mission_shape(&item("jump", 5.0, 1.0));
         assert_eq!(cmd, MavCmd::MAV_CMD_DO_JUMP);
         assert_eq!(p, [5.0, 1.0, 0.0, 0.0]);
@@ -990,13 +990,152 @@ mod mission_shape_tests {
 
     #[test]
     fn loiter_points_keep_their_position_and_hold() {
-        let (cmd, mission_frame, x, y, z, p) = mission_shape(&item("loiter_time", 20.0, 0.0));
+        let (cmd, frame, x, y, z, p) = mission_shape(&item("loiter_time", 20.0, 0.0));
         assert_eq!(cmd, MavCmd::MAV_CMD_NAV_LOITER_TIME);
-        assert!(!mission_frame);
+        assert_eq!(frame, MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT);
         assert_eq!((x, y, z), (deg_e7(-35.36), deg_e7(149.16), 60.0));
         assert_eq!(p[0], 20.0);
         assert_eq!(mission_shape(&item("loiter_turns", 2.0, 0.0)).0, MavCmd::MAV_CMD_NAV_LOITER_TURNS);
         assert_eq!(mission_shape(&item("land", 0.0, 0.0)).0, MavCmd::MAV_CMD_NAV_LAND);
         assert_eq!(mission_shape(&item("roi", 0.0, 0.0)).0, MavCmd::MAV_CMD_DO_SET_ROI);
+        let (cmd, frame, _, _, z, p) = mission_shape(&item("spline", 4.0, 0.0));
+        assert_eq!((cmd, frame, p[0]), (MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT, MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, 4.0));
+        assert!(z > 0.0, "a spline keeps its altitude");
+        assert_eq!(mission_shape(&item("waypoint", 3.0, 2.0)).5, [3.0, 2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn any_stored_command_uploads_with_its_values() {
+        let mut photo = item("digicam_control", 0.0, 0.0);
+        photo.x = 1.0;
+        let (cmd, frame, x, _, _, _) = mission_shape(&photo);
+        assert_eq!((cmd, frame, x), (MavCmd::MAV_CMD_DO_DIGICAM_CONTROL, MavFrame::MAV_FRAME_MISSION, 1));
+        let mut terrain = item("waypoint", 0.0, 0.0);
+        terrain.frame = Some("terrain".into());
+        assert_eq!(mission_shape(&terrain).1, MavFrame::MAV_FRAME_GLOBAL_TERRAIN_ALT_INT);
+        let mut gimbal = item("gimbal_pitchyaw", -45.0, 10.0);
+        gimbal.z = 1.0;
+        let (cmd, _, _, _, z, p) = mission_shape(&gimbal);
+        assert_eq!((cmd, z, p[0], p[1]), (MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, 1.0, -45.0, 10.0));
+        assert_eq!(mission_shape(&item("vtol_takeoff", 0.0, 0.0)).0, MavCmd::MAV_CMD_NAV_VTOL_TAKEOFF);
+        assert_eq!(mission_shape(&item("winch", 1.0, 1.0)).0, MavCmd::MAV_CMD_DO_WINCH);
+    }
+}
+
+#[cfg(test)]
+mod stream_watch_tests {
+    use super::*;
+
+    const RC: u32 = MSG_RC_CHANNELS as u32;
+
+    fn rc_cmds(cmds: &[(f32, f32)]) -> usize {
+        cmds.iter().filter(|(mid, _)| *mid == MSG_RC_CHANNELS).count()
+    }
+
+    #[test]
+    fn a_flowing_message_is_not_asked_again() {
+        let t0 = Instant::now();
+        let mut w = StreamWatch::default();
+        w.start(t0);
+        for s in 0..20u64 {
+            for &mid in WATCHED_STREAMS {
+                w.seen(mid as u32, t0 + Duration::from_secs(s));
+            }
+            assert!(w.due(t0 + Duration::from_secs(s)).is_empty(), "second {s}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_during_the_grace_or_while_paused() {
+        let t0 = Instant::now();
+        let mut w = StreamWatch::default();
+        assert!(w.due(t0 + Duration::from_secs(60)).is_empty(), "never started");
+        w.start(t0);
+        assert!(w.due(t0 + Duration::from_secs(4)).is_empty());
+        w.pause();
+        assert!(w.due(t0 + Duration::from_secs(60)).is_empty());
+    }
+
+    #[test]
+    fn a_silent_message_is_asked_with_growing_gaps_and_a_cap() {
+        let t0 = Instant::now();
+        let mut w = StreamWatch::default();
+        w.start(t0);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // Everything else flows; only RC_CHANNELS never came.
+        let mut asked = Vec::new();
+        for s in 0..400u64 {
+            for &mid in WATCHED_STREAMS {
+                if mid != MSG_RC_CHANNELS {
+                    w.seen(mid as u32, at(s));
+                }
+            }
+            let due = w.due(at(s));
+            assert_eq!(due.len(), rc_cmds(&due), "only RC is due");
+            if rc_cmds(&due) > 0 {
+                assert_eq!(due[0], (MSG_RC_CHANNELS, 40_000.0));
+                asked.push(s);
+            }
+        }
+        assert_eq!(asked, vec![5, 15, 45, 105, 165]);
+    }
+
+    #[test]
+    fn a_message_that_stops_is_asked_again_and_the_count_restarts_when_it_returns() {
+        let t0 = Instant::now();
+        let mut w = StreamWatch::default();
+        w.start(t0);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        for s in 0..=10 {
+            w.seen(RC, at(s));
+        }
+        assert_eq!(rc_cmds(&w.due(at(12))), 0, "2 s quiet is under the limit");
+        assert_eq!(rc_cmds(&w.due(at(13))), 1, "3 s quiet");
+        assert_eq!(rc_cmds(&w.due(at(14))), 0, "waits for the next gap");
+        w.seen(RC, at(15));
+        assert_eq!(rc_cmds(&w.due(at(18))), 1, "back, then quiet again: a fresh first repeat");
+    }
+
+    #[test]
+    fn a_new_set_restarts_the_count() {
+        let t0 = Instant::now();
+        let mut w = StreamWatch::default();
+        w.start(t0);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(rc_cmds(&w.due(at(5))), 1);
+        w.start(at(6));
+        assert_eq!(rc_cmds(&w.due(at(10))), 0, "grace after the new set");
+        assert_eq!(rc_cmds(&w.due(at(11))), 1);
+    }
+
+    #[test]
+    fn a_new_boot_on_an_open_link_is_flagged() {
+        let mut st = LinkState::new();
+        let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+        let attitude = |ms: u32| MavMessage::ATTITUDE(mavlink::dialects::ardupilotmega::ATTITUDE_DATA {
+            time_boot_ms: ms, roll: 0.0, pitch: 0.0, yaw: 0.0, rollspeed: 0.0, pitchspeed: 0.0, yawspeed: 0.0,
+        });
+        handle_msg(&mut st, &hdr, attitude(600_000));
+        handle_msg(&mut st, &hdr, attitude(600_020));
+        assert!(!st.new_boot);
+        handle_msg(&mut st, &hdr, attitude(3_000));
+        assert!(st.new_boot);
+    }
+
+    #[test]
+    fn the_reboot_set_is_interval_commands_with_attitude_first() {
+        let cmds = reboot_interval_cmds();
+        assert_eq!(cmds[0], (MSG_ATTITUDE, 20_000.0));
+        assert!(cmds.contains(&(MSG_RC_CHANNELS, 40_000.0)));
+        assert!(cmds.contains(&(193.0, 500_000.0)));
+    }
+
+    #[test]
+    fn the_queue_keeps_one_command_per_message() {
+        let mut q = IntervalQueue::default();
+        q.push((MSG_RC_CHANNELS, 40_000.0));
+        q.push((MSG_RC_CHANNELS, 40_000.0));
+        q.push((MSG_VFR_HUD, 100_000.0));
+        assert_eq!(q.cmds.len(), 2);
     }
 }

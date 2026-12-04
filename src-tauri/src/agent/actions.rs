@@ -594,8 +594,9 @@ fn note_tool(c: &Connection, chat: &str, name: &str, args: &Value, result: &Valu
     ).ok();
 }
 
-fn save_work(c: &Connection, chat: &str, ms: i64, cost: f64, tokens: u64) {
-    let mut body = json!({ "ms": ms.max(0) });
+/// One run's work record. `hosted` marks a run on ArduLoops Cloud, whose cost the chat shows in AI credits.
+fn save_work(c: &Connection, chat: &str, ms: i64, cost: f64, tokens: u64, hosted: bool) {
+    let mut body = json!({ "ms": ms.max(0), "hosted": hosted });
     if cost > 0.0 {
         body["usd"] = json!((cost * 1e6).round() / 1e6);
     }
@@ -651,7 +652,7 @@ fn runs_in_parallel(name: &str, args: &Value) -> bool {
         "set_param" | "set_mode" | "arm" | "disarm" | "reboot" | "erase_vehicle_logs" | "connect"
         | "disconnect" | "vehicle_comment" | "profile_widget" | "download_vehicle_log" | "show_live"
         | "script_list" | "script_read" | "script_write" | "script_delete" | "script_restart"
-        | "mav_command" | "wait" | "rc_stick" => false,
+        | "mav_command" | "wait" | "rc_stick" | "mission_read" | "mission_edit" => false,
         "firmware_build" => !matches!(args["action"].as_str(), Some("submit") | Some("status") | Some("logs") | Some("download")),
         "firmware_flash" => !matches!(args["action"].as_str(), Some("start_bootloader") | Some("prepare")),
         _ => true,

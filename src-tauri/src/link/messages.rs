@@ -11,61 +11,61 @@ fn sim_deg(v: f32) -> f64 {
     if n.abs() > 180.0 { n / 1e7 } else { n }
 }
 
-/// The MAVLink shape of one plan item: command, whether it is a MAV_FRAME_MISSION item
-/// (no position), x/y/z and param1..param4.
+/// The MAVLink shape of one plan item: command, frame, x/y/z and param1..param4.
 ///
-/// Navigation: `waypoint`, `takeoff`, `loiter` (unlimited), `loiter_time` (p1 s),
-/// `loiter_turns` (p1 turns), `land`, `rtl`.
-/// Actions: `speed` (p1 speed type, p2 m/s), `servo` (p1 channel, p2 PWM), `relay`
-/// (p1 relay, p2 0/1), `cam_dist` (p1 m), `jump` (p1 target item, p2 repeats), `roi`
-/// (a position), `land_start` (a position).
-/// Conditions: `delay` (p1 s), `distance` (p1 m to the next waypoint), `yaw` (p1 deg).
-fn mission_shape(item: &MissionItem) -> (MavCmd, bool, i32, i32, f32, [f32; 4]) {
-    let at = (deg_e7(item.lat), deg_e7(item.lon), item.alt as f32);
-    let p = [item.p1 as f32, item.p2 as f32, item.p3 as f32, item.p4 as f32];
-    let none = [0.0f32; 4];
-    let (cmd, mission_frame, params) = match item.kind.as_str() {
-        "takeoff" => (MavCmd::MAV_CMD_NAV_TAKEOFF, false, none),
-        "loiter" => (MavCmd::MAV_CMD_NAV_LOITER_UNLIM, false, none),
-        "loiter_time" => (MavCmd::MAV_CMD_NAV_LOITER_TIME, false, [p[0], 0.0, 0.0, 0.0]),
-        "loiter_turns" => (MavCmd::MAV_CMD_NAV_LOITER_TURNS, false, [p[0], 0.0, 0.0, 0.0]),
-        "land" => (MavCmd::MAV_CMD_NAV_LAND, false, none),
-        "rtl" => return (MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, true, at.0, at.1, 0.0, none),
-        "speed" => (MavCmd::MAV_CMD_DO_CHANGE_SPEED, true, [p[0], p[1], -1.0, 0.0]),
-        "servo" => (MavCmd::MAV_CMD_DO_SET_SERVO, true, [p[0], p[1], 0.0, 0.0]),
-        "relay" => (MavCmd::MAV_CMD_DO_SET_RELAY, true, [p[0], p[1], 0.0, 0.0]),
-        "cam_dist" => (MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST, true, [p[0], 0.0, 0.0, 0.0]),
-        "jump" => (MavCmd::MAV_CMD_DO_JUMP, true, [p[0], p[1], 0.0, 0.0]),
-        "roi" => (MavCmd::MAV_CMD_DO_SET_ROI, false, none),
-        "land_start" => (MavCmd::MAV_CMD_DO_LAND_START, false, none),
-        "delay" => (MavCmd::MAV_CMD_CONDITION_DELAY, true, [p[0], 0.0, 0.0, 0.0]),
-        "distance" => (MavCmd::MAV_CMD_CONDITION_DISTANCE, true, [p[0], 0.0, 0.0, 0.0]),
-        "yaw" => (MavCmd::MAV_CMD_CONDITION_YAW, true, [p[0], 0.0, 0.0, 0.0]),
-        _ => (MavCmd::MAV_CMD_NAV_WAYPOINT, false, none),
+/// `crate::mission_catalog` (src/lib/missionCommands.json) lists every command AP_Mission
+/// stores and the params it keeps (`mavlink_int_to_mission_cmd`). Those params go out as given
+/// and the others as 0, so a mission read from the board uploads back unchanged.
+/// An item with a place sends it in x/y/z above home, or as `frame` says (`absolute`,
+/// `terrain`). An item without one is MAV_FRAME_MISSION and sends the `x`, `y`, `z` values
+/// its command uses (camera, gimbal, script arguments).
+fn mission_shape(item: &MissionItem) -> (MavCmd, MavFrame, i32, i32, f32, [f32; 4]) {
+    let fallback = (MavCmd::MAV_CMD_NAV_WAYPOINT, MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, 0, 0, 0.0, [0.0f32; 4]);
+    let Some(c) = crate::mission_catalog::by_kind(&item.kind) else {
+        return fallback;
     };
-    if mission_frame {
-        (cmd, true, 0, 0, 0.0, params)
-    } else {
-        (cmd, false, at.0, at.1, at.2, params)
+    let Some(cmd) = MavCmd::from_u32(c.id) else {
+        return fallback;
+    };
+    let raw = [item.p1, item.p2, item.p3, item.p4];
+    let mut params = [0.0f32; 4];
+    for f in &c.p {
+        if let Some(i) = crate::mission_catalog::param_index(&f.f) {
+            params[i] = raw[i] as f32;
+        }
     }
+    if c.loc {
+        let frame = match item.frame.as_deref() {
+            Some("absolute") => MavFrame::MAV_FRAME_GLOBAL_INT,
+            Some("terrain") => MavFrame::MAV_FRAME_GLOBAL_TERRAIN_ALT_INT,
+            _ => MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+        };
+        return (cmd, frame, deg_e7(item.lat), deg_e7(item.lon), item.alt as f32, params);
+    }
+    let (mut x, mut y, mut z) = (0i32, 0i32, 0.0f32);
+    for f in &c.xyz {
+        match f.f.as_str() {
+            "x" => x = item.x.round() as i32,
+            "y" => y = item.y.round() as i32,
+            "z" => z = item.z as f32,
+            _ => {}
+        }
+    }
+    (cmd, MavFrame::MAV_FRAME_MISSION, x, y, z, params)
 }
 
 /// ArduPilot still asks with MISSION_REQUEST, then warns and drops a MISSION_ITEM.
 /// Always answer with MISSION_ITEM_INT. Item 0 is home, so its altitude is AMSL;
 /// a relative home is what makes Mission Planner refuse the plan.
 fn send_mission_item(conn: &dyn MavConnection<MavMessage>, st: &LinkState, item: &MissionItem, seq: u16) {
-    let (command, mission_frame, x, y, mut z, params) = mission_shape(item);
+    let (command, mut frame, x, y, mut z, params) = mission_shape(item);
     let home = seq == 0 && command == MavCmd::MAV_CMD_NAV_WAYPOINT;
-    let frame = if mission_frame {
-        MavFrame::MAV_FRAME_MISSION
-    } else if home {
-        MavFrame::MAV_FRAME_GLOBAL_INT
-    } else {
-        MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
-    };
-    if home && z.abs() < 0.05 {
-        if let Some(alt) = st.sample.home_alt_m {
-            z = alt as f32;
+    if home {
+        frame = MavFrame::MAV_FRAME_GLOBAL_INT;
+        if z.abs() < 0.05 {
+            if let Some(alt) = st.sample.home_alt_m {
+                z = alt as f32;
+            }
         }
     }
     send_msg(
@@ -120,6 +120,8 @@ fn upload_mission(
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut emitted_at = Instant::now();
+    // ArduPilot checks each item as it arrives; a refusal names the last item sent.
+    let mut last_sent: Option<u16> = None;
     while Instant::now() < deadline {
         match conn.recv() {
             Ok((hdr, msg)) => {
@@ -142,6 +144,7 @@ fn upload_mission(
                         return "Mission rejected".into();
                     };
                     send_mission_item(conn, st, item, seq);
+                    last_sent = Some(seq);
                 }
                 if let Some(result) = ack {
                     if result == MavMissionResult::MAV_MISSION_ACCEPTED {
@@ -151,7 +154,8 @@ fn upload_mission(
                             "Mission uploaded".into()
                         };
                     }
-                    return "Mission rejected".into();
+                    let at = last_sent.and_then(|seq| items.get(seq as usize).map(|it| format!(" at item {seq} ({})", it.kind))).unwrap_or_default();
+                    return format!("Mission rejected: {result:?}{at}");
                 }
             }
             Err(mavlink::error::MessageReadError::Io(e))
@@ -230,6 +234,8 @@ fn read_mission(
                             lat: v.x as f64 / 1e7,
                             lon: v.y as f64 / 1e7,
                             alt: v.z,
+                            x: v.x,
+                            y: v.y,
                         });
                         got = true;
                     }
@@ -1538,6 +1544,7 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
 fn note_boot_time(st: &mut LinkState, time_boot_ms: u32) {
     if st.boot_ms > 0 && time_boot_ms.saturating_add(5_000) < st.boot_ms {
         st.sample.reboot_needed.clear();
+        st.new_boot = true;
     }
     st.boot_ms = time_boot_ms;
 }

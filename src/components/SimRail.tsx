@@ -540,7 +540,10 @@ function SitlLaunch({
             type="button"
             className="pause-btn"
             disabled={busy || !isSitl(sample.params)}
-            onClick={onReset}
+            onClick={() => {
+              onReset();
+              setPref({ home: DEFAULT_HOME });
+            }}
             title={t("Restore simulation defaults")}
           >
             {t("Reset")}

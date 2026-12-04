@@ -13,6 +13,55 @@ macro_rules! doc {
 }
 
 fn tool_schema() -> Value {
+    let mut tools = tool_schema_static();
+    mission_kinds_into(&mut tools);
+    tools
+}
+
+/// The commands most missions use. `mission_edit`'s `kind` gives their fields in full; the
+/// rest are listed by name, and the check names their fields when one is wrong.
+const MISSION_COMMON_KINDS: &[&str] = &[
+    "waypoint", "spline", "loiter", "loiter_turns", "loiter_time", "rtl", "land", "takeoff",
+    "delay", "distance", "yaw", "jump", "speed", "servo", "relay", "roi", "land_start", "cam_dist",
+    "digicam_control", "gimbal_pitchyaw",
+];
+
+/// `mission_edit`'s `kind`: every command of `crate::mission_catalog`.
+fn mission_kinds_into(tools: &mut Value) {
+    use crate::mission_catalog::{fields_text, COMMANDS};
+    let Some(kind) = tools
+        .as_array_mut()
+        .and_then(|list| list.iter_mut().find(|t| t["name"] == "mission_edit"))
+        .and_then(|t| t.pointer_mut("/parameters/properties/items/items/properties/kind"))
+    else {
+        return;
+    };
+    let only = |c: &crate::mission_catalog::Command| match c.only.as_deref() {
+        Some("copter") => " Copter only.",
+        Some("plane") => " Plane only.",
+        Some("rover") => " Rover only.",
+        _ => "",
+    };
+    let mut text = String::from(doc!(
+        "The item's command, as `mission_read` names it. Unset fields are 0. `place` means lat, lon, alt and `frame`.",
+        "Common kinds, with the fields ArduPilot keeps:",
+    ));
+    for c in COMMANDS.iter().filter(|c| MISSION_COMMON_KINDS.contains(&c.kind.as_str())) {
+        text.push_str(&format!("- `{}` ({}): {}.{}\n", c.kind, c.mav, fields_text(c), only(c)));
+    }
+    text.push_str("Other kinds, by MAV_CMD; a wrong field is refused with the fields the kind keeps:\n");
+    let rest: Vec<String> = COMMANDS
+        .iter()
+        .filter(|c| !MISSION_COMMON_KINDS.contains(&c.kind.as_str()))
+        .map(|c| format!("`{}` {}{}", c.kind, c.mav, if c.loc { " (place)" } else { "" }))
+        .collect();
+    text.push_str(&rest.join(", "));
+    text.push('\n');
+    kind["enum"] = json!(COMMANDS.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>());
+    kind["description"] = json!(text);
+}
+
+fn tool_schema_static() -> Value {
     json!([
         {
             "name": "vehicle_state",
@@ -1301,6 +1350,68 @@ fn tool_schema() -> Value {
                     "reason": { "type": "string", "description": "Why scripting should reload, in a short phrase the user can read on the card." }
                 },
                 "required": ["reason"]
+            }
+        },
+        {
+            "name": "mission_read",
+            "description": doc!(
+                "The mission on the connected vehicle, read over the link. This is the mission that flies.",
+                "The `mission` tab's view shows the plan in its editor, in numbers. It may differ from the board until the user uploads it.",
+                "`items` lists each item: `seq`, `kind` (as `mission_edit` names it) and `p1`..`p4`. An item with a place adds `frame`, `lat`, `lon`, `alt` (metres; above home when `frame` is `relative`). An item without one adds the `x`, `y` or `z` values its kind uses. Item 0 is home.",
+                "`editable` says whether `mission_edit` can rewrite this mission; when false, `why_not_editable` names the item, such as a command ArduPilot does not store in a mission (`kind` `MAV_CMD 31000`).",
+                "`home` is the vehicle's home now. `start` is the first place the mission flies to (a waypoint, loiter or landing; a takeoff climbs where the vehicle is). `start_from_home_m` is how far that is from home.",
+            ),
+            "parameters": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "mission_edit",
+            "description": doc!(
+                "Change the mission on the connected vehicle. It reads the board's mission, builds the new one, and holds it for the user.",
+                "Nothing is uploaded until the user approves the card in the chat. Safe mode does not skip the card.",
+                "The result is `hold` with a `summary` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+                "After an approved upload the `mission` tab loads the board's mission into its editor.",
+                "`op` `splines` turns plain waypoints into `MAV_CMD_NAV_SPLINE_WAYPOINT`, keeping place, altitude and hold time. ArduCopter only: ArduPlane and Rover do not fly spline waypoints. `seqs` limits it to those items; omit it for every waypoint. Takeoff, loiters, landings and actions stay as they are.",
+                "`op` `move_to_home` moves the whole mission so its start, the first place it flies to, lands on the vehicle's home now. Every place keeps its distance and bearing from the start, so the shape stays the same. A takeoff with a place is put at home. Altitudes stay as they are. A mission with an altitude above sea level is refused: at another place it would not keep its height above the ground. It needs a home position. `change` on the result says which item is the start, from where to where, and how far everything moved.",
+                "`op` `replace` uploads `items` as the whole new mission. It builds a mission from nothing or makes any other edit; to change a mission, read it first and keep what was not asked to change. Item 0 is home: `waypoint`. The tool writes the vehicle's home there when it has one. ArduPilot keeps its own home and does not take it from the upload.",
+                "Navigation items fly in order. An action or condition after a navigation item runs once that item is reached, while the vehicle flies to the next one. A condition holds only the actions after it, until the next navigation item. A navigation item without a place, such as `nav_delay`, holds the mission until it ends. `jump` goes back to an item by its number in this list.",
+                "`kind` lists every command ArduPilot stores in a mission, with the fields it keeps. Other fields upload as 0. A value outside its range is refused with the item and the field. A command only one vehicle type runs is refused on the others. At most 400 items.",
+                "A board mission with a command ArduPilot does not store in a mission is refused rather than changed.",
+                "The vehicle must be linked and disarmed.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "op": { "type": "string", "enum": ["splines", "move_to_home", "replace"], "description": "What to change." },
+                    "seqs": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 1 },
+                        "description": "`splines` only. Item numbers from `mission_read` to convert. Omit for every plain waypoint."
+                    },
+                    "items": {
+                        "type": "array",
+                        "description": "`replace` only. The whole mission, item 0 first.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "description": "Filled from the mission command table." },
+                                "lat": { "type": "number", "description": "Latitude in degrees; 0 for an item without a place." },
+                                "lon": { "type": "number", "description": "Longitude in degrees; 0 for an item without a place." },
+                                "alt": { "type": "number", "description": "Metres above home, or as `frame` says; 0 for an item without a place." },
+                                "frame": { "type": "string", "enum": ["relative", "absolute", "terrain"], "description": "The altitude of an item with a place: above home (the default), above sea level, or above terrain (needs terrain data on the vehicle)." },
+                                "x": { "type": "number", "description": "For a kind whose fields list `x`: that value." },
+                                "y": { "type": "number", "description": "For a kind whose fields list `y`: that value." },
+                                "z": { "type": "number", "description": "For a kind whose fields list `z`: that value." },
+                                "p1": { "type": "number", "description": "param1: see `kind`." },
+                                "p2": { "type": "number", "description": "param2: see `kind`." },
+                                "p3": { "type": "number", "description": "param3: see `kind`." },
+                                "p4": { "type": "number", "description": "param4: see `kind`." }
+                            },
+                            "required": ["kind", "lat", "lon", "alt"]
+                        }
+                    },
+                    "reason": { "type": "string", "description": "Why the mission changes, in a short phrase the user can read on the card." }
+                },
+                "required": ["op", "reason"]
             }
         },
         {

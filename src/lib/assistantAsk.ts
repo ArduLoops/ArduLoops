@@ -2,15 +2,15 @@ import { detachedFromUrl, focusWindow, MAIN_LABEL, postWindowMsg } from "./detac
 
 /**
  * Fired by buttons outside the chat. Each starts a new conversation.
- * `send`: the text is sent at once as the user's message (Fix, Walk me through setup).
- * Otherwise the chat opens with the composer focused and nothing is sent (Ask); `starters` are offered as one-tap questions.
+ * Nothing is ever sent from here: `text` goes into the composer and the user sends it (Fix, Walk me through setup, Ask);
+ * `starters` are offered as one-tap questions, which also only fill the composer.
  */
 export const ASK_ASSISTANT = "arduloops:assistant-ask";
 
 /** A one-tap question: a plain phrase, or a short button label with the longer prompt it puts in the composer. */
 export type Starter = string | { label: string; text: string };
 
-export type AskDetail = { text: string; send: boolean; starters?: Starter[]; keep?: boolean; log?: string; chat?: string };
+export type AskDetail = { text: string; starters?: Starter[]; keep?: boolean; log?: string; chat?: string };
 
 /** The Ask goes to this window's assistant, or, from a detached window without one, to the main window. */
 function dispatchAsk(detail: AskDetail): void {
@@ -23,8 +23,10 @@ function dispatchAsk(detail: AskDetail): void {
   window.dispatchEvent(new CustomEvent<AskDetail>(ASK_ASSISTANT, { detail }));
 }
 
+/** Opens a new chat with `text` in the composer, focused. The user reads it and sends it. */
 export function askAssistant(text: string): void {
-  dispatchAsk({ text, send: true });
+  focusWanted = true;
+  dispatchAsk({ text });
 }
 
 let focusWanted = false;
@@ -44,15 +46,15 @@ export function takeFocusRequest(): boolean {
 /** `log` attaches a stored log to the new chat (an id from /ai/logs, or cloud:{hash}). `draft` is put in the composer, not sent. */
 export function openAssistant(starters: Starter[] = [], log = "", draft = ""): void {
   focusWanted = true;
-  dispatchAsk({ text: draft, send: false, starters, log });
+  dispatchAsk({ text: draft, starters, log });
 }
 
 /** Opens the assistant on one stored conversation, e.g. a chat of a board opened from the database. */
 export function openAssistantChat(chat: string): void {
-  dispatchAsk({ text: "", send: false, chat });
+  dispatchAsk({ text: "", chat });
 }
 
 /** Opens the chat on the conversation already there, e.g. where an assistant card waits. */
 export function showAssistant(): void {
-  dispatchAsk({ text: "", send: false, keep: true });
+  dispatchAsk({ text: "", keep: true });
 }

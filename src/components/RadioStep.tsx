@@ -2,6 +2,7 @@ import "./RadioStep.css";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { askAssistant } from "../lib/assistantAsk";
+import { STEP_BUTTONS } from "../i18n/starters";
 import { AUX_NAMES, AUX_PICK, STICKS, channelOf, endsOf, pnum, stickPos, sticksCalibrated, type Stick } from "../lib/radio";
 import { noteUi, sameParam, send, writeParam } from "../mav/cmd";
 import { getLatest, getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
@@ -180,7 +181,7 @@ export function RadioStep() {
                 <span>{t("Transmitter on, and the model selected on it")}</span>
                 <span>{t("Receiver bound: its light is solid, not blinking")}</span>
                 <span>{t("Receiver on the port ArduPilot reads (SERIALn_PROTOCOL 23)")}</span>
-                <button type="button" className="setup-fix" onClick={() => askAssistant(t("The board gets nothing from my RC receiver. Check the receiver port, protocol and RCMAP, and tell me what to check on the receiver."))}>{t("Find the receiver")}</button>
+                <button type="button" className="setup-fix" onClick={() => askAssistant(t(STEP_BUTTONS.receiver.text))}>{t(STEP_BUTTONS.receiver.label)}</button>
               </div>
             ) : null}
             {job(2, calibrated ? "done" : sending ? "warn" : "todo", "Stick ends", !sending ? t("Needs a signal") : calibrated ? t("Calibrated") : t("ArduPilot's defaults, 1100 to 1900: not calibrated"), t("Calibrate"), () => setOpen("ends"), !calibrated)}
