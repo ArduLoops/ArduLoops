@@ -353,6 +353,8 @@ fn drain_cmds(
                 speedup,
                 engine,
                 model,
+                options,
+                model_json,
             }) => {
                 sitl.start(
                     SitlOpts {
@@ -362,6 +364,8 @@ fn drain_cmds(
                         speedup,
                         engine,
                         model,
+                        options,
+                        model_json,
                     },
                     Arc::clone(latest),
                 );

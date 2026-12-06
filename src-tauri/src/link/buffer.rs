@@ -107,7 +107,18 @@ pub fn live_meta(raw: &str) -> Option<(String, String, String)> {
         return None;
     }
     let label = named_label(raw).unwrap_or_else(|| raw.to_string());
-    Some((raw.to_string(), label, String::new()))
+    Some((raw.to_string(), label, mavlink_unit(raw).to_string()))
+}
+
+/// The unit the MAVLink definition gives `MESSAGE.field`, or "" when it gives none.
+fn mavlink_unit(id: &str) -> &'static str {
+    static UNITS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let units = UNITS.get_or_init(|| serde_json::from_str(include_str!("mavlink_units.json")).unwrap_or_default());
+    let Some((msg, field)) = id.split_once('.') else { return "" };
+    // An array field arrives as one id per element (`rpm0`..`rpm3`); the definition names the array (`rpm`).
+    units[msg][field].as_str()
+        .or_else(|| units[msg][field.trim_end_matches(|ch: char| ch.is_ascii_digit())].as_str())
+        .unwrap_or("")
 }
 
 fn named_script_value(obj: &serde_json::Map<String, serde_json::Value>) -> Option<(String, f64)> {
@@ -137,18 +148,6 @@ fn script_name(item: &serde_json::Value) -> Option<String> {
     String::from_utf8(bytes.to_vec()).ok()
 }
 
-fn field_entry(id: &str, unit: &str) -> serde_json::Value {
-    let mut row = serde_json::Map::new();
-    if let Some(label) = named_label(id) {
-        if label != id {
-            row.insert("l".into(), serde_json::Value::String(label));
-        }
-    }
-    if !unit.is_empty() {
-        row.insert("u".into(), serde_json::Value::String(unit.to_string()));
-    }
-    serde_json::Value::Object(row)
-}
 
 fn named_label(raw: &str) -> Option<String> {
     let (msg, name) = raw.split_once('.')?;
@@ -241,22 +240,32 @@ impl LiveBuf {
             let min = series.iter().map(|(_, y)| *y).fold(f64::INFINITY, f64::min);
             let max = series.iter().map(|(_, y)| *y).fold(f64::NEG_INFINITY, f64::max);
             let mean = series.iter().map(|(_, y)| *y).sum::<f64>() / n as f64;
-            let drawn = downsample(&series, POINT_CAP);
-            let points: Vec<serde_json::Value> = drawn
-                .iter()
-                .map(|(t, y)| serde_json::json!({ "t": round_to(t - t0, 1000.0), "y": round_to(*y, 10000.0) }))
-                .collect();
-            lines.push(serde_json::json!({
+            let mut line = serde_json::json!({
                 "id": id,
-                "label": label,
-                "unit": unit,
                 "n": n,
                 "latest": round_to(latest, 10000.0),
-                "min": round_to(min, 10000.0),
-                "max": round_to(max, 10000.0),
-                "mean": round_to(mean, 10000.0),
-                "points": points,
-            }));
+            });
+            if label != id {
+                line["label"] = label.into();
+            }
+            if !unit.is_empty() {
+                line["unit"] = unit.into();
+            }
+            // A value that did not move is its latest number; points would repeat it.
+            if round_to(max, 10000.0) > round_to(min, 10000.0) {
+                let drawn = downsample(&series, POINT_CAP);
+                let points: Vec<serde_json::Value> = drawn
+                    .iter()
+                    .map(|(t, y)| serde_json::json!({ "t": round_to(t - t0, 1000.0), "y": round_to(*y, 10000.0) }))
+                    .collect();
+                line["min"] = round_to(min, 10000.0).into();
+                line["max"] = round_to(max, 10000.0).into();
+                line["mean"] = round_to(mean, 10000.0).into();
+                line["points"] = points.into();
+            } else {
+                line["constant"] = true.into();
+            }
+            lines.push(line);
         }
         serde_json::json!({
             "ok": true,
@@ -265,7 +274,7 @@ impl LiveBuf {
             "lines": lines,
             "absent": absent,
             "missing": missing,
-            "note": "An empty unit is unknown. It was not in the message. absent is a known live field with no sample in the window. missing is not a live field. points are not every sample.",
+            "note": "unit is the MAVLink definition's unit; a line without one has no unit there. constant means every sample in the window was latest. absent is a known live field with no sample in the window. missing is not a live field. points are not every sample.",
         })
     }
 
@@ -279,14 +288,50 @@ impl LiveBuf {
                 ids.extend(point.v.keys().cloned());
             }
         }
-        let mut fields = serde_json::Map::new();
+        // Grouped by message: one key per message, each field once, with its unit when the definition gives one.
+        // Numbered fields of one kind (`rpm0`..`rpm3`, `flight_custom_version0`..`7`) are one entry, `rpm0..3`.
+        let mut grouped: std::collections::BTreeMap<String, Vec<(String, String, Option<u32>, String)>> = std::collections::BTreeMap::new();
         for id in ids {
-            fields.insert(id.clone(), field_entry(&id, ""));
+            let Some((msg, field)) = id.split_once('.') else { continue };
+            let digits = field.len() - field.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
+            let (base, num) = if digits > 0 && digits < field.len() {
+                (field[..field.len() - digits].to_string(), field[field.len() - digits..].parse::<u32>().ok())
+            } else {
+                (field.to_string(), None)
+            };
+            grouped.entry(msg.to_string()).or_default().push((base, mavlink_unit(&id).to_string(), num, field.to_string()));
+        }
+        let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+        for (msg, items) in grouped {
+            let mut out: Vec<String> = Vec::new();
+            let mut done = std::collections::HashSet::new();
+            for (base, unit, num, original) in &items {
+                let name = match num {
+                    None => base.clone(),
+                    Some(n) => {
+                        if !done.insert((base.clone(), unit.clone())) {
+                            continue;
+                        }
+                        let nums: Vec<u32> = items.iter().filter(|(b, u, _, _)| b == base && u == unit).filter_map(|(_, _, k, _)| *k).collect();
+                        let (lo, hi) = (*nums.iter().min().unwrap_or(n), *nums.iter().max().unwrap_or(n));
+                        let originals: Vec<&str> = items.iter().filter(|(b, u, _, _)| b == base && u == unit).map(|(_, _, _, o)| o.as_str()).collect();
+                        if nums.len() > 1 && (hi - lo) as usize + 1 == nums.len() && originals.iter().all(|o| !o[base.len()..].starts_with('0') || o.len() == base.len() + 1) {
+                            format!("{base}{lo}..{hi}")
+                        } else if nums.len() > 1 {
+                            originals.join(", ")
+                        } else {
+                            original.clone()
+                        }
+                    }
+                };
+                out.push(if unit.is_empty() { name } else { format!("{name} {unit}") });
+            }
+            fields.insert(msg, out.into());
         }
         serde_json::json!({
             "ok": true,
             "fields": fields,
-            "note": "The key is the id, MESSAGE.field. l is a shorter label and is omitted when it matches the id. u is the unit and is omitted when empty. An empty unit is unknown. It was not in the message. A field that has not arrived is not listed.",
+            "note": "The key is the message; each entry is a field, then its MAVLink unit when it has one. `rpm0..3` stands for the fields rpm0, rpm1, rpm2 and rpm3. The id for live_buffer and show_live is MESSAGE.field, such as ESC_TELEMETRY_1_TO_4.rpm2. A field that has not arrived is not listed.",
         })
     }
 }

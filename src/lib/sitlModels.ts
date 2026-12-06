@@ -1,30 +1,80 @@
 /**
- * SITL physics models (`-M`) per vehicle, with the parameters that match each. Same list as `MODELS` in `sitl.rs`,
- * which loads them as defaults on a fresh EEPROM; Init writes them over the stand dump.
- * Copter labels are frame names and stay as they are; plane labels are UI phrases.
- * The elevon wing also clears SERVO4 (rudder in the plane defaults): the physics has no rudder there.
+ * SITL physics models (`-M`) per vehicle, with the parameters each needs on a fresh EEPROM, and the keys of a JSON
+ * model file. All of it is `sitlCatalog.json`, built by `scripts/gen-sitl-catalog.mjs` from the ArduPilot tree; the
+ * bridge (`sitl_catalog.rs`) and the assistant's SITL tools read the same file. Init writes a model's parameters over
+ * the stand dump. Copter labels are frame names and stay as they are; plane labels and field labels are UI phrases.
  */
+import catalog from "./sitlCatalog.json";
+
 /** `layout`: the plane surface layout the physics has, as `classifyLayout` names it. */
-export type SitlModel = { model: string; label: string; params: Record<string, number>; layout?: "conventional" | "wing" | "vtail" };
+export type SitlModel = {
+  vehicle: "copter" | "plane";
+  /** The app's id, stored by the rail; `model` is the `-M` name. */
+  id: string;
+  model: string;
+  label: string;
+  group: string;
+  /** The vehicle base sim_vehicle.py loads first (`copter`, `plane`); the bridge writes it before `params`. */
+  base?: string | null;
+  params: Record<string, number>;
+  motors?: number | null;
+  /** Per motor in ArduPilot order: angle in degrees from the nose, clockwise seen from above, and yaw factor (1 CCW, -1 CW). */
+  motor_layout?: [number, number][];
+  /** Reads frame and motor keys from a model file. */
+  frame_json?: boolean;
+  /** Reads plane coefficients from a model file. */
+  aero_json?: boolean;
+  /** Reads the plane options from its name. */
+  options?: boolean;
+  layout?: "conventional" | "wing" | "vtail";
+};
+
+export type SitlField = { key: string; label: string; unit: string; def?: number | number[] | null; param?: string | null; vector?: boolean };
+export type SitlOption = { suffix: string; label: string };
+/** A model file: each key a number or [x, y, z]. */
+export type ModelFile = Record<string, number | number[]>;
+
+const MODELS = catalog.models as SitlModel[];
 
 export const SITL_MODELS: Record<"copter" | "plane", SitlModel[]> = {
-  copter: [
-    { model: "+", label: "Quad +", params: { FRAME_CLASS: 1, FRAME_TYPE: 0 } },
-    { model: "x", label: "Quad X", params: { FRAME_CLASS: 1, FRAME_TYPE: 1 } },
-    { model: "bfx", label: "Quad BF X", params: { FRAME_CLASS: 1, FRAME_TYPE: 12 } },
-    { model: "hexa", label: "Hexa +", params: { FRAME_CLASS: 2, FRAME_TYPE: 0 } },
-    { model: "hexax", label: "Hexa X", params: { FRAME_CLASS: 2, FRAME_TYPE: 1 } },
-    { model: "octa", label: "Octa +", params: { FRAME_CLASS: 3, FRAME_TYPE: 0 } },
-  ],
-  plane: [
-    { model: "plane", label: "Conventional", params: {}, layout: "conventional" },
-    { model: "plane-elevon", label: "Flying wing", params: { SERVO1_FUNCTION: 78, SERVO2_FUNCTION: 77, SERVO1_REVERSED: 1, SERVO2_REVERSED: 1, SERVO4_FUNCTION: 0 }, layout: "wing" },
-    { model: "plane-vtail", label: "V-tail", params: { SERVO2_FUNCTION: 80, SERVO4_FUNCTION: 79, SERVO2_REVERSED: 1 }, layout: "vtail" },
-  ],
+  copter: MODELS.filter((m) => m.vehicle === "copter"),
+  plane: MODELS.filter((m) => m.vehicle === "plane"),
+};
+
+export const PLANE_OPTIONS = catalog.plane_options as SitlOption[];
+export const FRAME_FIELDS = catalog.frame_fields as SitlField[];
+export const MOTOR_FIELDS = catalog.motor_fields as SitlField[];
+export const AERO_FIELDS = catalog.aero_fields as SitlField[];
+
+/** The physics the rail shows as buttons: the first release's set. The rest are in the Physics section. */
+export const FEATURED_SITL_MODELS: Record<"copter" | "plane", string[]> = {
+  copter: ["+", "x", "bfx", "hexa", "hexax", "octa"],
+  plane: ["plane", "plane-elevon", "plane-vtail"],
 };
 
 export const DEFAULT_SITL_MODEL = { copter: "x", plane: "plane" } as const;
 
-export function sitlModel(vehicle: "copter" | "plane", model: string | undefined): SitlModel | null {
-  return SITL_MODELS[vehicle].find((m) => m.model === model) ?? null;
+export function sitlModel(vehicle: "copter" | "plane", id: string | undefined): SitlModel | null {
+  const key = (id || "").toLowerCase();
+  return SITL_MODELS[vehicle].find((m) => m.id.toLowerCase() === key) ?? null;
+}
+
+/** The keys this physics reads from a model file, as the bridge checks them. */
+export function modelFileKeys(m: SitlModel): string[] {
+  const keys: string[] = [];
+  if (m.frame_json) {
+    keys.push(...FRAME_FIELDS.map((f) => f.key));
+    for (let i = 1; i <= (m.motors ?? 0); i++) keys.push(...MOTOR_FIELDS.map((f) => `motor${i}_${f.key}`));
+  }
+  if (m.aero_json) keys.push(...AERO_FIELDS.map((f) => f.key));
+  return keys;
+}
+
+/** The part of `file` this physics reads; null when nothing is left. */
+export function fileFor(m: SitlModel, file: ModelFile | undefined): ModelFile | null {
+  if (!file) return null;
+  const keys = new Set(modelFileKeys(m));
+  const out: ModelFile = {};
+  for (const [k, v] of Object.entries(file)) if (keys.has(k)) out[k] = v;
+  return Object.keys(out).length ? out : null;
 }

@@ -512,6 +512,8 @@ fn apply_sse(buf: &mut String, text: &mut String, thought: &mut String, calls: &
             "usage" => {
                 let usd = value["usd"].as_f64().unwrap_or(0.0);
                 let toks = value["totalTokens"].as_u64().or_else(|| value["tokens"].as_u64()).unwrap_or(0);
+                let n = |k: &str| value[k].as_u64().unwrap_or(0);
+                usage_add(StepTokens { input: n("inputTokens"), cache_read: n("cacheReadTokens"), cache_write: n("cacheWriteTokens"), output: n("outputTokens") });
                 live_add_usage(usd, toks);
                 *turn_cost += usd;
                 *turn_tokens += toks;
@@ -523,7 +525,7 @@ fn apply_sse(buf: &mut String, text: &mut String, thought: &mut String, calls: &
     Ok(())
 }
 
-fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], quota: &str, chat_id: &str, turn_id: &Option<String>) -> Value {
+fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], tools: &Value, quota: &str, chat_id: &str, turn_id: &Option<String>) -> Value {
     let wire: Vec<Value> = messages.iter().map(wire_message).collect();
     json!({
         "provider": provider,
@@ -535,7 +537,7 @@ fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, la
         "chat_id": chat_id,
         "turn_id": turn_id,
         "messages": wire,
-        "tools": tool_schema(),
+        "tools": tools,
     })
 }
 
@@ -567,9 +569,9 @@ async fn read_hosted(resp: reqwest::Response, gen: u64, turn_slot: &mut Option<S
     Ok(ProviderTurn { text, calls, assistant, cost: turn_cost, tokens: turn_tokens })
 }
 
-fn hosted_turn(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], quota: &str, chat_id: &str, turn_slot: &mut Option<String>) -> Result<ProviderTurn, String> {
+fn hosted_turn(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], tools: &Value, quota: &str, chat_id: &str, turn_slot: &mut Option<String>) -> Result<ProviderTurn, String> {
     let token = session_id_token()?;
-    let body = hosted_request(provider, model, reasoning, system, lang, messages, quota, chat_id, turn_slot);
+    let body = hosted_request(provider, model, reasoning, system, lang, messages, tools, quota, chat_id, turn_slot);
     let client = hosted_client();
     let url = format!("{}/v1/chat", api_base());
     let gen = turn_gen();
@@ -588,7 +590,7 @@ fn hosted_turn(provider: &str, model: &str, reasoning: &str, system: &str, lang:
 fn hosted_complete(provider: &str, model: &str, prompt: &str) -> Result<String, String> {
     let mut slot = None;
     let messages = vec![genai::chat::ChatMessage::user(prompt)];
-    let turn = hosted_turn(provider, model, "", "", "", &messages, "fold", "", &mut slot)?;
+    let turn = hosted_turn(provider, model, "", "", "", &messages, &turn_tools(&[]), "fold", "", &mut slot)?;
     if turn.text.trim().is_empty() {
         return Err("empty provider response".into());
     }
@@ -600,7 +602,7 @@ mod cloud_and_own_key {
     #[test]
     fn hosted_body_sends_lang_and_no_provider_key() {
         let messages = vec![genai::chat::ChatMessage::user("hi")];
-        let body = super::hosted_request("gemini", "gemini-2.5-flash", "", "sys", "uk", &messages, "turn", "c1", &None);
+        let body = super::hosted_request("gemini", "gemini-2.5-flash", "", "sys", "uk", &messages, &super::turn_tools(&[]), "turn", "c1", &None);
         assert_eq!(body["lang"], "uk");
         assert_eq!(body["provider"], "gemini");
         assert!(body.get("key").is_none());

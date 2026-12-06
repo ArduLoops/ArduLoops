@@ -1,0 +1,861 @@
+[
+  {
+    "tool": "skill_load",
+    "args": {
+      "names": [
+        "sitl",
+        "flight",
+        "mission",
+        "logs",
+        "scripts",
+        "firmware",
+        "setup",
+        "live",
+        "docs"
+      ]
+    },
+    "max_bytes": 40000
+  },
+  {
+    "tool": "sitl_start",
+    "args": {
+      "vehicle": "copter",
+      "model": "x",
+      "init": true,
+      "wipe": true,
+      "reason": "tool test"
+    },
+    "has": [
+      "running",
+      "init.ok"
+    ],
+    "timeout_s": 240
+  },
+  {
+    "tool": "sitl_status",
+    "args": {},
+    "has": [
+      "running",
+      "model"
+    ]
+  },
+  {
+    "tool": "sitl_status",
+    "args": {
+      "vehicle": "copter",
+      "model": "hexax"
+    },
+    "has": [
+      "model_file.frame_motors"
+    ],
+    "max_bytes": 6000
+  },
+  {
+    "tool": "vehicle_state",
+    "args": {},
+    "has": [
+      "linked",
+      "mode",
+      "sitl"
+    ],
+    "save": {
+      "controller_key": "controller_key"
+    }
+  },
+  {
+    "tool": "health",
+    "args": {}
+  },
+  {
+    "tool": "diagnostics",
+    "args": {},
+    "has": [
+      "link",
+      "params"
+    ],
+    "max_bytes": 6000
+  },
+  {
+    "tool": "setup_status",
+    "args": {},
+    "max_bytes": 8000,
+    "may_fail": true
+  },
+  {
+    "tool": "setup_status",
+    "args": {
+      "section": "level"
+    },
+    "has": [
+      "state",
+      "params"
+    ],
+    "may_fail": true
+  },
+  {
+    "tool": "get_param",
+    "args": {
+      "names": [
+        "FRAME_CLASS",
+        "NOT_A_PARAM"
+      ]
+    },
+    "has": [
+      "params"
+    ]
+  },
+  {
+    "tool": "list_params",
+    "args": {
+      "prefix": "ATC_RAT_RLL"
+    },
+    "has": [
+      "params",
+      "source"
+    ]
+  },
+  {
+    "tool": "recent_status",
+    "args": {
+      "limit": 5
+    },
+    "has": [
+      "lines"
+    ]
+  },
+  {
+    "tool": "live_fields",
+    "args": {},
+    "has": [
+      "fields.ATTITUDE"
+    ],
+    "max_bytes": 6000
+  },
+  {
+    "tool": "live_buffer",
+    "args": {
+      "lines": [
+        "ATTITUDE.roll",
+        "VFR_HUD.alt"
+      ],
+      "seconds": 5
+    },
+    "has": [
+      "lines"
+    ]
+  },
+  {
+    "tool": "show_live",
+    "args": {
+      "charts": [
+        {
+          "title": "Attitude",
+          "lines": [
+            "ATTITUDE.roll",
+            "ATTITUDE.pitch"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "tool": "mission_read",
+    "args": {},
+    "has": [
+      "items",
+      "home"
+    ]
+  },
+  {
+    "tool": "script_list",
+    "args": {},
+    "has": [
+      "compiled"
+    ]
+  },
+  {
+    "tool": "vehicle_logs",
+    "args": {
+      "limit": 5
+    },
+    "has": [
+      "count",
+      "logs"
+    ],
+    "save": {
+      "onboard_log": "logs.0.id"
+    }
+  },
+  {
+    "tool": "board_list",
+    "args": {},
+    "max_bytes": 12000,
+    "save": {
+      "board_key": "boards.0.key"
+    }
+  },
+  {
+    "tool": "board_summary",
+    "args": {
+      "key": "{{board_key}}",
+      "prefix": "ATC_RAT_RLL"
+    },
+    "max_bytes": 12000
+  },
+  {
+    "tool": "firmware_library",
+    "args": {},
+    "max_bytes": 12000
+  },
+  {
+    "tool": "suggest_next",
+    "args": {
+      "items": [
+        {
+          "kind": "ask",
+          "label": "Check",
+          "prompt": "Check the vehicle."
+        }
+      ]
+    },
+    "has": [
+      "ask"
+    ]
+  },
+  {
+    "tool": "param_doc",
+    "args": {
+      "names": [
+        "ATC_RAT_RLL_P"
+      ]
+    }
+  },
+  {
+    "tool": "frame_layout",
+    "args": {
+      "frame_class": "HEXA",
+      "frame_type": "X"
+    },
+    "contains": [
+      "\"side\":\"right\"",
+      "AP_MotorsMatrix.cpp"
+    ],
+    "max_bytes": 7000
+  },
+  {
+    "tool": "frame_layout",
+    "args": {
+      "frame_class": 2,
+      "frame_type": 1,
+      "arm_length": 0.35,
+      "motors": [
+        {
+          "number": 1,
+          "arm": 0.2
+        },
+        {
+          "number": 2,
+          "arm": 0.2
+        }
+      ]
+    },
+    "contains": [
+      "\"adds\":\"roll\"",
+      "add_motor_raw(0,"
+    ],
+    "max_bytes": 9000
+  },
+  {
+    "tool": "ardupilot_doc",
+    "args": {
+      "query": "loiter mode"
+    }
+  },
+  {
+    "tool": "ardupilot_doc",
+    "args": {
+      "query": "ATC_RAT_RLL_SMAX"
+    },
+    "contains": [
+      "known: false"
+    ]
+  },
+  {
+    "tool": "web_search",
+    "args": {
+      "query": "ArduPilot SITL JSON frame model"
+    },
+    "max_bytes": 12000
+  },
+  {
+    "tool": "web_fetch",
+    "args": {
+      "url": "https://ardupilot.org/copter/docs/loiter-mode.html"
+    },
+    "max_bytes": 20000
+  },
+  {
+    "tool": "firmware_source_read",
+    "args": {
+      "glob": "libraries/AP_Motors/*.h"
+    },
+    "contains": [
+      "AP_MotorsMatrix.h"
+    ],
+    "max_bytes": 4000
+  },
+  {
+    "tool": "firmware_source_read",
+    "args": {
+      "path": "libraries/SITL/SIM_Motor.cpp",
+      "start_line": 195,
+      "end_line": 215
+    },
+    "contains": [
+      "is_zero"
+    ]
+  },
+  {
+    "tool": "firmware_source_read",
+    "args": {
+      "paths": [
+        "libraries/SITL/SIM_Motor.h",
+        "libraries/SITL/SIM_Frame.h"
+      ]
+    },
+    "max_bytes": 24000
+  },
+  {
+    "tool": "firmware_source_read",
+    "args": {
+      "glob": "libraries/AP_Motors/AP_MotorsMulticopter.*",
+      "pattern": "output_to_pwm|thr_lin"
+    },
+    "contains": [
+      "AP_MotorsMulticopter.cpp:",
+      "hits: "
+    ],
+    "max_bytes": 12000
+  },
+  {
+    "tool": "firmware_source_read",
+    "args": {
+      "path": "libraries/AP_Scripting/docs/docs.lua",
+      "pattern": "function battery:voltage"
+    },
+    "contains": [
+      "docs.lua:"
+    ],
+    "max_bytes": 3000
+  },
+  {
+    "tool": "firmware_catalog",
+    "args": {
+      "resource": "vehicles"
+    }
+  },
+  {
+    "tool": "firmware_catalog",
+    "args": {
+      "resource": "versions",
+      "vehicle_id": "copter"
+    },
+    "save": {
+      "fw_version": "result[type=stable].-1.id"
+    }
+  },
+  {
+    "tool": "firmware_catalog",
+    "args": {
+      "resource": "boards",
+      "vehicle_id": "copter",
+      "version_id": "{{fw_version}}",
+      "board_id": "CubeOrange"
+    },
+    "has": [
+      "boards",
+      "exact"
+    ]
+  },
+  {
+    "tool": "firmware_catalog",
+    "args": {
+      "resource": "standard_artifacts",
+      "vehicle_id": "copter",
+      "version_id": "{{fw_version}}",
+      "board_id": "CubeOrange"
+    }
+  },
+  {
+    "tool": "firmware_catalog",
+    "args": {
+      "resource": "features",
+      "vehicle_id": "copter",
+      "version_id": "{{fw_version}}",
+      "board_id": "CubeOrange"
+    },
+    "has": [
+      "categories",
+      "default_on"
+    ],
+    "max_bytes": 14000
+  },
+  {
+    "tool": "firmware_catalog",
+    "args": {
+      "resource": "features",
+      "vehicle_id": "copter",
+      "version_id": "{{fw_version}}",
+      "board_id": "CubeOrange",
+      "category": "AHRS"
+    },
+    "has": [
+      "features.0.description"
+    ],
+    "max_bytes": 6000
+  },
+  {
+    "tool": "firmware_build",
+    "args": {
+      "action": "plan",
+      "vehicle_id": "copter",
+      "version_id": "{{fw_version}}",
+      "board_id": "CubeOrange"
+    },
+    "max_bytes": 40000
+  },
+  {
+    "tool": "firmware_flash",
+    "args": {
+      "action": "ports"
+    }
+  },
+  {
+    "tool": "list_logs",
+    "args": {},
+    "has": [
+      "count",
+      "logs"
+    ],
+    "max_bytes": 8000
+  },
+  {
+    "tool": "list_logs",
+    "args": {
+      "query": "sitl-copter",
+      "limit": 5
+    },
+    "save": {
+      "file": "logs.0.id"
+    },
+    "max_bytes": 4000
+  },
+  {
+    "tool": "log_inspect",
+    "args": {
+      "file": "{{file}}"
+    },
+    "has": [
+      "duration_s",
+      "counts"
+    ]
+  },
+  {
+    "tool": "log_params",
+    "args": {
+      "file": "{{file}}",
+      "names": [
+        "LOG_BITMASK"
+      ]
+    },
+    "has": [
+      "params"
+    ]
+  },
+  {
+    "tool": "log_schema",
+    "args": {
+      "file": "{{file}}",
+      "message": "VIBE"
+    },
+    "has": [
+      "fields"
+    ]
+  },
+  {
+    "tool": "log_query",
+    "args": {
+      "file": "{{file}}",
+      "message": "VIBE",
+      "limit": 5
+    },
+    "has": [
+      "rows"
+    ]
+  },
+  {
+    "tool": "log_compute",
+    "args": {
+      "file": "{{file}}",
+      "jobs": [
+        {
+          "message": "VIBE",
+          "field": "VibeX",
+          "op": "max"
+        },
+        {
+          "message": "VIBE",
+          "field": "VibeX",
+          "op": "mean",
+          "instance": 1
+        }
+      ]
+    },
+    "has": [
+      "results.0.by_instance",
+      "results.1.instance"
+    ]
+  },
+  {
+    "tool": "log_audit",
+    "args": {
+      "file": "{{file}}"
+    },
+    "max_bytes": 16000
+  },
+  {
+    "tool": "log_magfit",
+    "args": {
+      "file": "{{file}}"
+    },
+    "has": [
+      "orientation.determined",
+      "within_limits"
+    ],
+    "max_bytes": 16000,
+    "may_fail": true
+  },
+  {
+    "tool": "log_filter_review",
+    "args": {
+      "file": "{{file}}"
+    },
+    "max_bytes": 16000,
+    "may_fail": true
+  },
+  {
+    "tool": "log_motor_balance",
+    "args": {
+      "file": "{{file}}"
+    },
+    "max_bytes": 16000,
+    "may_fail": true
+  },
+  {
+    "tool": "log_pid_review",
+    "args": {
+      "file": "{{file}}",
+      "axis": "roll"
+    },
+    "max_bytes": 16000,
+    "may_fail": true
+  },
+  {
+    "tool": "show_chart",
+    "args": {
+      "file": "{{file}}",
+      "title": "Vibration",
+      "axes": [
+        {
+          "label": "m/s/s",
+          "lines": [
+            {
+              "message": "VIBE",
+              "field": "VibeX"
+            }
+          ]
+        }
+      ]
+    },
+    "contains": [
+      "VIBE.VibeX #1"
+    ],
+    "max_bytes": 4000
+  },
+  {
+    "tool": "show_spectrum",
+    "args": {
+      "file": "{{file}}"
+    },
+    "max_bytes": 6000,
+    "may_fail": true
+  },
+  {
+    "tool": "show_spectrogram",
+    "args": {
+      "file": "{{file}}"
+    },
+    "max_bytes": 6000,
+    "may_fail": true
+  },
+  {
+    "tool": "show_pid_response",
+    "args": {
+      "file": "{{file}}",
+      "axis": "roll"
+    },
+    "max_bytes": 6000,
+    "may_fail": true
+  },
+  {
+    "tool": "set_param",
+    "args": {
+      "name": "LOG_DISARMED",
+      "value": 1,
+      "reason": "tool test"
+    },
+    "has": [
+      "status"
+    ],
+    "contains": [
+      "applied"
+    ],
+    "decide": "approve"
+  },
+  {
+    "tool": "get_param",
+    "args": {
+      "names": [
+        "LOG_DISARMED"
+      ]
+    },
+    "contains": [
+      "\"value\":1"
+    ]
+  },
+  {
+    "tool": "set_param",
+    "args": {
+      "name": "LOG_DISARMED",
+      "value": 0,
+      "reason": "tool test, back"
+    },
+    "decide": "approve"
+  },
+  {
+    "tool": "rc_stick",
+    "args": {
+      "preset": "zero_throttle",
+      "reason": "tool test"
+    }
+  },
+  {
+    "tool": "set_mode",
+    "args": {
+      "mode": "GUIDED"
+    },
+    "has": [
+      "mode"
+    ],
+    "decide": "approve"
+  },
+  {
+    "tool": "arm",
+    "args": {},
+    "wait_ready": true,
+    "contains": [
+      "\"armed\":true"
+    ]
+  },
+  {
+    "tool": "wait",
+    "args": {
+      "seconds": 1,
+      "reason": "tool test"
+    },
+    "has": [
+      "vehicle.armed"
+    ],
+    "contains": [
+      "\"armed\":true"
+    ]
+  },
+  {
+    "tool": "disarm",
+    "args": {},
+    "may_fail": true
+  },
+  {
+    "tool": "mav_command",
+    "args": {
+      "commands": [
+        {
+          "command": "512",
+          "params": {
+            "param1": 148
+          },
+          "reason": "tool test: request AUTOPILOT_VERSION"
+        }
+      ]
+    }
+  },
+  {
+    "tool": "rc_stick",
+    "args": {
+      "preset": "release",
+      "reason": "tool test"
+    }
+  },
+  {
+    "tool": "mission_edit",
+    "args": {
+      "op": "replace",
+      "reason": "tool test",
+      "items": [
+        {
+          "kind": "waypoint",
+          "lat": 0,
+          "lon": 0,
+          "alt": 0
+        },
+        {
+          "kind": "takeoff",
+          "alt": 10
+        },
+        {
+          "kind": "rtl"
+        }
+      ]
+    },
+    "decide": "approve"
+  },
+  {
+    "tool": "mission_read",
+    "args": {},
+    "has": [
+      "items"
+    ]
+  },
+  {
+    "tool": "script_write",
+    "args": {
+      "name": "tooltest.lua",
+      "body": "-- tool test\nreturn function() end\n",
+      "reason": "tool test"
+    },
+    "decide": "approve"
+  },
+  {
+    "tool": "script_read",
+    "args": {
+      "name": "tooltest.lua"
+    },
+    "may_fail": true
+  },
+  {
+    "tool": "script_restart",
+    "args": {
+      "reason": "tool test"
+    },
+    "decide": "approve",
+    "may_fail": true
+  },
+  {
+    "tool": "script_delete",
+    "args": {
+      "name": "tooltest.lua",
+      "reason": "tool test"
+    },
+    "decide": "approve",
+    "may_fail": true
+  },
+  {
+    "tool": "download_vehicle_log",
+    "args": {
+      "log_id": "{{onboard_log}}",
+      "timeout_s": 120
+    },
+    "timeout_s": 180,
+    "may_fail": true
+  },
+  {
+    "tool": "erase_vehicle_logs",
+    "args": {
+      "confirm": false
+    },
+    "expect_error": true
+  },
+  {
+    "tool": "wizard_widget",
+    "args": {
+      "wizard": "accel",
+      "title": "Test",
+      "description": "Tool test."
+    },
+    "decide": "reject"
+  },
+  {
+    "tool": "profile_widget",
+    "args": {
+      "controller_key": "{{board_key}}"
+    },
+    "has": [
+      "hold"
+    ],
+    "decide": "reject"
+  },
+  {
+    "tool": "vehicle_comment",
+    "args": {
+      "controller_key": "not-a-board",
+      "comment": "tool test"
+    },
+    "expect_error": true
+  },
+  {
+    "tool": "vehicle_comment",
+    "args": {
+      "controller_key": "{{board_key}}",
+      "comment": "tool test"
+    },
+    "has": [
+      "hold"
+    ],
+    "decide": "reject"
+  },
+  {
+    "tool": "disconnect",
+    "args": {},
+    "contains": [
+      "\"simulator\":\"exited\""
+    ]
+  },
+  {
+    "tool": "connect",
+    "args": {
+      "url": "tcpout:127.0.0.1:5770"
+    },
+    "expect_error": true,
+    "timeout_s": 60
+  },
+  {
+    "tool": "reboot",
+    "args": {},
+    "has": [
+      "hold"
+    ],
+    "decide": "reject",
+    "timeout_s": 60
+  },
+  {
+    "tool": "sitl_stop",
+    "args": {
+      "reason": "tool test done"
+    }
+  },
+  {"tool":"file_list","args":{"path":"/"},"max_bytes":8000,"may_fail":true},
+  {"tool":"file_write","args":{"path":"tooltest.txt","body":"tool test","reason":"tool test"},"has":["status"],"decide":"approve","may_fail":true},
+  {"tool":"file_read","args":{"path":"tooltest.txt"},"contains":["tool test"],"may_fail":true},
+  {"tool":"file_delete","args":{"path":"tooltest.txt","reason":"tool test, clean up"},"decide":"approve","may_fail":true},
+  {"tool":"crash_dump","args":{},"max_bytes":8000,"may_fail":true}
+]

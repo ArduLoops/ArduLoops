@@ -1,0 +1,18 @@
+@layer components {
+  .vf { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); gap: 10px; height: 100%; min-height: 0; padding: 10px; }
+  .vf-list, .vf-view { display: flex; flex-direction: column; gap: 6px; min-height: 0; padding: 8px; border-radius: 10px; background: var(--card); border: 1px solid var(--line-soft); }
+  .vf-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .vf-grow { flex: 1; }
+  .vf-crumb { padding: 2px 6px; border-radius: 5px; background: var(--sunk); color: var(--cyan); font-size: 12px; }
+  .vf-rows { display: flex; flex-direction: column; overflow: auto; min-height: 0; }
+  .vf-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 12.5px; text-align: left; }
+  .vf-row:hover { background: var(--sunk); }
+  .vf-row.on { background: var(--sunk); color: var(--ink); }
+  .vf-row.dir .vf-name { color: var(--ink); font-weight: 600; }
+  .vf-ico { color: var(--faint); text-align: center; }
+  .vf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vf-size { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .vf-path { color: var(--ink); font-size: 12px; }
+  .vf-text { flex: 1; min-height: 0; margin: 0; padding: 8px; border-radius: 6px; background: var(--sunk); color: var(--ink-2); font-size: 11.5px; line-height: 1.45; overflow: auto; white-space: pre; font-variant-numeric: tabular-nums; }
+  .vf-note { margin: 0; color: var(--dim); font-size: 11.5px; line-height: 1.45; }
+}

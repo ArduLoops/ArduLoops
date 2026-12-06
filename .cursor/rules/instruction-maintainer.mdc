@@ -25,7 +25,11 @@ Skills state what is true. A tool description says what the tool is for, which d
 
 A spectrum skill can say that one peak is an average over the file and does not show whether a frequency moves. It does not say which notch parameter to leave alone.
 
-`skills/ROOT.md` is embedded whole on every turn. Do not move a constraint into a file that turn might not read.
+`skills/ROOT.md` is embedded whole on every turn. Every other file in `skills/` is a skill: its front matter names it, says when it applies and lists its tools, and `build.rs` writes that catalog into ROOT.md. A skill's text enters the context when the skill is loaded, in the same step its tools are declared, so a constraint on a tool belongs in the skill that declares the tool or in ROOT.md. A constraint every turn needs stays in ROOT.md. Do not move a constraint into a file that turn might not read.
+
+A skill has three sections. `## Reach` says what its tools read and change, and where a change lands: the board, this computer, the screen, or a card the user approves. `## Out of reach` names what no tool does in that area and, when known, where it is done instead, so a task outside the tools is said to be out of reach and not stood in for by another tool. `## Facts` holds the domain facts a correct answer depends on, written as statements. A skill does not restate its tool descriptions; it says what the set of tools covers and leaves out. A skill with more material keeps further sections after these, such as the readings in `logs.md`.
+
+A tool has one owner: one skill, or none, which makes it a core tool declared on every step. A call to a tool of a skill that is not loaded loads that skill, so a tool in two skills would leave it open which text arrives. A tool is core only when most turns need it, such as the vehicle state, parameters, and parameter documentation; a narrow tool goes to the skill whose area it reads, and that skill's `when` names what the tool answers so a turn can find it. Where a task in one skill continues with a tool of another, the first skill names that skill and tool in a `## Reach` or `## Out of reach` item, as a fact, not as a step to take.
 
 Write the source the way it should be read. A claim and the limit that belongs to it are one paragraph: a few sentences, one source line. Parallel claims are a list, one item each, and the limit stays on that item. A line break without a blank line or a list marker is neither a paragraph nor an item. Do not use it to structure the file.
 

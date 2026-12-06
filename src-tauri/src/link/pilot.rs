@@ -240,6 +240,11 @@ fn rebooting() -> bool {
     true
 }
 
+/// A reboot this app sent is still waiting for the board to come back.
+pub(crate) fn reboot_pending() -> bool {
+    rebooting()
+}
+
 /// The link dropped or the heartbeat stopped after the reboot command.
 fn reboot_gap() {
     use std::sync::atomic::Ordering;

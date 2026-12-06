@@ -32,6 +32,7 @@ const MSG_MAG_CAL_REPORT: f32 = 192.0;
 const MSG_EKF_STATUS_REPORT: f32 = 193.0;
 const MSG_SYS_STATUS: f32 = 1.0;
 const MSG_BATTERY_STATUS: f32 = 147.0;
+const MSG_MEMINFO: f32 = 152.0;
 const MSG_AHRS2: f32 = 178.0;
 const LOG_BLOCK: usize = 90;
 const MAX_LOG_BYTES: usize = 512 * 1024 * 1024;
@@ -238,9 +239,12 @@ pub struct Sample {
     pub rng_m: Option<f64>,
     /// RANGEFINDER voltage.
     pub rng_v: Option<f64>,
-    /// OPTICAL_FLOW flow_comp_m_x, metres per second.
+    /// Free heap in bytes from MEMINFO (freemem32, else the 16-bit freemem).
+    #[serde(default)]
+    pub free_mem: Option<u32>,
+    /// OPTICAL_FLOW flow_comp_m_x. ArduPilot sends the flow rate minus the body rate about X there, rad/s, not m/s.
     pub flow_x: Option<f64>,
-    /// OPTICAL_FLOW flow_comp_m_y, metres per second.
+    /// OPTICAL_FLOW flow_comp_m_y. ArduPilot sends the flow rate minus the body rate about Y there, rad/s, not m/s.
     pub flow_y: Option<f64>,
     /// OPTICAL_FLOW quality, 0–255.
     pub flow_q: Option<f64>,
@@ -315,6 +319,15 @@ pub struct Sample {
     /// SITL physics model (`-M`): "plane", or a copter frame such as "x" or "hexa".
     #[serde(default)]
     pub sitl_model: String,
+    /// The `-M` value of this run: model, options, and `:model.json` when a model file went with it.
+    #[serde(default)]
+    pub sitl_model_arg: String,
+    /// The model file of this run, as written; empty for none.
+    #[serde(default)]
+    pub sitl_model_json: String,
+    /// When the current SITL run was started, unix ms; 0 for none. `GET /sitl/launch` has what it started with.
+    #[serde(default)]
+    pub sitl_launch_at: u64,
     /// SITL builds this app can start, the default first.
     #[serde(default)]
     pub sitl_engines: Vec<String>,
@@ -389,6 +402,7 @@ impl Sample {
             thr_out: None,
             rng_m: None,
             rng_v: None,
+            free_mem: None,
             flow_x: None,
             flow_y: None,
             flow_q: None,
@@ -426,6 +440,9 @@ impl Sample {
             sitl_lan: String::new(),
             sitl_engine: String::new(),
             sitl_model: String::new(),
+            sitl_model_arg: String::new(),
+            sitl_model_json: String::new(),
+            sitl_launch_at: 0,
             sitl_engines: Vec::new(),
             logs: Vec::new(),
             log_list_expected: None,
@@ -611,9 +628,15 @@ pub enum Cmd {
         /// "native", "wasm", or empty for the platform default.
         #[serde(default)]
         engine: String,
-        /// Copter physics model; empty or unknown is "+".
+        /// Physics id from `sitl_catalog`; empty or unknown is the vehicle's first.
         #[serde(default)]
         model: String,
+        /// Plane options appended to the model name, such as `-catapult`.
+        #[serde(default)]
+        options: Vec<String>,
+        /// The JSON model file (frame, motors, plane coefficients); null for the built-in physics.
+        #[serde(default)]
+        model_json: Option<serde_json::Value>,
     },
     #[serde(rename = "sitl_stop")]
     SitlStop,
@@ -621,6 +644,12 @@ pub enum Cmd {
     #[serde(skip)]
     Script {
         job: ScriptJob,
+        reply: std::sync::mpsc::Sender<Result<serde_json::Value, String>>,
+    },
+    /// List, read, write, or delete a file on the vehicle.
+    #[serde(skip)]
+    Files {
+        job: FileJob,
         reply: std::sync::mpsc::Sender<Result<serde_json::Value, String>>,
     },
 }

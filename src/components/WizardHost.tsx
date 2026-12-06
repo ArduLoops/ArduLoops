@@ -15,11 +15,12 @@ import { RadioFailsafeTest } from "./FailsafeStep";
 import { MotorSetup, type MotorScope, type MotorStep } from "./MotorSetup";
 import { RadioDirectionsWizard, RadioEndsWizard } from "./RadioStep";
 import { AirspeedWizard, FailsafeWizard, ServoWizard } from "./SetupWizards";
+import { FlowCheck } from "./FlowCheck";
 import { useT } from "../i18n/i18n";
 import { getLatest, subscribe } from "../mav/store";
 import type { WizardClose } from "../wizards/close";
 
-function WizardFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function WizardFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const t = useT();
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -118,6 +119,13 @@ export function WizardHost({
     return (
       <WizardFrame title={t("Airspeed")} onClose={() => finish()}>
         <AirspeedWizard onDone={(measures) => finish({ outcome: "completed", measures })} />
+      </WizardFrame>
+    );
+  }
+  if (ask.wizard === "flow_check") {
+    return (
+      <WizardFrame title={t("Optical flow check")} onClose={() => finish()}>
+        <FlowCheck onClose={(report) => finish(report)} />
       </WizardFrame>
     );
   }

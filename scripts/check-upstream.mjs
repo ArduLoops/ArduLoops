@@ -21,7 +21,10 @@ export const PINNED_UPSTREAMS = {
     localPath: 'src-tauri/src/dflog/',
     description: 'DataFlash binary formats, SITL models, parameter definitions',
     // Generated from this tree: run after moving the pin, then review the diff.
-    regenerate: ['node scripts/gen-motor-frames.mjs ../ardupilot  # src/lib/motorFrameData.ts from AP_MotorsMatrix.cpp'],
+    regenerate: [
+      'node scripts/gen-motor-frames.mjs ../ardupilot  # src/lib/motorFrameData.ts from AP_MotorsMatrix.cpp',
+      'node scripts/gen-sitl-catalog.mjs ../ardupilot  # src/lib/sitlCatalog.json from SIM_Frame, SIM_Plane and SIM_QuadPlane',
+    ],
   },
   sitl_wasm: {
     name: 'ArduPilot WASM SITL',

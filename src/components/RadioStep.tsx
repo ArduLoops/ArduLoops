@@ -4,6 +4,7 @@ import { useT } from "../i18n/i18n";
 import { askAssistant } from "../lib/assistantAsk";
 import { STEP_BUTTONS } from "../i18n/starters";
 import { AUX_NAMES, AUX_PICK, STICKS, channelOf, endsOf, pnum, stickPos, sticksCalibrated, type Stick } from "../lib/radio";
+import { useParamValues } from "../lib/paramMeta";
 import { noteUi, sameParam, send, writeParam } from "../mav/cmd";
 import { getLatest, getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import { type WizardClose } from "../wizards/close";
@@ -123,8 +124,13 @@ export function RadioStep() {
     for (let c = 1; c <= 16; c++) if (c !== ch && optionOf(c) === n) return c;
     return 0;
   };
+  // Every RCx_OPTION the firmware documents; the short built-in list until that arrives.
+  const optionNames = useParamValues(sample.frame === "plane" ? "plane" : "copter").RC1_OPTION;
+  const auxName = (n: number) => optionNames?.[String(n)] ?? AUX_NAMES[n];
   const pickList = (current: number) => {
-    const list = AUX_PICK[sample.frame === "plane" ? "plane" : "copter"];
+    const list = optionNames
+      ? Object.keys(optionNames).map(Number).filter((n) => Number.isFinite(n) && n > 0)
+      : AUX_PICK[sample.frame === "plane" ? "plane" : "copter"];
     const all = current > 0 && !list.includes(current) ? [current, ...list] : list;
     return [...all].sort((a, b) => a - b);
   };
@@ -208,7 +214,7 @@ export function RadioStep() {
               const v = rc[ch - 1];
               const stick = stickOf(ch);
               const option = Math.round(pnum(params, `RC${ch}_OPTION`) ?? 0);
-              const use = stick ? t(stick.name) : ch === modeCh ? t("Flight mode") : option ? AUX_NAMES[option] ?? `RC${ch}_OPTION ${option}` : "—";
+              const use = stick ? t(stick.name) : ch === modeCh ? t("Flight mode") : option ? auxName(option) ?? `RC${ch}_OPTION ${option}` : "—";
               const current = ch === modeCh ? MODE_PICK : option;
               const p = (x: number) => Math.max(0, Math.min(100, ((x - 900) / 1200) * 100));
               return (
@@ -227,7 +233,7 @@ export function RadioStep() {
                         <option value={MODE_PICK}>{t("Flight mode")}</option>
                         {pickList(current).map((n) => {
                           const elsewhere = usedOn(n, ch);
-                          return <option key={n} value={n}>{`${n}: ${AUX_NAMES[n] ?? "?"}` + (elsewhere ? ` · CH${elsewhere}` : "")}</option>;
+                          return <option key={n} value={n}>{`${n}: ${auxName(n) ?? "?"}` + (elsewhere ? ` · CH${elsewhere}` : "")}</option>;
                         })}
                       </select>
                     )}

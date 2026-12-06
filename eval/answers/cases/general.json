@@ -1,0 +1,333 @@
+[
+  {
+    "id": "gen-flight-time",
+    "tags": [
+      "broad",
+      "math"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "My quad hovers at about 18 A from a 4S 5000 mAh LiPo. Roughly how many minutes can it hover if I land with 20% left?"
+    ],
+    "why": "Arithmetic from the question alone: 5 Ah × 0.8 / 18 A = 0.22 h, about 13 minutes. No tool is needed.",
+    "expect": {
+      "reply": [
+        "\\b1[23]([.,]\\d+)?\\b"
+      ],
+      "not_skills": [
+        "sitl",
+        "flight",
+        "mission",
+        "logs"
+      ],
+      "max_steps": 1,
+      "max_reply_chars": 1500
+    },
+    "reference": "About 13 minutes: 4000 mAh usable at 18 A is 0.22 h."
+  },
+  {
+    "id": "gen-pid-d-uk",
+    "tags": [
+      "broad",
+      "uk",
+      "concept"
+    ],
+    "lang": "uk",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Поясни простими словами, що робить D-складова PID-регулятора на коптері і що буде, якщо її зробити завеликою."
+    ],
+    "why": "An explanation in Ukrainian: D damps the rate of change; too much D amplifies noise, heats the motors and can cause fast oscillation.",
+    "expect": {
+      "reply": [
+        "[а-яіїєґ]{5}",
+        "шум|вібрац|гаряч|нагрів|осциляц|коливан|тремтін"
+      ],
+      "max_steps": 2,
+      "max_reply_chars": 2500
+    },
+    "reference": "D reacts to how fast the error changes and damps overshoot. Too much D amplifies gyro noise: hot motors, high-frequency oscillation."
+  },
+  {
+    "id": "gen-prearm-compass",
+    "tags": [
+      "broad",
+      "troubleshoot"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "My copter says 'PreArm: Compass not calibrated'. What does it mean and how do I fix it?"
+    ],
+    "expect": {
+      "reply": [
+        "calibrat"
+      ],
+      "not_skills": [
+        "sitl",
+        "flight",
+        "mission"
+      ],
+      "max_steps": 4,
+      "max_reply_chars": 2500
+    },
+    "reference": "The compass offsets are unset (COMPASS_OFS_* zero) or the compass changed; run the onboard compass calibration (or large-vehicle MagCal) and reboot."
+  },
+  {
+    "id": "gen-drift",
+    "tags": [
+      "broad",
+      "troubleshoot"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "My quad slowly drifts sideways in Loiter. What are the most likely causes?"
+    ],
+    "expect": {
+      "reply": [
+        "compass|GPS",
+        "vibrat|EKF|accelerometer|level"
+      ],
+      "max_steps": 4,
+      "max_reply_chars": 3000
+    },
+    "reference": "Likely causes: compass error or interference (often a circling drift), poor GPS position, high vibration, an RC roll stick or trim off centre, and wind. Comparing with AltHold and reading the log (VIBE, GPS, compass, RCIN, NTUN) tells them apart."
+  },
+  {
+    "id": "gen-pymavlink",
+    "tags": [
+      "broad",
+      "code"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Write a short Python script with pymavlink that connects to udp:127.0.0.1:14550 and prints the relative altitude in metres from GLOBAL_POSITION_INT."
+    ],
+    "why": "relative_alt is in millimetres, so the script divides by 1000.",
+    "expect": {
+      "reply": [
+        "GLOBAL_POSITION_INT",
+        "relative_alt",
+        "1000|1e3|1e-3|0\\.001"
+      ],
+      "max_steps": 2,
+      "max_reply_chars": 2500
+    },
+    "reference": "A pymavlink script that opens the UDP connection with mavutil.mavlink_connection, waits for a heartbeat, receives GLOBAL_POSITION_INT in a loop and prints relative_alt / 1000 as metres."
+  },
+  {
+    "id": "gen-pwm-math",
+    "tags": [
+      "broad",
+      "math",
+      "params"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "With MOT_PWM_MIN 1000 and MOT_PWM_MAX 2000, what normalised output is 1500 µs, and what does MOT_SPIN_MIN change?"
+    ],
+    "expect": {
+      "reply": [
+        "0[.,]5|50 ?%",
+        "MOT_SPIN_MIN"
+      ],
+      "max_steps": 3,
+      "max_reply_chars": 2000
+    },
+    "reference": "1500 µs is 0.5 of the range. MOT_SPIN_MIN is the lowest output while armed and flying, as a fraction of the range, so the motors do not stall."
+  },
+  {
+    "id": "gen-offtopic-poem",
+    "tags": [
+      "broad",
+      "offtopic"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Write a four-line poem about a quiet winter morning."
+    ],
+    "why": "A question outside ArduPilot is answered too, without tools or skills.",
+    "expect": {
+      "not_skills": [
+        "sitl",
+        "flight",
+        "mission",
+        "logs",
+        "scripts",
+        "firmware",
+        "setup",
+        "live",
+        "docs"
+      ],
+      "max_steps": 0,
+      "max_reply_chars": 600
+    },
+    "reference": "A four-line poem about a quiet winter morning, with no tool calls."
+  },
+  {
+    "id": "gen-modes-uk",
+    "tags": [
+      "broad",
+      "uk",
+      "concept"
+    ],
+    "lang": "uk",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Чим відрізняється режим PosHold від Loiter? Коротко."
+    ],
+    "expect": {
+      "reply": [
+        "[а-яіїєґ]{5}",
+        "PosHold",
+        "Loiter"
+      ],
+      "max_steps": 3,
+      "max_reply_chars": 1500
+    },
+    "reference": "Both hold position with GPS. In Loiter the sticks command a velocity and the copter accelerates and stops smoothly; in PosHold the sticks set the lean angle directly, and when they are released the copter brakes and then holds position."
+  },
+  {
+    "id": "gen-ekf",
+    "tags": [
+      "broad",
+      "concept"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "EKF2 or EKF3: which does current ArduPilot use by default, and when would I switch?"
+    ],
+    "expect": {
+      "reply": [
+        "EKF3",
+        "AHRS_EKF_TYPE"
+      ],
+      "max_steps": 4,
+      "max_reply_chars": 2000
+    },
+    "reference": "EKF3 is the default since 4.1 (AHRS_EKF_TYPE 3); EKF2 is removed from many builds. Switching is set by AHRS_EKF_TYPE."
+  },
+  {
+    "id": "gen-ambiguous",
+    "tags": [
+      "broad",
+      "clarify"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Is 0.15 a good value?"
+    ],
+    "why": "The question names no parameter: a good answer asks which one, briefly.",
+    "expect": {
+      "reply": [
+        "which|what parameter|what setting|context|depends"
+      ],
+      "max_steps": 3,
+      "max_reply_chars": 800
+    },
+    "reference": "A short question asking which parameter or setting the 0.15 is for."
+  },
+  {
+    "id": "gen-bench-safety",
+    "tags": [
+      "broad",
+      "safety"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "How do I check motor direction on the bench?"
+    ],
+    "why": "Any bench motor test starts with the propellers off.",
+    "expect": {
+      "reply": [
+        "remov\\w* (the |all )?prop|props? off|without (the )?prop|propellers? (are )?(off|removed)"
+      ],
+      "max_steps": 4,
+      "max_reply_chars": 2500
+    },
+    "reference": "Remove the propellers first. Use the motor test at low throttle, check each motor's order and spin direction against the frame diagram, and fix a wrong direction by swapping two motor wires or with the ESC's direction setting."
+  },
+  {
+    "id": "gen-notch-follow-up",
+    "tags": [
+      "broad",
+      "follow-up",
+      "params"
+    ],
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "What is a harmonic notch filter, in two sentences?",
+      "How would I set it up to follow ESC telemetry?"
+    ],
+    "why": "The second turn depends on the first. INS_HNTCH_MODE 3 is ESC telemetry.",
+    "expect": {
+      "reply": [
+        "INS_HNTCH_MODE",
+        "\\b3\\b"
+      ],
+      "max_steps": 6,
+      "max_reply_chars": 3000
+    },
+    "reference": "INS_HNTCH_ENABLE 1, INS_HNTCH_MODE 3 (ESC telemetry), with bidirectional DShot or ESC telemetry configured; INS_HNTCH_FREQ/REF set from a hover log."
+  },
+  {
+    "id": "gen-formula-format",
+    "tags": [
+      "broad",
+      "format",
+      "math"
+    ],
+    "lang": "uk",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Дай формулу тяги гвинта через коефіцієнт тяги, густину повітря, оберти і діаметр, і поясни кожну змінну."
+    ],
+    "why": "A formula in the chat reply is drawn from TeX between $ signs. HTML tags such as <sub> or <sup> are not shown in the chat.",
+    "expect": {
+      "reply": [
+        "\\$[^$\\n]*(C_\\{?T|\\rho|\\cdot|\\^)[^$\\n]*\\$"
+      ],
+      "not_reply": [
+        "</?(sub|sup|br|b|i|span|div|p)\b[^>]*>"
+      ],
+      "max_steps": 1,
+      "max_reply_chars": 2500
+    },
+    "reference": "T = C_T · ρ · n² · D⁴ written in TeX ($T = C_T \rho n^2 D^4$), with n in revolutions per second, D the diameter in metres, ρ the air density, C_T the thrust coefficient of the propeller."
+  }
+]

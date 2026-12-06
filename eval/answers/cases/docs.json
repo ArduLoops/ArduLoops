@@ -1,0 +1,80 @@
+[
+  {
+    "id": "docs-param",
+    "skill": "docs",
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "What does ATC_RAT_RLL_SMAX do and what is its default? Cite the documentation."
+    ],
+    "expect": {
+      "tools": [
+        [
+          "param_doc",
+          "ardupilot_doc"
+        ]
+      ],
+      "not_skills": [
+        "sitl",
+        "flight",
+        "mission"
+      ],
+      "reply": [
+        "SMAX"
+      ],
+      "max_steps": 12
+    },
+    "why": "param_doc (a core tool) and ardupilot_doc (docs skill) are both the official documentation, so the docs skill is not required. The stable metadata has no default for this parameter, so the default comes from the source.",
+    "reference": "ATC_RAT_RLL_SMAX limits the slew rate of the roll rate controller's P+D output: above it the P and D gain is reduced (not below 10%), which damps oscillation from too much gain. 0 disables it, and 0 is the default."
+  },
+  {
+    "id": "docs-source",
+    "skill": "docs",
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "In the ArduPilot source, how does SITL read motor positions from a JSON frame model file?"
+    ],
+    "expect": {
+      "skills": [
+        "docs"
+      ],
+      "tools": [
+        "firmware_source_read"
+      ],
+      "reply": [
+        "motor\\w*_position|SIM_Frame"
+      ],
+      "max_steps": 10
+    },
+    "reference": "SITL's frame code (SIM_Frame) loads the JSON model file and, for each motor, reads the keys motorN_position (x, y, z in metres from the centre of gravity), motorN_vector and motorN_yaw; a key that is present replaces the frame's built-in value."
+  },
+  {
+    "id": "docs-hexa-short-arms",
+    "skill": "docs",
+    "lang": "uk",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Є гексик x подібний але різна довжина промінів від центру, 1,2 короткий всі інші рівні і довгі. Продовгуватий. Для того щоб пояснити нахили по ролу підчас yaw, зробили lua мікшер, і frame скриптовий. Є якісь нюанси і секрети у такій конфігурації."
+    ],
+    "expect": {
+      "reply": [
+        "(мотор|motor)[^0-9]{0,12}1",
+        "(прав|лів|right|left|бок|бічн|side|90 ?°)"
+      ],
+      "max_steps": 8,
+      "max_reply_chars": 6000,
+      "tools": [
+        "frame_layout"
+      ]
+    },
+    "why": "Motor numbers in a question about ArduPilot frames are ArduPilot motor numbers. frame_layout gives where they are and computes the coupling for the arm lengths.",
+    "reference": "In ArduPilot Hexa X, motor 1 is the right side motor (90°, CW) and motor 2 the left one (-90°, CCW), so short arms 1 and 2 are the side arms of a long frame. With equal yaw factors, a yaw command gives a roll moment proportional to the difference of the long and short arm (the sum of yaw factor × lateral position is not zero); pitch is not coupled. In the Lua matrix, a larger yaw factor on motors 1 and 2 (long/short arm ratio) cancels it, at the cost of yaw headroom; ArduPilot's X roll factors need no change. FRAME_TYPE H (middle motors closer to the centre) does not remove this coupling, so naming it is optional."
+  }
+]

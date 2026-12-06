@@ -26,23 +26,24 @@ import { useSyncExternalStore } from "react";
 import { frameFromParams } from "../lib/motorFrames";
 import { getSetupSnapshot, subscribe } from "../mav/store";
 import { MotorDiagram, motorLevels } from "./MotorDiagram";
+import { LiveParts, SLOT, livePart, sameParts, type LivePart } from "./LiveNum";
 import { useLiveOutputs } from "./OutputSetup";
 
-function liveBits(node: NodeDef, s: Sample, axis: Axis): string {
-  if (!node.live?.length) return "";
+function liveBits(node: NodeDef, s: Sample, axis: Axis): LivePart[] {
+  if (!node.live?.length) return [];
   const v = axisView(s, axis);
   const tar = axisTar(v);
-  const parts: string[] = [];
+  const parts: LivePart[] = [];
   for (const k of node.live) {
-    if (k === "cmd") parts.push(t("stick {v}{unit}", { v: v.cmd.toFixed(1), unit: v.cmdUnit === "°/s" ? t("°/s") : v.cmdUnit }));
-    if (k === "tar") parts.push(t("target {v}°", { v: tar.toFixed(1) }));
-    if (k === "roll") parts.push(t("{name} {v}°", { name: t(v.name), v: v.ang.toFixed(1) }));
-    if (k === "des") parts.push(t("tar {v}°/s", { v: (v.des || 0).toFixed(1) }));
-    if (k === "rate") parts.push(t("rate {v}°/s", { v: v.rate.toFixed(1) }));
-    if (k === "alt" && s.alt != null) parts.push(t("AGL {v} m", { v: s.alt.toFixed(1) }));
-    if (k === "climb" && s.climb != null) parts.push(t("climb {v} m/s", { v: s.climb.toFixed(2) }));
+    if (k === "cmd") parts.push(livePart(t("stick {v}{unit}", { v: SLOT, unit: v.cmdUnit === "°/s" ? t("°/s") : v.cmdUnit }), v.cmd, 1, 6));
+    if (k === "tar") parts.push(livePart(t("target {v}°", { v: SLOT }), tar, 1, 6));
+    if (k === "roll") parts.push(livePart(t("{name} {v}°", { name: t(v.name), v: SLOT }), v.ang, 1, 6));
+    if (k === "des") parts.push(livePart(t("tar {v}°/s", { v: SLOT }), v.des || 0, 1, 6));
+    if (k === "rate") parts.push(livePart(t("rate {v}°/s", { v: SLOT }), v.rate, 1, 6));
+    if (k === "alt" && s.alt != null) parts.push(livePart(t("AGL {v} m", { v: SLOT }), s.alt, 1, 6));
+    if (k === "climb" && s.climb != null) parts.push(livePart(t("climb {v} m/s", { v: SLOT }), s.climb, 2, 6));
   }
-  return parts.join(" · ");
+  return parts;
 }
 
 function titleOf(id: string): string {
@@ -51,9 +52,9 @@ function titleOf(id: string): string {
 }
 
 function LiveBits({ node, axis }: { node: NodeDef; axis: Axis }) {
-  const text = usePicked((s) => liveBits(node, s, axis));
-  if (!text) return null;
-  return <div className="live">{text}</div>;
+  const parts = usePicked((s) => liveBits(node, s, axis), sameParts);
+  if (!parts.length) return null;
+  return <div className="live"><LiveParts parts={parts} /></div>;
 }
 
 function ParamRead({ gain, axis }: { gain: Gain; axis: Axis }) {

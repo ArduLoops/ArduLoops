@@ -1,0 +1,21 @@
+@layer components {
+  .cd { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line-soft); border-left: 3px solid var(--ok); }
+  .cd.hot { border-left-color: var(--hot); }
+  .cd-head { display: flex; align-items: center; gap: 8px; }
+  .cd-state { flex: 1; color: var(--ink-2); font-size: 12.5px; line-height: 1.45; }
+  .cd.hot .cd-state { color: var(--ink); }
+  .cd-fault { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+  .cd-fault b { color: var(--hot); font-size: 13px; }
+  .cd-fault ul { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 12px; line-height: 1.5; }
+  .cd-tag { padding: 1px 7px; border-radius: 9px; background: var(--sunk); color: var(--amber); font-size: 10.5px; font-weight: 600; }
+  .cd-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 12px; }
+  .cd-place b { color: var(--ink); font-weight: 600; word-break: break-all; }
+  .cd-k { color: var(--faint); font-size: 11px; font-weight: 700; min-width: 22px; }
+  .cd code { color: var(--cyan); font-variant-numeric: tabular-nums; }
+  .cd-src { color: var(--dim); font-size: 11.5px; }
+  .cd-stack summary { cursor: pointer; color: var(--dim); font-size: 11.5px; }
+  .cd-stack[open] { display: flex; flex-direction: column; gap: 3px; }
+  .cd-stack pre { margin: 4px 0 0; padding: 8px; border-radius: 6px; background: var(--sunk); color: var(--ink-2); font-size: 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; }
+  .cd-note { margin: 0; color: var(--dim); font-size: 11.5px; line-height: 1.45; }
+  .cd-note.hot { color: var(--hot); }
+}

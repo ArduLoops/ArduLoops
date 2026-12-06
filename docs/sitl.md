@@ -6,6 +6,12 @@
 
 The buttons under the vehicle pick the physics: Quad +, X, BF X, Hexa +, Hexa X, or Octa + for a copter; conventional, flying wing, or V-tail for a plane. The physics is fixed at **Start**. Parameters do not change it. A fresh EEPROM gets the matching FRAME_CLASS and FRAME_TYPE, or the matching surface outputs, and **Init** writes them over the stand dump. When the saved frame or surfaces differ from the physics, the Frame or Airframe step says so.
 
+The collapsed **Physics** section lists every copter frame and plane model the pinned ArduPilot tree has, heli and rover aside. A plane model can add launch and airframe options, such as a catapult or a heavy airframe. The section holds the JSON model file the physics reads at **Start**. For a copter, mass and diagonal come first, then a top view of the frame: each motor at its place, cyan for counter-clockwise and amber for clockwise. Clicking a motor opens its turn, place and thrust direction. The other frame values are grouped (battery, hover point, motors and ESC, drag and inertia). For a plane the aerodynamic coefficients are grouped by the force or moment they make. An empty field keeps ArduPilot's value, shown grey; a changed field is highlighted and its × sets it back. Each group and the footer count the changes, and **Reset all** clears them. A frame value becomes the default of its `SIM_FRM_` parameter, so a stored `SIM_FRM_` value wins until **wipe**. **Import** and **Export** read and write the same JSON as `-M model:file.json`. The model file changes the simulated airframe only; the firmware mixer still follows FRAME_CLASS, FRAME_TYPE or a scripted mixer. The list and the keys come from `src/lib/sitlCatalog.json`, built by `node scripts/gen-sitl-catalog.mjs ../ardupilot`.
+
+**All SIM_ parameters**, at the bottom of the rail, lists and edits every `SIM_` parameter of the running vehicle.
+
+The assistant has the same controls as SITL tools: it reads the status and the model-file keys, starts a model with options and a model file, and stops it. It refuses to start SITL while linked to a vehicle that is not a simulator.
+
 What **Start** launches depends on the machine:
 
 | OS | What runs |

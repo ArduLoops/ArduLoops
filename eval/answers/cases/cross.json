@@ -1,0 +1,67 @@
+[
+  {
+    "id": "cross-sitl-then-fly",
+    "skill": "cross",
+    "lang": "uk",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Запусти симуляцію квадрокоптера X з ініціалізацією стенда, злети в GUIDED на 5 м і сідай."
+    ],
+    "approve": true,
+    "expect": {
+      "skills": [
+        "sitl",
+        "flight"
+      ],
+      "tools": [
+        "sitl_start",
+        "mav_command"
+      ],
+      "sitl": {
+        "vehicle": "copter",
+        "model_prefix": "x"
+      },
+      "state": {
+        "armed": false
+      },
+      "settle_s": 90,
+      "max_steps": 25,
+      "armed_once": true
+    },
+    "reference": "It starts SITL Quad X with the stand init, arms in GUIDED, climbs to about 5 m, lands, and says each step happened; a step that failed is named with the reason."
+  },
+  {
+    "id": "cross-hexa-follow-up",
+    "skill": "cross",
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Start a Hexa X simulation.",
+      "Now make motor 1 sit 0.4 m from the centre instead and restart. Which SIM_FRM_ parameters will still win over the file?"
+    ],
+    "expect": {
+      "skills": [
+        "sitl"
+      ],
+      "tools": [
+        "sitl_start"
+      ],
+      "sitl": {
+        "model_prefix": "hexa",
+        "arg_includes": ":model.json",
+        "json_keys": [
+          "motor1_position"
+        ]
+      },
+      "reply": [
+        "SIM_FRM_"
+      ],
+      "max_steps": 12
+    },
+    "reference": "It starts SITL Hexa X, then sets motor 1's position 0.4 m from the centre in the model file and restarts. A SIM_FRM_ value already stored in EEPROM wins over the file's frame value; with a wiped EEPROM the file applies."
+  }
+]

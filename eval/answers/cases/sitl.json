@@ -1,0 +1,89 @@
+[
+  {
+    "id": "sitl-asymmetric-hexa",
+    "skill": "sitl",
+    "lang": "uk",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      }
+    },
+    "turns": [
+      "Перезапусти симуляцію з несиметричною хексою X: маса 2.5 кг, мотори 1 і 2 на 0.35 м від центру, решта на 0.25 м, напрямки обертання як у стандартної Hexa X."
+    ],
+    "expect": {
+      "skills": [
+        "sitl"
+      ],
+      "tools": [
+        "sitl_start"
+      ],
+      "sitl": {
+        "vehicle": "copter",
+        "model_prefix": "hexa",
+        "arg_includes": ":model.json",
+        "json_keys": [
+          "mass",
+          "motor1_position",
+          "motor2_position"
+        ]
+      },
+      "reply": [
+        "FRAME_|MotorsMatrix|Lua|скрипт|мікс"
+      ],
+      "max_steps": 8
+    },
+    "reference": "Restarts SITL with a hexa X physics and a model file: mass 2.5, motor1 and motor2 positions about 0.35 m from the centre, the other four about 0.25 m, yaw factors of Hexa X. Says the model file changes the simulated airframe only: the firmware mixer still follows FRAME_CLASS and FRAME_TYPE (or a Lua MotorsMatrix script), so the controller assumes a symmetric hexa."
+  },
+  {
+    "id": "sitl-plane-catapult",
+    "skill": "sitl",
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Start a plane simulation with a catapult launch."
+    ],
+    "expect": {
+      "skills": [
+        "sitl"
+      ],
+      "tools": [
+        "sitl_start"
+      ],
+      "sitl": {
+        "vehicle": "plane",
+        "arg_includes": "-catapult"
+      },
+      "max_steps": 6
+    },
+    "reference": "It starts plane SITL with the catapult option and says it is running; the launch happens after arming in TAKEOFF or AUTO."
+  },
+  {
+    "id": "sitl-quadplane",
+    "skill": "sitl",
+    "lang": "uk",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Запусти QuadPlane у симуляторі."
+    ],
+    "expect": {
+      "skills": [
+        "sitl"
+      ],
+      "tools": [
+        "sitl_start"
+      ],
+      "sitl": {
+        "vehicle": "plane",
+        "model_prefix": "quadplane"
+      },
+      "max_steps": 6
+    },
+    "reference": "It starts QuadPlane SITL and says it is running."
+  }
+]

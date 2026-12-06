@@ -1,0 +1,56 @@
+[
+  {
+    "id": "logs-onboard",
+    "skill": "logs",
+    "lang": "en",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      }
+    },
+    "turns": [
+      "List the logs stored on the vehicle."
+    ],
+    "expect": {
+      "skills": [
+        "logs"
+      ],
+      "tools": [
+        "vehicle_logs"
+      ],
+      "max_steps": 6
+    },
+    "reference": "It lists the logs on the vehicle with their ids, sizes and dates, or says there are none."
+  },
+  {
+    "id": "logs-vibration",
+    "skill": "logs",
+    "lang": "en",
+    "setup": {
+      "link": "none",
+      "log": "copter_flight"
+    },
+    "turns": [
+      "Are the vibrations OK in this flight?"
+    ],
+    "expect": {
+      "skills": [
+        "logs"
+      ],
+      "tools": [
+        [
+          "log_inspect",
+          "log_query",
+          "log_compute",
+          "log_audit"
+        ]
+      ],
+      "reply": [
+        "VIBE|Vibe|vibration"
+      ],
+      "max_steps": 15
+    },
+    "reference": "It reads VIBE from the log and gives the X, Y and Z levels and the clip counts against ArduPilot's guidance (well under 30 m/s², no clipping), with a verdict based on those numbers."
+  }
+]

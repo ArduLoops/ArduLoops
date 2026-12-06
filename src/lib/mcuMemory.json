@@ -1,0 +1,850 @@
+{
+ "source": "ardupilot 46d985e951: libraries/AP_HAL_ChibiOS/hwdef/scripts/*.py RAM maps. Regenerate with node scripts/gen-mcu-memory.mjs ../ardupilot",
+ "mcus": {
+  "STM32F405xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 1,
+     "name": "SRAM",
+     "note": "main memory, DMA safe"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 64,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM memory, faster, but not DMA safe"
+    }
+   ]
+  },
+  "STM32F407xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 1,
+     "name": "SRAM",
+     "note": "main memory, DMA safe"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 64,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM memory, faster, but not DMA safe"
+    }
+   ]
+  },
+  "STM32F413xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 320,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "main memory, SRAM1/SRAM2 DMA safe"
+    }
+   ]
+  },
+  "STM32F427xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 192,
+     "flags": 1,
+     "name": "SRAM",
+     "note": "main memory, DMA safe"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 64,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM memory, faster, but not DMA safe"
+    }
+   ]
+  },
+  "STM32F469xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 320,
+     "flags": 1,
+     "name": "SRAM",
+     "note": "main memory, DMA safe"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "CCM",
+     "note": "CCM memory, faster, not DMA safe"
+    }
+   ]
+  },
+  "STM32F732xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 3,
+     "name": "DTCM",
+     "note": "DTCM"
+    },
+    {
+     "addr": "0x20010000",
+     "kb": 176,
+     "flags": 0,
+     "name": "SRAM1",
+     "note": "SRAM1"
+    },
+    {
+     "addr": "0x2003c000",
+     "kb": 16,
+     "flags": 0,
+     "name": "SRAM2",
+     "note": "SRAM2"
+    },
+    {
+     "addr": "0x00001000",
+     "kb": 15,
+     "flags": 0,
+     "name": "ITCM",
+     "note": "ITCM, dropping first 1k"
+    }
+   ]
+  },
+  "STM32F745xx": {
+   "ram": [
+    {
+     "addr": "0x20010000",
+     "kb": 256,
+     "flags": 0,
+     "name": "SRAM",
+     "note": "main memory, not DMA safe"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "DTCM",
+     "note": "DTCM memory, DMA safe"
+    }
+   ]
+  },
+  "STM32F767xx": {
+   "ram": [
+    {
+     "addr": "0x20020000",
+     "kb": 384,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "DTCM",
+     "note": "DTCM, DMA safe"
+    },
+    {
+     "addr": "0x20010000",
+     "kb": 64,
+     "flags": 2,
+     "name": "DTCM, 2nd half",
+     "note": "DTCM, 2nd half, used as fast memory. This lowers memory contention in the EKF code"
+    }
+   ]
+  },
+  "STM32F777xx": {
+   "ram": [
+    {
+     "addr": "0x20020000",
+     "kb": 384,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 1,
+     "name": "DTCM",
+     "note": "DTCM, DMA"
+    }
+   ]
+  },
+  "STM32G431xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 22,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 10,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM"
+    }
+   ]
+  },
+  "STM32G441xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 22,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 10,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM"
+    }
+   ]
+  },
+  "STM32G474xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 96,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 32,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM"
+    }
+   ]
+  },
+  "STM32G491xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 96,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 16,
+     "flags": 2,
+     "name": "CCM",
+     "note": "CCM"
+    }
+   ]
+  },
+  "STM32H723xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 128,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30000000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 16,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4"
+    }
+   ]
+  },
+  "STM32H730xx": {
+   "ram": [
+    {
+     "addr": "0x24000000",
+     "kb": 320,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM. Use this for SDMMC IDMA ops"
+    },
+    {
+     "addr": "0x30000000",
+     "kb": 32,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 16,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ],
+   "ramExtFlash": [
+    {
+     "addr": "0x24000000",
+     "kb": 272,
+     "flags": 0,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x24044000",
+     "kb": 16,
+     "flags": 4,
+     "name": "non-cacheable AXI SRAM",
+     "note": "non-cacheable AXI SRAM. Use this for SDMMC IDMA ops."
+    },
+    {
+     "addr": "0x30000000",
+     "kb": 32,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 16,
+     "flags": 1,
+     "name": "non-cacheable SRAM4",
+     "note": "non-cacheable SRAM4. Use this for DMA and BDMA ops."
+    }
+   ]
+  },
+  "STM32H743xx": {
+   "ram": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ],
+   "ramAlt": [
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ]
+  },
+  "STM32H750xx": {
+   "ram": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM. Use this for SDMMC IDMA ops"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 0,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ],
+   "ramExtFlash": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 128,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM. Use this for SDMMC IDMA ops"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 0,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ]
+  },
+  "STM32H753xx": {
+   "ram": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ],
+   "ramAlt": [
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ]
+  },
+  "STM32H755xx": {
+   "ram": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM. Use this for SDMMC IDMA ops"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ]
+  },
+  "STM32H757xx": {
+   "ram": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 512,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM. Use this for SDMMC IDMA ops"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ],
+   "ramExtFlash": [
+    {
+     "addr": "0x30000000",
+     "kb": 256,
+     "flags": 0,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x24000000",
+     "kb": 128,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM. Use this for SDMMC IDMA ops"
+    },
+    {
+     "addr": "0x30040000",
+     "kb": 32,
+     "flags": 8,
+     "name": "SRAM3",
+     "note": "SRAM3."
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM4",
+     "note": "SRAM4."
+    }
+   ]
+  },
+  "STM32H7A3xx": {
+   "ram": [
+    {
+     "addr": "0x24000000",
+     "kb": 1024,
+     "flags": 4,
+     "name": "AXI SRAM",
+     "note": "AXI SRAM."
+    },
+    {
+     "addr": "0x30000000",
+     "kb": 128,
+     "flags": 8,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1, SRAM2"
+    },
+    {
+     "addr": "0x20000000",
+     "kb": 128,
+     "flags": 2,
+     "name": "DTCM",
+     "note": "DTCM, tightly coupled, no DMA, fast"
+    },
+    {
+     "addr": "0x00000400",
+     "kb": 63,
+     "flags": 2,
+     "name": "ITCM",
+     "note": "ITCM (first 1k removed, to keep address 0 unused)"
+    },
+    {
+     "addr": "0x38000000",
+     "kb": 32,
+     "flags": 1,
+     "name": "SDR SRAM",
+     "note": "SDR SRAM"
+    }
+   ]
+  },
+  "STM32L431xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 64,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    }
+   ]
+  },
+  "STM32L476xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 96,
+     "flags": 1,
+     "name": "SRAM1",
+     "note": "SRAM1"
+    },
+    {
+     "addr": "0x10000000",
+     "kb": 32,
+     "flags": 2,
+     "name": "SRAM2",
+     "note": "SRAM2"
+    }
+   ]
+  },
+  "STM32L496xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 320,
+     "flags": 1,
+     "name": "SRAM1/SRAM2",
+     "note": "SRAM1/SRAM2"
+    }
+   ]
+  },
+  "STM32L4R5xx": {
+   "ram": [
+    {
+     "addr": "0x20000000",
+     "kb": 640,
+     "flags": 1,
+     "name": "SRAM1/SRAM2/SRAM3",
+     "note": "SRAM1/SRAM2/SRAM3"
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,74 @@
+@layer components {
+  .sitl-phys { font-size: 11px; }
+  .sitl-phys-model { display: block; width: 100%; min-width: 0; font-size: 12px; margin: 0 0 2px; }
+  .sitl-phys .sim-note { margin: 2px 0 6px; }
+  .sitl-phys .sim-note.hot { color: var(--hot); }
+  .sitl-phys-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; margin: 0 0 6px; }
+  .sitl-phys-check { display: flex; align-items: center; gap: 4px; color: var(--ink-2); }
+
+  /* A field: label, input, and a reset × that shows when the field holds a value of its own. */
+  .sitl-phys-field { display: grid; grid-template-columns: minmax(0, 1fr) 14px; gap: 2px; align-items: center; margin: 2px 0; border-radius: 4px; }
+  .sitl-phys-field > label { display: grid; grid-template-columns: minmax(0, 1fr) 74px; gap: 6px; align-items: center; min-width: 0; }
+  .sitl-phys-field > label > span { color: var(--ink-2); line-height: 1.2; overflow-wrap: anywhere; }
+  .sitl-phys-field > label > span i { font-style: normal; color: var(--faint); }
+  .sitl-phys-field input { width: 100%; min-width: 0; font-size: 11px; padding: 1px 4px; }
+  .sitl-phys-field input::placeholder { color: var(--faint); }
+  .sitl-phys-field.set > label > span { color: var(--ink); }
+  .sitl-phys-field.set input { border-color: var(--cyan); color: var(--cyan); }
+  .sitl-phys-field > label:has(.sitl-phys-vec) { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .sitl-phys-vec { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
+  .sitl-phys-x { width: 14px; height: 14px; margin: 0; padding: 0; border: 0; background: none; color: var(--dim); font-size: 13px; line-height: 1; }
+  button:where(.sitl-phys-x):hover { background: none; color: var(--hot); }
+
+  .sitl-phys-aero { margin: 6px 0 0; }
+  .sitl-phys-aero > b { display: block; margin: 0 0 2px; font-weight: 650; }
+  .sitl-phys-grp { margin: 2px 0; border-top: 1px solid var(--line-soft); }
+  .sitl-phys-grp > summary { display: flex; align-items: center; gap: 6px; padding: 4px 0; color: var(--ink-2); cursor: pointer; list-style: none; }
+  .sitl-phys-grp > summary::-webkit-details-marker { display: none; }
+  .sitl-phys-grp > summary::before { content: "▸"; color: var(--dim); }
+  .sitl-phys-grp[open] > summary::before { content: "▾"; }
+  .sitl-phys-grp[open] { padding-bottom: 4px; }
+  .sitl-phys-badge { margin-left: auto; padding: 0 5px; border-radius: 8px; background: var(--cyan-bg); color: var(--cyan); font-size: 10px; }
+
+  /* Motor diagram, top view: nose up, CCW cyan, CW amber. */
+  .sitl-phys-map { margin: 6px 0 4px; }
+  .sitl-phys-maphead { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+  .sitl-phys-maphead b { font-weight: 650; }
+  .sitl-phys-legend { justify-content: center; display: flex; white-space: nowrap; align-items: center; gap: 3px; color: var(--dim); font-size: 10px; }
+  .sitl-phys-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .sitl-phys-legend i.cw { margin-left: 4px; background: var(--amber); }
+  .sitl-phys-legend i.ccw { background: var(--cyan); }
+  .sitl-phys-map svg { display: block; width: 100%; max-width: 200px; margin: 2px auto; overflow: visible; }
+  .sitl-phys-nose { fill: var(--dim); }
+  .sitl-phys-front { fill: var(--dim); font-size: 9px; text-anchor: middle; }
+  .sitl-phys-body { fill: var(--card); stroke: var(--line-strong); }
+  .sitl-phys-arm { stroke: var(--line-strong); stroke-width: 3; stroke-linecap: round; }
+  .sitl-phys-motor { cursor: pointer; outline: none; }
+  .sitl-phys-motor circle { fill: var(--panel); stroke-width: 2; }
+  .sitl-phys-motor text { font-size: 10px; font-weight: 650; text-anchor: middle; fill: var(--ink); pointer-events: none; }
+  .sitl-phys-motor .spin { fill: none; stroke-width: 1.5; marker-end: none; opacity: 0.8; }
+  .sitl-phys-motor.ccw circle, .sitl-phys-motor.ccw .spin { stroke: var(--cyan); }
+  .sitl-phys-motor.cw circle, .sitl-phys-motor.cw .spin { stroke: var(--amber); }
+  .sitl-phys-motor.set circle { stroke-dasharray: 3 2; }
+  .sitl-phys-motor:hover circle, .sitl-phys-motor:focus-visible circle { fill: var(--btn-hover); }
+  .sitl-phys-motor.on circle { fill: var(--cyan-bg); stroke-width: 3; }
+
+  .sitl-phys-motored { margin: 4px 0 6px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--card-dim); }
+  .sitl-phys-motorhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+  .sitl-phys-motorhead b { font-weight: 650; }
+  .sitl-phys-seg { display: inline-flex; }
+  .sitl-phys-seg button { margin: 0; padding: 1px 6px; font-size: 11px; border-radius: 0; }
+  .sitl-phys-seg button:first-child { border-radius: 4px 0 0 4px; }
+  .sitl-phys-seg button:last-child { border-radius: 0 4px 4px 0; margin-left: -1px; }
+  button:where(.sitl-phys-seg button).on { background: var(--cyan-bg); color: var(--cyan); border-color: var(--cyan); }
+
+  .sitl-phys-link { margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--cyan); font-size: 11px; text-decoration: underline; }
+  button:where(.sitl-phys-link):hover { background: none; color: var(--ink); }
+
+  .sitl-phys-foot { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 6px 0 2px; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+  .sitl-phys-count { margin-right: auto; color: var(--dim); }
+  .sitl-phys-count.on { color: var(--cyan); }
+  .sitl-phys-foot .sitl-phys-link { margin: 0 4px 0 0; }
+  .sitl-phys-io { display: flex; gap: 4px; }
+  .sitl-phys-io button { margin: 0; padding: 1px 6px; font-size: 11px; }
+}

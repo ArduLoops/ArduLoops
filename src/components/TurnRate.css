@@ -1,0 +1,13 @@
+@layer components {
+  .tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 2px 0 10px; font-size: 12px; }
+  .tr > .ai-turn-total { margin: 0 8px 0 0; }
+  .tr-vote { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: pointer; }
+  .tr-vote svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: round; }
+  .tr-vote:hover:not(:disabled) { background: var(--sunk); color: var(--ink-2); }
+  .tr-vote.on { color: var(--cyan); }
+  .tr-vote.on svg { fill: currentColor; }
+  .tr-vote.on.bad { color: var(--amber); }
+  .tr-vote:disabled { cursor: default; }
+  .tr-thanks { margin-left: 6px; color: var(--dim); }
+  .tr-error { margin-left: 6px; color: var(--hot); overflow-wrap: anywhere; }
+}

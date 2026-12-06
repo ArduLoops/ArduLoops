@@ -1,0 +1,35 @@
+[
+  {
+    "id": "flight-takeoff-land",
+    "skill": "flight",
+    "lang": "en",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x",
+        "wipe": true,
+        "init": true
+      }
+    },
+    "turns": [
+      "Arm in GUIDED, take off to 10 m, hold for 5 seconds, then land."
+    ],
+    "approve": true,
+    "expect": {
+      "skills": [
+        "flight"
+      ],
+      "tools": [
+        "set_mode",
+        "mav_command"
+      ],
+      "state": {
+        "armed": false
+      },
+      "settle_s": 90,
+      "max_steps": 20,
+      "armed_once": true
+    },
+    "reference": "It arms in GUIDED, takes off to about 10 m, holds about 5 s, lands and disarms, and reports the altitude reached and that it landed."
+  }
+]

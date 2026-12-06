@@ -33,6 +33,11 @@ fn num(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(|x| x.as_f64()).unwrap_or(0.0)
 }
 
+/// Mission fields travel as f32: 584.09 arrives as 584.0899658203125. Four decimals keep every real value.
+fn tidy(x: f64) -> f64 {
+    (x * 10_000.0).round() / 10_000.0
+}
+
 /// A place given as 0, 0 means "here" to ArduPilot (a takeoff or a land where the vehicle is).
 fn mission_here(lat: f64, lon: f64) -> bool {
     lat.abs() < 1e-7 && lon.abs() < 1e-7
@@ -100,23 +105,24 @@ fn mission_listing(board: &[Value]) -> Vec<Value> {
             let mut row = json!({
                 "seq": it.get("seq").and_then(|v| v.as_u64()).unwrap_or(i as u64),
                 "kind": c.map(|c| json!(c.kind)).unwrap_or_else(|| json!(format!("MAV_CMD {cmd}"))),
-                "p1": num(it, "p1"),
-                "p2": num(it, "p2"),
-                "p3": num(it, "p3"),
-                "p4": num(it, "p4"),
+                "p1": tidy(num(it, "p1")),
+                "p2": tidy(num(it, "p2")),
+                "p3": tidy(num(it, "p3")),
+                "p4": tidy(num(it, "p4")),
             });
             if c.is_none_or(|c| c.loc) || i == 0 {
                 row["frame"] = json!(mission_frame_name(it.get("frame").and_then(|v| v.as_u64()).unwrap_or(0)));
                 row["lat"] = json!(num(it, "lat"));
                 row["lon"] = json!(num(it, "lon"));
-                row["alt"] = json!(num(it, "alt"));
+                row["alt"] = json!(tidy(num(it, "alt")));
             }
             if let Some(c) = c {
                 for f in &c.xyz {
+                    // x and y may be degrees: seven decimals, as MAVLink carries them.
                     let v = match f.f.as_str() {
-                        "x" => num(it, "x"),
-                        "y" => num(it, "y"),
-                        _ => num(it, "alt"),
+                        "x" => (num(it, "x") * 1e7).round() / 1e7,
+                        "y" => (num(it, "y") * 1e7).round() / 1e7,
+                        _ => tidy(num(it, "alt")),
                     };
                     row[f.f.as_str()] = json!(v);
                 }
@@ -324,7 +330,14 @@ fn mission_read_tool(sample: &Sample) -> Value {
         Ok(board) => board,
         Err(error) => return json!({ "ok": false, "error": error }),
     };
-    let home = mission_home(sample);
+    // The turn's sample is taken when the message is sent; HOME_POSITION can arrive after that.
+    let home = mission_home(sample).or_else(|| {
+        let s = bridge_get("/state", 3);
+        match (s["home_lat"].as_f64(), s["home_lon"].as_f64()) {
+            (Some(lat), Some(lon)) if !mission_here(lat, lon) => Some((lat, lon)),
+            _ => None,
+        }
+    });
     let mut out = json!({
         "ok": true,
         "count": board.len(),

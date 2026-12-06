@@ -19,3 +19,6 @@ release/google-play/
 *.p12
 *.jks
 *.keystore
+
+# Evals: logs on this computer
+eval/logs.local.json

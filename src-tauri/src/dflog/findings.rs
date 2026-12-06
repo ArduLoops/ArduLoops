@@ -3,7 +3,7 @@
 // cache answers the assistant's calls of these tools with the same arguments.
 
 /// Bump when a tool's result or the findings change shape, so cached results are computed again.
-const FINDINGS_VERSION: u64 = 2;
+const FINDINGS_VERSION: u64 = 4;
 
 /// One writer at a time for .findings/.
 static FINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -468,7 +468,7 @@ fn result_digest(tool: &str, res: &Value) -> Value {
         "log_audit" => &["health", "vibrations", "power", "navigation", "motors", "flight", "modes", "verdict"],
         "log_filter_review" => &["sample_rate_hz", "primary_peak_hz", "tracked_notch_hz", "motor_hz", "motor_spread_hz", "estimated_hover_throttle", "harmonics", "current_params", "proposed_params", "simulation", "measured_post_filter", "needs_update"],
         "log_motor_balance" => &["hover_interval", "motors_count", "overall_avg_pwm", "motors", "balance", "issues"],
-        "log_magfit" => &["compass", "fit_type", "samples", "coverage_pct", "orig_error_mgauss", "fit_error_mgauss", "reduction_pct", "orientation", "params", "coordinates", "analyzed_interval"],
+        "log_magfit" => &["compass", "fit_type", "samples", "coverage_pct", "orig_error_mgauss", "fit_error_mgauss", "reduction_pct", "orientation", "params", "within_limits", "outside_limits", "coordinates", "analyzed_interval"],
         "log_pid_review" => &["axis", "controller", "source", "reference", "sample_hz", "logging", "system_id_runs", "windows", "windows_total", "not_measured", "measured_to_hz", "step_response_unavailable", "metrics", "margins_unavailable", "current_params", "proposed_params", "diagnosis", "key_intervals"],
         _ => &[],
     };

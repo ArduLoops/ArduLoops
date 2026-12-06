@@ -1077,6 +1077,34 @@ mod tests {
     }
 
     #[test]
+    fn a_message_with_several_instances_is_a_line_per_instance() {
+        let bytes = sitl_log("healthy");
+        assert_eq!(instance_column(&bytes, "VIBE").as_deref(), Some("IMU"));
+        assert_eq!(instance_column(&bytes, "RATE"), None);
+        let line = |instance: Option<u64>| {
+            let mut l = json!({ "message": "VIBE", "field": "VibeX" });
+            if let Some(i) = instance {
+                l["instance"] = json!(i);
+            }
+            json!({ "axes": [{ "label": "m/s/s", "lines": [l] }] })
+        };
+        let all = chart_bytes(&bytes, &line(None));
+        let lines = all["chart"]["axes"][0]["lines"].as_array().unwrap();
+        assert!(lines.len() >= 2, "{}", lines.len());
+        assert_eq!(lines[0]["name"], json!("VIBE.VibeX #0"));
+        assert_eq!(lines[1]["instance"], json!(1));
+        for l in lines {
+            let x: Vec<f64> = l["x"].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+            assert!(x.windows(2).all(|w| w[1] > w[0]), "one instance's times rise: no zigzag between IMUs");
+        }
+        let one = chart_bytes(&bytes, &line(Some(1)));
+        let lines = one["chart"]["axes"][0]["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["name"], json!("VIBE.VibeX"));
+        assert_eq!(lines[0]["instance"], json!(1));
+    }
+
+    #[test]
     fn wmm_calculates_expected_earth_field() {
         // Kyiv, Ukraine: lat 50.45, lon 30.52
         let ef = expected_earth_field(50.45, 30.52).expect("expected earth field in range");
@@ -1195,6 +1223,7 @@ mod tests {
         assert_eq!(out["compass"], json!(1));
         assert!(out["reduction_pct"].as_f64().unwrap() > 90.0, "reduction was: {}", out["reduction_pct"]);
         assert_eq!(out["orientation"]["matches"], json!(true));
+        assert_eq!(out["within_limits"], json!(true), "{}", out["outside_limits"]);
 
         let p = &out["params"];
         let ofs_x = p["COMPASS_OFS_X"].as_f64().unwrap();

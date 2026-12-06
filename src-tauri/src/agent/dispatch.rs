@@ -314,6 +314,7 @@ fn mav_command_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -
         }
 
         audit(c, &format!("mav_cmd {}", spec.title), &spec.reason, "requested", actor);
+        let before = state_texts(&bridge_get("/state", 2));
         let res = bridge_post("/cmd", &spec.payload, 15);
         if action_failed(&res) {
             results.push(json!({
@@ -324,17 +325,15 @@ fn mav_command_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -
             break;
         } else {
             std::thread::sleep(std::time::Duration::from_millis(250));
-            let cur = bridge_get("/sample", 2);
+            let cur = bridge_get("/state", 2);
             let mut res_item = json!({
                 "command": spec.title,
                 "status": "applied",
                 "id": spec.command_id
             });
-            if let Some(arr) = cur.get("texts").and_then(Value::as_array) {
-                let texts: Vec<&str> = arr.iter().filter_map(Value::as_str).take(3).collect();
-                if !texts.is_empty() {
-                    res_item["status_text"] = json!(texts);
-                }
+            let texts = new_lines(&before, &state_texts(&cur), 3);
+            if !texts.is_empty() {
+                res_item["status_text"] = json!(texts);
             }
             record_applied_change(
                 c,
@@ -405,7 +404,9 @@ fn wait_tool(args: &Value, c: &Connection, chat: &str) -> Value {
 
     let mut condition_met = false;
     let mut cancelled = false;
-    let mut last_sample = bridge_get("/sample", 5);
+    let mut last_sample = bridge_get("/state", 5);
+    let start_alt = last_sample.get("alt").and_then(Value::as_f64);
+    let before = state_texts(&last_sample);
 
     while start.elapsed() < duration {
         let sleep_time = step.min(duration.saturating_sub(start.elapsed()));
@@ -423,7 +424,7 @@ fn wait_tool(args: &Value, c: &Connection, chat: &str) -> Value {
             }
         }
 
-        last_sample = bridge_get("/sample", 3);
+        last_sample = bridge_get("/state", 3);
 
         if let Some(ref want_mode) = target_mode {
             if let Some(cur_mode) = last_sample.get("mode").and_then(Value::as_str) {
@@ -436,7 +437,7 @@ fn wait_tool(args: &Value, c: &Connection, chat: &str) -> Value {
 
         if let Some(want_alt) = target_alt {
             if let Some(alt) = last_sample.get("alt").and_then(Value::as_f64) {
-                if (alt - want_alt).abs() <= 1.0 || (want_alt > 0.0 && alt >= want_alt) {
+                if alt_reached(start_alt, alt, want_alt) {
                     condition_met = true;
                     break;
                 }
@@ -484,17 +485,355 @@ fn wait_tool(args: &Value, c: &Connection, chat: &str) -> Value {
             "linked": obj.get("linked").unwrap_or(&Value::Bool(false)),
             "armed": obj.get("armed").unwrap_or(&Value::Bool(false)),
             "mode": obj.get("mode").unwrap_or(&Value::Null),
-            "alt_m": obj.get("alt").unwrap_or(&Value::Null),
-            "groundspeed_mps": obj.get("groundspeed").unwrap_or(&Value::Null),
-            "climb_mps": obj.get("climb").unwrap_or(&Value::Null),
+            "alt_m": round2(obj.get("alt")),
+            "groundspeed_mps": round2(obj.get("groundspeed")),
+            "climb_mps": round2(obj.get("climb")),
             "heading_deg": obj.get("heading").unwrap_or(&Value::Null),
-            "status_text": obj.get("texts").and_then(Value::as_array).map(|arr| {
-                arr.iter().filter_map(Value::as_str).take(3).collect::<Vec<_>>()
-            }).unwrap_or_default(),
+            "status_text": new_lines(&before, &state_texts(&last_sample), 5),
         }));
     }
 
     Value::Object(out)
+}
+
+fn state_texts(state: &Value) -> Vec<String> {
+    state.get("texts").and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// The status lines (newest first) that arrived after `before` was read, at most `max`:
+/// a tool reports what its own action caused, not the lines the model has already seen.
+pub(crate) fn new_lines(before: &[String], now: &[String], max: usize) -> Vec<String> {
+    let fresh = if before.is_empty() {
+        now.len()
+    } else {
+        (0..now.len())
+            .find(|&i| {
+                let k = before.len().min(now.len() - i).min(3);
+                now[i..i + k] == before[..k]
+            })
+            .unwrap_or(now.len())
+    };
+    // The same line again and again (a PreArm repeated each second) says it once.
+    let mut out: Vec<String> = Vec::new();
+    for line in &now[..fresh] {
+        if !out.contains(line) {
+            out.push(line.clone());
+        }
+        if out.len() == max {
+            break;
+        }
+    }
+    out
+}
+
+fn round2(v: Option<&Value>) -> Value {
+    match v.and_then(Value::as_f64) {
+        Some(x) => json!((x * 100.0).round() / 100.0),
+        None => Value::Null,
+    }
+}
+
+/// The catalog for the assistant: ids the rows share said once, the repository url left out, and `boards` narrowed
+/// to `board_id` when the call names one. The MCP server and the app keep the service's own shape.
+pub(crate) fn catalog_brief(args: &Value, result: Value) -> Value {
+    let Some(rows) = result.get("result").and_then(Value::as_array).or_else(|| result.as_array()) else {
+        return result;
+    };
+    let resource = args["resource"].as_str().unwrap_or("");
+    let mut out = serde_json::Map::new();
+    let mut rows: Vec<Value> = rows.clone();
+    for key in ["vehicle_id", "version_id"] {
+        let first = rows.first().and_then(|row| row.get(key)).cloned();
+        if let Some(value) = first.filter(|v| rows.iter().all(|row| row.get(key) == Some(v))) {
+            out.insert(key.into(), value);
+            for row in rows.iter_mut() {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove(key);
+                }
+            }
+        }
+    }
+    for row in rows.iter_mut() {
+        if let Some(obj) = row.as_object_mut() {
+            obj.remove("remote");
+            obj.remove("commit_ref");
+            // A board row is its name twice.
+            if obj.get("id").is_some() && obj.get("id") == obj.get("name") && obj.len() == 2 {
+                obj.remove("name");
+            }
+        }
+    }
+    if resource == "boards" {
+        let mut names: Vec<String> = rows.iter().filter_map(|row| row["id"].as_str().map(String::from)).collect();
+        let total = names.len();
+        if let Some(want) = args["board_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let lower = want.to_ascii_lowercase();
+            names.retain(|name| name.to_ascii_lowercase().contains(&lower));
+            out.insert("board_id".into(), json!(want));
+            out.insert("exact".into(), json!(names.iter().any(|name| name == want)));
+            out.insert("note".into(), json!("`boards` are the names that contain `board_id`, out of `total` for this version. `exact` is whether that spelling itself is one."));
+        }
+        out.insert("total".into(), json!(total));
+        out.insert("boards".into(), json!(names));
+        return Value::Object(out);
+    }
+    if resource == "features" {
+        return features_brief(args, &rows, out);
+    }
+    out.insert("count".into(), json!(rows.len()));
+    out.insert("result".into(), json!(rows));
+    Value::Object(out)
+}
+
+/// Pre-arm refusals a simulator clears by itself while its EKF settles after a start.
+pub(crate) fn arm_warming_up(texts: &[String]) -> bool {
+    const MARKS: &[&str] = &["waiting for home", "ekf", "gps", "need position estimate", "gyros", "accels inconsistent", "initialising"];
+    texts.iter().any(|t| {
+        let low = t.to_ascii_lowercase();
+        MARKS.iter().any(|m| low.contains(m))
+    })
+}
+
+/// Whether the simulator stopped within `wait` of its link closing.
+fn sitl_exited_after_link(wait: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if crate::http::live_sample().is_some_and(|s| !s.sitl_running) {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Feature ids by category and which are on by default; a `category` gives each one's description and dependencies.
+fn features_brief(args: &Value, rows: &[Value], mut out: serde_json::Map<String, Value>) -> Value {
+    let category_of = |row: &Value| row["category"]["id"].as_str().or_else(|| row["category"].as_str()).unwrap_or("other").to_string();
+    let on = |row: &Value| row["default"]["enabled"].as_bool() == Some(true);
+    out.insert("count".into(), json!(rows.len()));
+    if let Some(want) = args["category"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let picked: Vec<Value> = rows.iter().filter(|row| category_of(row).eq_ignore_ascii_case(want)).map(|row| {
+            let mut item = json!({ "id": row["id"], "description": row["description"], "default_on": on(row) });
+            if row["dependencies"].as_array().is_some_and(|d| !d.is_empty()) {
+                item["needs"] = row["dependencies"].clone();
+            }
+            item
+        }).collect();
+        out.insert("count".into(), json!(picked.len()));
+        out.insert("category".into(), json!(want));
+        out.insert("features".into(), json!(picked));
+        out.insert("note".into(), json!("`features` are this category's features. `default_on` is whether the default build has it. `needs` are the features it depends on."));
+        return Value::Object(out);
+    }
+    let mut categories: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+    for row in rows {
+        categories.entry(category_of(row)).or_default().push(row["id"].clone());
+    }
+    let default_on: Vec<Value> = rows.iter().filter(|row| on(row)).map(|row| row["id"].clone()).collect();
+    out.insert("categories".into(), json!(categories));
+    out.insert("default_on".into(), json!(default_on));
+    out.insert("note".into(), json!("`categories` are the feature ids by category. `default_on` are the ids the default build has. Pass `category` for each feature's description and dependencies."));
+    Value::Object(out)
+}
+
+/// The firmware images without what the model cannot use: the copy of each row under `build`, file paths, the database path.
+pub(crate) fn library_brief(mut value: Value) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("database");
+    }
+    let mut trim = |row: &mut Value| {
+        if let Some(obj) = row.as_object_mut() {
+            obj.remove("build");
+            obj.remove("file_path");
+        }
+    };
+    let linked = value.get("controller").is_some_and(|c| !c.is_null());
+    let mut other_boards = 0;
+    if let Some(rows) = value.get_mut("artifacts").and_then(Value::as_array_mut) {
+        // With a controller linked, images for other boards cannot be flashed to it.
+        if linked {
+            let before = rows.len();
+            rows.retain(|row| row["compatible"].as_bool() == Some(true));
+            other_boards = before - rows.len();
+        }
+        rows.iter_mut().for_each(&mut trim);
+        if linked {
+            rows.iter_mut().filter_map(Value::as_object_mut).for_each(|row| {
+                row.remove("compatible");
+            });
+        }
+    }
+    if linked {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("other_boards".into(), json!(other_boards));
+        }
+    }
+    if let Some(running) = value.get_mut("running") {
+        trim(running);
+    }
+    value
+}
+
+/// A build plan as its changes against the catalog defaults: the full selection is the plan itself, kept by `plan_id`.
+pub(crate) fn plan_brief(mut value: Value) -> Value {
+    let Some(obj) = value.as_object_mut() else { return value };
+    if obj.get("plan_id").is_none() {
+        return value;
+    }
+    let selected = obj.remove("selected_features").and_then(|v| v.as_array().map(Vec::len));
+    if let Some(request) = obj.get_mut("request").and_then(Value::as_object_mut) {
+        request.remove("selected_features");
+    }
+    if let Some(n) = selected {
+        obj.insert("selected_count".into(), json!(n));
+    }
+    if let Some(t) = obj.get("created_at").and_then(Value::as_f64) {
+        obj.insert("created_at".into(), json!(t as i64));
+    }
+    obj.insert("note".into(), json!("`added` and `removed` are the features this plan changes against the `default_count` catalog defaults; `selected_count` is how many it builds. `plan_id` is the plan for `submit`."));
+    value
+}
+
+/// Downloaded logs for the model: `limit` newest rows, fields the id does not already say, and a short note.
+pub(crate) fn list_logs_brief(mut listed: Value, args: &Value) -> Value {
+    let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 200) as usize;
+    let query = args["query"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let rows: Vec<Value> = listed.get_mut("logs").and_then(|v| v.as_array_mut()).map(std::mem::take).unwrap_or_default();
+    let matched: Vec<Value> = rows.into_iter().filter(|row| match &query {
+        Some(q) => ["id", "board", "vehicle", "original_name"].iter().any(|k| row[*k].as_str().is_some_and(|v| v.to_ascii_lowercase().contains(q))),
+        None => true,
+    }).collect();
+    let count = matched.len();
+    let logs: Vec<Value> = matched.into_iter().take(limit).map(|row| {
+        let mut item = serde_json::Map::new();
+        for key in ["id", "bytes", "saved_at", "flight_utc", "board", "original_name"] {
+            if !row[key].is_null() {
+                item.insert(key.into(), row[key].clone());
+            }
+        }
+        if row["source"] == "cloud" {
+            item.insert("source".into(), json!("cloud"));
+            item.insert("vehicle".into(), row["vehicle"].clone());
+        }
+        Value::Object(item)
+    }).collect();
+    let mut note = String::from(concat!(
+        "These files are on this computer, newest download first; `count` match and the first `limit` are listed. ",
+        "An id is {vehicle}/{sha256_16}_{flight stamp}_{onboard_id}.bin: the vehicle's boot uid (or imported), the hash of the contents, ",
+        "the flight time in UTC, and the number the vehicle gave it. ",
+        "`flight_utc` is the first GPS time in the file and `board` the board in its startup line; they are left out when the file has none. ",
+        "This is not the on-board list; that is vehicle_logs.",
+    ));
+    if logs.iter().any(|row| row["source"] == "cloud") {
+        note.push_str(" An id starting with cloud: is only in the account's cloud storage; the first tool that reads it downloads it.");
+    }
+    json!({ "count": count, "limit": limit, "logs": logs, "note": note })
+}
+
+/// A number that came from an f32 (a parameter, a log field) as its shortest decimal: 0.13500000536441803 is 0.135.
+pub(crate) fn clean_f32(v: &mut Value) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            if let Some(x) = n.as_f64().filter(|x| x.is_finite() && x.fract() != 0.0) {
+                let narrow = x as f32;
+                if narrow as f64 == x {
+                    let short = crate::link::param_f64(narrow);
+                    if short != x {
+                        if let Some(num) = serde_json::Number::from_f64(short) {
+                            *n = num;
+                        }
+                    }
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(clean_f32),
+        Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                // A unix time to the microsecond (`received_at`, `updated_at`) is a whole second to the model.
+                if key.ends_with("_at") {
+                    if let Some(t) = item.as_f64().filter(|t| t.fract() != 0.0 && *t > 1e9) {
+                        *item = json!(t.round() as i64);
+                        continue;
+                    }
+                }
+                clean_f32(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The vehicle's log list, newest first: `limit` rows with `id`, `size`, `time` and `local`, the shared counters once.
+pub(crate) fn vehicle_logs_brief(mut value: Value, limit: usize, sample: &Sample) -> Value {
+    let Some(obj) = value.as_object_mut() else { return value };
+    let mut rows: Vec<Value> = obj.remove("logs").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    rows.sort_by_key(|row| std::cmp::Reverse(row["id"].as_u64().unwrap_or(0)));
+    let total = rows.len();
+    let shown: Vec<Value> = rows.into_iter().take(limit).map(|row| {
+        let id = row["id"].as_u64().unwrap_or(0);
+        let size = row["size"].as_u64().unwrap_or(0);
+        let mut out = json!({ "id": id, "size": size });
+        // ArduPilot sends 0 when the board had no clock time for that log.
+        out["time"] = match row["time_utc"].as_u64() {
+            Some(t) if t > 0 => json!(crate::tlog::utc_iso(t)),
+            _ => Value::Null,
+        };
+        if let Some(local) = crate::dflog::local_copy(id as u32, size) {
+            out["local"] = local;
+        }
+        out
+    }).collect();
+    obj.insert("count".into(), json!(total));
+    obj.insert("shown".into(), json!(shown.len()));
+    obj.insert("logs".into(), json!(shown));
+    obj.remove("source");
+    insert_vehicle(obj, sample);
+    obj.insert("note".into(), json!(concat!(
+        "These logs are on the vehicle. `logs` are the newest `shown` of `count`; `limit` lists more. ",
+        "`time` is UTC; null means the vehicle sent no clock time. ",
+        "`boot_uid`, `board`, and `frame` are the linked vehicle. ",
+        "`local`, when present, is a file already on this computer with this onboard id and this exact size. ",
+        "`local.id` is the file for the local tools. ",
+        "`local.sha256_16` is the hash of those bytes when the file name carries it. ",
+        "`local.vehicle` is the directory, and `local.flight_stamp` is the time in the file name. ",
+        "A different size is a different recording and has no `local`.",
+    )));
+    value
+}
+
+/// Fractional numbers to `sig` significant digits, everywhere in a result: a log float carries f32 noise
+/// (0.006351059768348932). Integers, such as microsecond times, stay as they are, and so do integer digits.
+pub(crate) fn round_floats(v: &mut Value, sig: i32) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            if let Some(x) = n.as_f64().filter(|x| x.is_finite() && x.fract() != 0.0) {
+                // Decimals for `sig` digits, at least one: a large value keeps every integer digit.
+                let mag = x.abs().log10().floor() as i32;
+                let scale = 10f64.powi((sig - 1 - mag).max(1));
+                let r = (x * scale).round() / scale;
+                if let Some(num) = serde_json::Number::from_f64(r) {
+                    *n = num;
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| round_floats(item, sig)),
+        Value::Object(map) => map.values_mut().for_each(|item| round_floats(item, sig)),
+        _ => {}
+    }
+}
+
+/// A climb is reached from below and a descent from above; with no starting altitude, only nearness counts.
+pub(crate) fn alt_reached(start: Option<f64>, alt: f64, want: f64) -> bool {
+    let tol = (want.abs() * 0.05).clamp(0.3, 1.0);
+    match start {
+        Some(s) if s < want - tol => alt >= want - tol,
+        Some(s) if s > want + tol => alt <= want + tol,
+        _ => (alt - want).abs() <= tol,
+    }
 }
 
 fn rc_stick_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> Value {
@@ -618,7 +957,7 @@ fn run_tool(
     args: &Value,
     sample: &Sample,
     c: &Connection,
-    _tx: &Sender<Cmd>,
+    tx: &Sender<Cmd>,
     chat: &str,
     log_id: &str,
 ) -> Value {
@@ -628,21 +967,26 @@ fn run_tool(
             let book = param_book(sample);
             let (controller_key, vehicle_comment) = crate::db::controller_note(sample);
             let (_, vehicle_profile) = crate::db::controller_profile(sample);
-            json!({
-                "linked": sample.ok,
+            // The turn snapshot is as old as the question; an arm or a takeoff earlier in the turn shows on the bridge.
+            let live = bridge_get("/state", 2);
+            let fresh = live.get("linked").is_some();
+            let num = |key: &str, old: Value| if fresh { round2(live.get(key)) } else { round2(Some(&old)) };
+            let texts = if fresh { state_texts(&live) } else { sample.texts.clone() };
+            let mut out = json!({
+                "linked": if fresh { live["linked"].as_bool().unwrap_or(false) } else { sample.ok },
                 "detail": sample.detail,
                 "frame": if sample.frame.is_empty() { book.frame } else { sample.frame.clone() },
                 "board": book.board_name,
-                "mode": sample.mode,
-                "armed": sample.armed,
-                "roll_deg": sample.roll,
-                "pitch_deg": sample.pitch,
-                "yaw_deg": sample.yaw,
-                "alt_m": sample.alt,
-                "climb_mps": sample.climb,
+                "mode": if fresh { live["mode"].as_str().unwrap_or("").to_string() } else { sample.mode.clone() },
+                "armed": if fresh { live["armed"].as_bool().unwrap_or(false) } else { sample.armed },
+                "roll_deg": num("roll", json!(sample.roll)),
+                "pitch_deg": num("pitch", json!(sample.pitch)),
+                "yaw_deg": num("yaw", json!(sample.yaw)),
+                "alt_m": num("alt", json!(sample.alt)),
+                "climb_mps": num("climb", json!(sample.climb)),
                 "throttle_pct": sample.thr_out,
                 "attitude_hz": sample.att_hz,
-                "status_text": sample.texts.iter().take(5).cloned().collect::<Vec<_>>(),
+                "status_text": texts.into_iter().take(5).collect::<Vec<_>>(),
                 "params_received": sample.params.len(),
                 "params_expected": sample.param_count,
                 "params_complete": sample.param_count > 0 && sample.param_indices.len() >= sample.param_count as usize,
@@ -652,8 +996,18 @@ fn run_tool(
                 "vehicle_comment": vehicle_comment,
                 "vehicle_profile": vehicle_profile,
                 "sitl": sample.is_simulator(),
-                "note": "`linked: false` means a change cannot be sent. `detail` is the url while the link is up. `vehicle_comment` is the local note on this vehicle. Empty means none is stored. `vehicle_profile` is what the user saved about the airframe: `props_in` (inches), `blades`, `cells`, `chemistry`, `cell_v_max` and `cell_v_min` (per cell, only when they differ from the chemistry's usual pair), `capacity_mah`, `weight_g` (ready to fly), `span_mm` (plane wingspan, copter motor-to-motor diagonal), `motors`, `style` (copter), `plane_type`; null means no profile and a null field means not given. `controller_key` is the id for the `vehicle_comment` tool. `sitl` is true when this link is a simulator. A null `controller_key` is not that signal.",
-            })
+                "sensors": stored_sensors(sample),
+            });
+            let mut note = String::from("`linked: false` means a change cannot be sent. `detail` is the url while the link is up. `sitl` is true when this link is a simulator; a null `controller_key` is not that signal. `controller_key` is the id for the `vehicle_comment` tool. An empty `vehicle_comment` means none is stored.");
+            if out["vehicle_profile"].is_null() {
+                note.push_str(" `vehicle_profile: null` means the user saved no airframe profile.");
+            } else {
+                note.push_str(" `vehicle_profile` is what the user saved about the airframe: `props_in` (inches), `blades`, `cells`, `chemistry`, `cell_v_max` and `cell_v_min` (per cell, only when they differ from the chemistry's usual pair), `capacity_mah`, `weight_g` (ready to fly), `span_mm` (plane wingspan, copter motor-to-motor diagonal), `motors`, `style` (copter), `plane_type`. A null field means not given.");
+            }
+            note.push(' ');
+            note.push_str(SENSORS_NOTE);
+            out["note"] = json!(note);
+            out
         }
         "get_param" => {
             let names = param_names(args);
@@ -671,37 +1025,59 @@ fn run_tool(
                     Some(pattern) => crate::http::glob_match(pattern, k),
                     None => k.to_ascii_uppercase().starts_with(&prefix),
                 })
-                .map(|(k, seen)| json!({ "name": k, "value": seen.value, "source": if seen.live { "live" } else { "cached" } }))
                 .collect();
-            rows.sort_by(|a, b| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")));
+            rows.sort_by(|a, b| a.0.cmp(b.0));
             let total = rows.len();
             let truncated = total > 2_000;
             rows.truncate(2_000);
-            json!({
+            // One source for the set; only a mixed set names its cached values.
+            let cached: Vec<&String> = rows.iter().filter(|(_, seen)| !seen.live).map(|(k, _)| *k).collect();
+            let source = if cached.is_empty() { "live" } else if cached.len() == rows.len() { "cached" } else { "mixed" };
+            let params: serde_json::Map<String, Value> = rows.iter().map(|(k, seen)| ((*k).clone(), json!(seen.value))).collect();
+            let mut out = json!({
                 "linked": book.linked,
-                "saved_at": book.saved_at,
                 "frame": book.frame,
-                "board": book.board_name,
-                "prefix": prefix,
-                "glob": glob.unwrap_or(""),
                 "count": total,
-                "truncated": truncated,
-                "params": rows,
-                "note": "`source: live` is the link. `source: cached` is the last saved set.",
-            })
+                "source": source,
+                "params": params,
+                "note": "`source: live` is the link. `source: cached` is the last saved set, saved at `saved_at`. `mixed` lists the cached names in `cached`.",
+            });
+            if source != "live" {
+                out["saved_at"] = json!(book.saved_at);
+            }
+            if source == "mixed" {
+                out["cached"] = json!(cached);
+            }
+            if truncated {
+                out["truncated"] = json!(true);
+            }
+            if !book.board_name.is_empty() {
+                out["board"] = json!(book.board_name);
+            }
+            out
         }
         "suggest_next" => suggestions(args),
         "recent_status" => {
             let n = args["limit"].as_u64().or_else(|| args["n"].as_u64()).unwrap_or(10).clamp(1, 64) as usize;
-            json!({ "limit": n, "lines": sample.texts.iter().take(n).cloned().collect::<Vec<_>>() })
+            // The turn snapshot is as old as the question; the bridge has the lines since.
+            let live = bridge_get("/state", 3);
+            let lines: Vec<String> = match live.get("texts").and_then(Value::as_array) {
+                Some(arr) => arr.iter().filter_map(Value::as_str).take(n).map(String::from).collect(),
+                None => sample.texts.iter().take(n).cloned().collect(),
+            };
+            json!({ "limit": n, "lines": lines })
         }
         "propose_param" | "set_param" => set_param_tool(args, sample, c, chat),
-        "list_logs" => crate::dflog::list_logs_with_cloud(),
+        "list_logs" => list_logs_brief(crate::dflog::list_logs_with_cloud(), args),
         "log_inspect" => log_inspect_tool(args, file),
         "log_params" => log_params_tool(args, file),
         "log_schema" => log_schema_tool(args, file),
         "log_query" => log_query_tool(args, file),
-        "log_compute" => log_compute_tool(args, file),
+        "log_compute" => {
+            let mut out = log_compute_tool(args, file);
+            round_floats(&mut out, 6);
+            out
+        }
         "log_magfit" => log_magfit_tool(args, file),
         "log_filter_review" => log_filter_review_tool(args, file),
         "log_audit" => log_audit_tool(file),
@@ -729,6 +1105,7 @@ fn run_tool(
                 json!(text)
             }
         },
+        "frame_layout" => crate::frames::frame_layout(args, &sample.params),
         "ardupilot_doc" => crate::research::wiki(
             &sample.frame,
             args["query"].as_str().unwrap_or(""),
@@ -737,7 +1114,7 @@ fn run_tool(
         "web_search" => crate::research::web_search(args["query"].as_str().unwrap_or("")),
         "web_fetch" => crate::research::web_fetch(args["url"].as_str().unwrap_or("")),
         "firmware_source_read" => source_read(&sample.frame, args),
-        "firmware_catalog" => firmware_call("catalog", args),
+        "firmware_catalog" => catalog_brief(args, firmware_call("catalog", args)),
         "firmware_build" => match args["action"].as_str() {
             Some("submit") => {
                 audit(c, "firmware build", "submit custom firmware plan", "requested", "agent");
@@ -770,9 +1147,10 @@ fn run_tool(
                     firmware_call("build", args)
                 }
             }
+            Some("plan") => plan_brief(firmware_call("build", args)),
             _ => firmware_call("build", args),
         }
-        "firmware_library" => bridge_get("/firmware-library", 15),
+        "firmware_library" => library_brief(bridge_get("/firmware-library", 15)),
         "board_list" => {
             let linked = if sample.ok { sample.boot_uid.as_str() } else { "" };
             let mut out = crate::board_sync::boards(linked).unwrap_or_else(|error| json!({ "boards": [], "error": error }));
@@ -789,6 +1167,9 @@ fn run_tool(
             let Some(key) = key else {
                 return json!({ "ok": false, "error": "controller_key is required" });
             };
+            if !crate::db::controller_known(key) {
+                return json!({ "ok": false, "error": "No board with this controller_key; take `key` from board_list or `controller_key` from vehicle_state" });
+            }
             let payload = json!({ "controller_key": key, "comment": comment }).to_string();
             hold_change(c, chat, "comment", "Vehicle comment", None, 0.0, "", &payload)
         }
@@ -797,6 +1178,9 @@ fn run_tool(
             let Some(key) = key else {
                 return json!({ "ok": false, "error": "controller_key is required" });
             };
+            if !crate::db::controller_known(key) {
+                return json!({ "ok": false, "error": "No board with this controller_key; take `key` from board_list or `controller_key` from vehicle_state" });
+            }
             // The card starts from what the model filled in; the user edits it before anything is stored.
             let start = args.get("profile").cloned().unwrap_or_else(|| json!({}));
             let profile = match crate::db::clean_profile(&start) {
@@ -818,40 +1202,18 @@ fn run_tool(
             let res = bridge_post("/firmware/flash", args, 60);
             if action == "start_bootloader" && !action_failed(&res) {
                 record_applied_change(c, chat, "flash", "Flash firmware", None, 0.0, "", &args.to_string());
+                // The turn goes on only once the image is written and verified, or the upload failed.
+                let end = follow_flash(args["plan_id"].as_str().unwrap_or(""));
+                let ok = end["state"] == "written_verified";
+                return json!({ "ok": ok, "state": end["state"], "flash": end, "error": if ok { Value::Null } else { end["error"].clone() } });
             }
             res
         }
         "vehicle_logs" => {
             let refresh = args["refresh"].as_bool().unwrap_or(true);
-            let mut value = bridge_get(&format!("/logs?refresh={}", if refresh { 1 } else { 0 }), 20);
-            if let Some(logs) = value.get_mut("logs").and_then(|v| v.as_array_mut()) {
-                for log in logs.iter_mut() {
-                    if let Some(obj) = log.as_object_mut() {
-                        obj.insert("source".into(), json!("onboard"));
-                        let onboard = obj.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                        let size = obj.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                        if let Some(local) = crate::dflog::local_copy(onboard, size) {
-                            obj.insert("local".into(), local);
-                        }
-                    }
-                }
-            }
-            if let Some(obj) = value.as_object_mut() {
-                obj.entry("source").or_insert(json!("onboard"));
-                insert_vehicle(obj, sample);
-                obj.insert("note".into(), json!(concat!(
-                    "`time_utc: 0` means the vehicle sent no clock time. ",
-                    "`source` is `onboard`. ",
-                    "`boot_uid`, `board`, and `frame` are the linked vehicle. ",
-                    "`local`, when present, is a file already on this computer with this onboard id and this exact size. ",
-                    "`local.id` is the file for the local tools. ",
-                    "`local.sha256_16` is the hash of those bytes when the file name carries it. ",
-                    "`local.vehicle` is the directory, and `local.flight_stamp` is the time in the file name. ",
-                    "A different size is a different recording and has no `local`. ",
-                    "`sha256_16` is absent until the bytes are stored.",
-                )));
-            }
-            value
+            let limit = args["limit"].as_u64().unwrap_or(30).clamp(1, 500) as usize;
+            let value = bridge_get(&format!("/logs?refresh={}", if refresh { 1 } else { 0 }), 20);
+            vehicle_logs_brief(value, limit, sample)
         }
         "download_vehicle_log" => {
             let id = args["log_id"].as_u64().unwrap_or(0);
@@ -928,13 +1290,17 @@ fn run_tool(
             if args["refresh"].as_bool().unwrap_or(false) {
                 bridge_post("/cmd", &json!({"op": "diagnostics"}), 8);
             }
-            bridge_get("/diagnostics", 15)
+            diagnostics_brief(&bridge_get("/diagnostics", 15))
         }
         "connect" => match connect_url(args) {
             Ok(url) => {
                 let state = bridge_get("/state", 3);
                 if connect_already_up(&state, &url, now_f64()) {
                     return already_up_result(&state);
+                }
+                let live = crate::http::live_sample().unwrap_or_else(|| sample.clone());
+                if url == crate::sitl::LINK && !live.sitl_running {
+                    return json!({ "ok": false, "error": "No simulator is running; this is its address. sitl_start starts one and links it." });
                 }
                 if !safe_on_for(c, sample) {
                     return hold_change(c, chat, "connect", "Connect", None, 0.0, "", &url);
@@ -971,6 +1337,7 @@ fn run_tool(
             }
             let actor = if sample.is_simulator() { "agent (sitl)" } else { "agent (safe_mode)" };
             audit(c, "arm", "assistant arm", "requested", actor);
+            let before = state_texts(&bridge_get("/state", 2));
             let res = bridge_post("/cmd", &json!({"op": "arm", "on": true}), 8);
             if action_failed(&res) {
                 return json!({ "ok": false, "error": error_text(&res) });
@@ -978,25 +1345,43 @@ fn run_tool(
             let start = std::time::Instant::now();
             let mut armed = false;
             let mut latest_texts = Vec::new();
-            while start.elapsed() < std::time::Duration::from_millis(1800) {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                let cur = bridge_get("/sample", 2);
-                if let Some(arr) = cur.get("texts").and_then(Value::as_array) {
-                    latest_texts = arr.iter().filter_map(Value::as_str).take(5).map(String::from).collect();
+            let mut tries = 1;
+            // The turn's sample can predate a simulator this same turn started.
+            let simulator = sample.is_simulator() || crate::http::live_sample().is_some_and(|s| s.is_simulator());
+            loop {
+                let attempt = std::time::Instant::now();
+                while attempt.elapsed() < std::time::Duration::from_millis(1800) {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    let cur = bridge_get("/state", 2);
+                    latest_texts = new_lines(&before, &state_texts(&cur), 5);
+                    if cur.get("armed").and_then(Value::as_bool) == Some(true) {
+                        armed = true;
+                        break;
+                    }
                 }
-                if cur.get("armed").and_then(Value::as_bool) == Some(true) {
-                    armed = true;
+                // A simulator that has just started refuses until its EKF has a home; that passes on its own.
+                if armed || !simulator || !arm_warming_up(&latest_texts) || start.elapsed() > std::time::Duration::from_secs(60) {
                     break;
                 }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let res = bridge_post("/cmd", &json!({"op": "arm", "on": true}), 8);
+                if action_failed(&res) {
+                    break;
+                }
+                tries += 1;
             }
             if armed {
                 record_applied_change(c, chat, "arm", "Arm", None, 0.0, "", "");
-                json!({
+                let mut out = json!({
                     "ok": true,
                     "armed": true,
                     "status": "applied",
                     "status_text": latest_texts,
-                })
+                });
+                if tries > 1 {
+                    out["attempts"] = json!(tries);
+                }
+                out
             } else {
                 json!({
                     "ok": false,
@@ -1014,6 +1399,7 @@ fn run_tool(
             }
             let actor = if sample.is_simulator() { "agent (sitl)" } else { "agent (safe_mode)" };
             audit(c, "disarm", "assistant disarm", "requested", actor);
+            let before = state_texts(&bridge_get("/state", 2));
             let res = bridge_post("/cmd", &json!({"op": "arm", "on": false}), 8);
             if action_failed(&res) {
                 return json!({ "ok": false, "error": error_text(&res) });
@@ -1023,10 +1409,8 @@ fn run_tool(
             let mut latest_texts = Vec::new();
             while start.elapsed() < std::time::Duration::from_millis(1800) {
                 std::thread::sleep(std::time::Duration::from_millis(150));
-                let cur = bridge_get("/sample", 2);
-                if let Some(arr) = cur.get("texts").and_then(Value::as_array) {
-                    latest_texts = arr.iter().filter_map(Value::as_str).take(5).map(String::from).collect();
-                }
+                let cur = bridge_get("/state", 2);
+                latest_texts = new_lines(&before, &state_texts(&cur), 5);
                 if cur.get("armed").and_then(Value::as_bool) == Some(false) {
                     disarmed = true;
                     break;
@@ -1068,9 +1452,14 @@ fn run_tool(
             }
             let actor = if sample.is_simulator() { "agent (sitl)" } else { "agent (safe_mode)" };
             audit(c, "disconnect", "assistant disconnect", "requested", actor);
-            let res = run_link_wait(c, chat, "disconnect", "Disconnect", "");
+            let sim_up = crate::http::live_sample().unwrap_or_else(|| sample.clone()).sitl_running;
+            let mut res = run_link_wait(c, chat, "disconnect", "Disconnect", "");
             if res.get("status").and_then(|v| v.as_str()) == Some("applied") {
                 record_applied_change(c, chat, "disconnect", "Disconnect", None, 0.0, "", "");
+                if sim_up && sitl_exited_after_link(std::time::Duration::from_secs(4)) {
+                    res["simulator"] = json!("exited");
+                    res["note"] = json!("ArduPilot's Windows simulator exits when its SERIAL0 link closes, so the simulator stopped with this link. sitl_start starts it again.");
+                }
             }
             res
         },
@@ -1083,6 +1472,10 @@ fn run_tool(
             bridge_get(&format!("/scripts/file?name={}", url_query(name)), 20)
         }
         "script_write" | "script_delete" | "script_restart" => script_change_tool(name, args, c, chat),
+        "file_list" => bridge_get(&format!("/files?path={}", url_query(args["path"].as_str().unwrap_or("/"))), 25),
+        "file_read" => file_read_tool(args),
+        "file_write" | "file_delete" => file_change_tool(name, args, c, chat),
+        "crash_dump" => crate::crashdump::tool(),
         "mission_read" => mission_read_tool(sample),
         "mission_edit" => mission_edit_tool(args, sample, c, chat),
         "wizard_widget" => wizard_widget(args, sample, c, chat),
@@ -1091,6 +1484,9 @@ fn run_tool(
         "rc_stick" => rc_stick_tool(args, sample, c, chat),
         "health" => bridge_get("/health", 8),
         "setup_status" => setup_status(args["section"].as_str().unwrap_or(""), sample),
+        "sitl_status" => sitl_status_tool(args),
+        "sitl_start" => sitl_start_tool(args, sample, tx),
+        "sitl_stop" => sitl_stop_tool(tx),
         _ => json!({ "error": "unknown tool" }),
     }
 }
@@ -1107,6 +1503,16 @@ fn publish_setup_status(body: &Value) -> Result<Value, (u16, String)> {
         *slot = Some((body.clone(), now()));
     }
     Ok(json!({ "ok": true }))
+}
+
+const SENSORS_NOTE: &str = "`sensors` is the list on the Hardware page of Setup; null means no vehicle is linked or the app has not published it. Each row: `kind`, `n` (instance), `name` (chip from the device id, or the driver the TYPE parameter names), `where` (bus and address, or serial port), `source` (found: the firmware probed it at boot and saved its device id; set: a TYPE parameter tells the firmware to look for it), `param` (the parameter the row comes from), `health` (ok and bad from SYS_STATUS; missing: set but the vehicle does not report it; off: turned off in parameters; unknown: no SYS_STATUS flag for this kind), `notes`. SYS_STATUS has one flag per kind, so every row of a kind has the same health. Rangefinders, optical flow and similar sensors are probed only when their TYPE is set, and only at boot. `absent` lists the usual kinds with no row: nothing found and nothing set.";
+
+/// The sensor list the app last published with the Setup state.
+fn stored_sensors(sample: &Sample) -> Value {
+    if !sample.ok {
+        return Value::Null;
+    }
+    SETUP_STATUS.lock().ok().and_then(|slot| slot.as_ref().map(|(status, _)| status["sensors"].clone())).unwrap_or(Value::Null)
 }
 
 fn setup_status(section: &str, sample: &Sample) -> Value {
@@ -1140,8 +1546,18 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
             "prearm": status["prearm"],
             "hidden": status["hidden"],
             "steps": lines,
+            "sensors": status["sensors"],
             "age_s": age_s,
-            "note": "`state` is done, warn (needs attention), fail (a current PreArm line blocks arming), todo, or opt (optional, not counted). `reason` is the text the Setup list shows. `prearm` lines are ArduPilot's own text; the step they sit on is the app's match by keyword. `ready_to_arm` is ready, failing, armed, or unknown (no report yet). `hidden` steps have no parameters on this firmware. `age_s` is how old this copy is.",
+            "note": "`state` is done, warn (needs attention), fail (a current PreArm line blocks arming), todo, or opt (optional, not counted). `reason` is the text the Setup list shows. `prearm` lines are ArduPilot's own text; the step they sit on is the app's match by keyword. `ready_to_arm` is ready, failing, armed, or unknown (no report yet). `hidden` steps have no parameters on this firmware. `age_s` is how old this copy is. ".to_string() + SENSORS_NOTE,
+        });
+    }
+    if section == "hardware" {
+        return json!({
+            "id": "hardware",
+            "title": "Hardware",
+            "sensors": status["sensors"],
+            "age_s": age_s,
+            "note": format!("The Hardware page lists the sensors, the board memory read from its hwdef.dat, and its README. {SENSORS_NOTE}"),
         });
     }
     let Some(step) = steps.iter().find(|step| step["id"].as_str() == Some(section)) else {
@@ -1150,6 +1566,11 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
     };
     let names: Vec<String> = step["params"].as_array().map(|list| list.iter().filter_map(|name| name.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let params: serde_json::Map<String, Value> = names.iter().map(|name| (name.clone(), sample.params.get(name).map(|v| json!(v)).unwrap_or(Value::Null))).collect();
+    let downloaded = sample.param_count > 0 && sample.param_indices.len() >= sample.param_count as usize;
+    let mut note = String::from("`params` are the names this step reads, with the value on the link now; null means it has not arrived. At most 160 names are listed; `list_params` finds the rest. `wizard` is the wizard_widget id for this step, when it has one.");
+    if !downloaded {
+        note.push_str(" `params_complete: false`: the parameter download is still running, so a step can list fewer names than it reads.");
+    }
     json!({
         "id": step["id"],
         "title": step["title"],
@@ -1160,8 +1581,9 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
         "prearm": step["prearm"],
         "wizard": step["wizard"],
         "params": params,
+        "params_complete": downloaded,
         "age_s": age_s,
-        "note": "`params` are the names this step reads, with the value on the link now; null means it has not arrived. At most 160 names are listed; `list_params` finds the rest. `wizard` is the wizard_widget id for this step, when it has one.",
+        "note": note,
     })
 }
 
@@ -1359,13 +1781,14 @@ fn log_compute_tool(args: &Value, file: &str) -> Value {
             let message = item["message"].as_str().unwrap_or("");
             let field = item["field"].as_str().unwrap_or("");
             let op = item["op"].as_str().unwrap_or("");
-            let mut value = crate::dflog::compute(
+            let mut value = crate::dflog::compute_in(
                 file,
                 message,
                 field,
                 op,
                 item["start_us"].as_u64().or_else(|| args["start_us"].as_u64()),
                 item["end_us"].as_u64().or_else(|| args["end_us"].as_u64()),
+                item["instance"].as_u64(),
             );
             if let Some(obj) = value.as_object_mut() {
                 obj.insert("message".into(), json!(message));
@@ -1379,13 +1802,14 @@ fn log_compute_tool(args: &Value, file: &str) -> Value {
         }).collect();
         return with_log_hash(file, json!({ "ok": true, "file": file, "count": results.len(), "results": results }));
     }
-    let mut value = crate::dflog::compute(
+    let mut value = crate::dflog::compute_in(
         file,
         args["message"].as_str().unwrap_or(""),
         args["field"].as_str().unwrap_or(""),
         args["op"].as_str().unwrap_or(""),
         args["start_us"].as_u64(),
         args["end_us"].as_u64(),
+        args["instance"].as_u64(),
     );
     if let Some(obj) = value.as_object_mut() {
         note_interval(obj);
@@ -1476,6 +1900,81 @@ fn log_pid_review_tool(args: &Value, file: &str) -> Value {
 
 const LIVE_CHARTS: usize = 5;
 const LIVE_LINES: usize = 8;
+
+/// The bridge's `/diagnostics` for the model: the same facts, each once. The raw reply repeats the telemetry inside
+/// `state`, keeps every STATUSTEXT and COMMAND_ACK with link bookkeeping, and spells sensor masks in full.
+fn diagnostics_brief(raw: &Value) -> Value {
+    if raw.get("state").is_none() {
+        return raw.clone();
+    }
+    let state = &raw["state"];
+    let tel = &raw["telemetry"];
+    let short = |s: &str| s.trim().trim_start_matches("MAV_SYS_STATUS_SENSOR_").trim_start_matches("MAV_SYS_STATUS_").trim_start_matches("EKF_").to_string();
+    let mask = |v: &Value| -> Vec<String> { v.as_str().unwrap_or("").split('|').map(short).filter(|s| !s.is_empty()).collect() };
+    let mut out = json!({
+        "link": {
+            "linked": state["ok"], "detail": state["detail"], "mode": state["mode"], "armed": state["armed"],
+            "frame": state["frame"], "attitude_hz": state["att_hz"], "simulator": state["simulator"],
+        },
+        "params": raw["params"],
+    });
+    let ver = &tel["AUTOPILOT_VERSION"]["data"];
+    if let Some(v) = ver["flight_sw_version"].as_u64().filter(|v| *v > 0) {
+        let kind = match v & 0xff { 0 => "dev", 64 => "alpha", 128 => "beta", 192 => "rc", 255 => "official", _ => "" };
+        let git: String = ver["flight_custom_version"].as_array().map(|a| a.iter().filter_map(|b| b.as_u64()).filter(|b| *b > 0).map(|b| b as u8 as char).collect()).unwrap_or_default();
+        out["firmware"] = json!({ "version": format!("{}.{}.{}", (v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff), "type": kind, "git": git, "board_version": ver["board_version"] });
+    }
+    let sys = &tel["SYS_STATUS"]["data"];
+    if sys.is_object() {
+        let present = mask(&sys["onboard_control_sensors_present"]);
+        let enabled = mask(&sys["onboard_control_sensors_enabled"]);
+        let health = mask(&sys["onboard_control_sensors_health"]);
+        let unhealthy: Vec<&String> = present.iter().filter(|s| enabled.contains(s) && !health.contains(s)).collect();
+        let off: Vec<&String> = present.iter().filter(|s| !enabled.contains(s)).collect();
+        out["sensors"] = json!({ "present": present, "unhealthy": unhealthy, "not_enabled": off });
+        let mv = sys["voltage_battery"].as_i64().unwrap_or(0);
+        let ca = sys["current_battery"].as_i64().unwrap_or(-1);
+        out["battery"] = json!({
+            "voltage_v": if mv > 0 && mv != 65535 { json!(mv as f64 / 1000.0) } else { Value::Null },
+            "current_a": if ca >= 0 { json!(ca as f64 / 100.0) } else { Value::Null },
+            "remaining_pct": if sys["battery_remaining"].as_i64().unwrap_or(-1) >= 0 { sys["battery_remaining"].clone() } else { Value::Null },
+        });
+        out["comm"] = json!({ "load_pct": sys["load"].as_f64().map(|l| l / 10.0), "drop_rate_pct": sys["drop_rate_comm"].as_f64().map(|d| d / 100.0), "errors": sys["errors_comm"] });
+    }
+    let ekf = &tel["EKF_STATUS_REPORT"]["data"];
+    if ekf.is_object() {
+        let round = |v: &Value| v.as_f64().map(|x| (x * 10_000.0).round() / 10_000.0);
+        out["ekf"] = json!({
+            "flags": mask(&ekf["flags"]),
+            "velocity_variance": round(&ekf["velocity_variance"]), "pos_horiz_variance": round(&ekf["pos_horiz_variance"]),
+            "pos_vert_variance": round(&ekf["pos_vert_variance"]), "compass_variance": round(&ekf["compass_variance"]),
+            "terrain_alt_variance": round(&ekf["terrain_alt_variance"]),
+        });
+    }
+    // Each status line once, newest first, with how often it came; command ACKs counted per command and result.
+    let mut texts: Vec<(String, String, u32)> = Vec::new();
+    let mut acks: Vec<(String, String, u32)> = Vec::new();
+    for e in raw["events"].as_array().into_iter().flatten() {
+        let d = &e["data"];
+        match e["message"].as_str() {
+            Some("STATUSTEXT") => {
+                let text = d["text"].as_str().unwrap_or("").to_string();
+                let sev = d["severity"].as_str().unwrap_or("").trim_start_matches("MAV_SEVERITY_").to_string();
+                match texts.iter_mut().find(|(t, _, _)| *t == text) { Some(row) => row.2 += 1, None => texts.push((text, sev, 1)) }
+            }
+            Some("COMMAND_ACK") => {
+                let cmd = d["command"].as_str().unwrap_or("").trim_start_matches("MAV_CMD_").to_string();
+                let res = d["result"].as_str().unwrap_or("").trim_start_matches("MAV_RESULT_").to_string();
+                match acks.iter_mut().find(|(c, r, _)| *c == cmd && *r == res) { Some(row) => row.2 += 1, None => acks.push((cmd, res, 1)) }
+            }
+            _ => {}
+        }
+    }
+    texts.truncate(30);
+    out["status_text"] = json!(texts.iter().map(|(t, s, n)| if *n > 1 { json!({ "text": t, "severity": s, "times": n }) } else { json!({ "text": t, "severity": s }) }).collect::<Vec<_>>());
+    out["command_acks"] = json!(acks.iter().map(|(c, r, n)| json!({ "command": c, "result": r, "times": n })).collect::<Vec<_>>());
+    out
+}
 
 fn live_fields(_args: &Value) -> Value {
     crate::link::live_catalog()

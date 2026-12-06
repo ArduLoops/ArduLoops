@@ -16,6 +16,8 @@ import { MotorsStep } from "./MotorsStep";
 import { PlaneOutputsStep } from "./PlaneOutputsStep";
 import { PreArmHead } from "./ArmingChecks";
 import { BoardDoc } from "./BoardDoc";
+import { BoardMemory } from "./BoardMemory";
+import { CrashDump } from "./CrashDump";
 import { nextSteps, prearmAsk, prearmStep, prearmTopic, stepOfParam, stepParamNames, stepState, type Glance, type StepState } from "../lib/setupSteps";
 
 /** Done, or turned off on purpose: either way nothing is left to do on the step. */
@@ -27,6 +29,10 @@ import { getSetupView, getWaitingCards, setSetupView, setViewFocus, subscribeSet
 import { APP_HTTP } from "../mav/link";
 import { PREARM_FRESH_S, preArmState } from "../lib/vehicleHeader";
 import type { Sample } from "../mav/types";
+import { useSitlLaunch } from "../lib/sitlLaunch";
+import { sitlModel } from "../lib/sitlModels";
+import { SitlLaunchStep } from "./SitlLaunchStep";
+import { SensorsStep, sensorsAttention, sensorsForAssistant, useSensorRows } from "./SensorsStep";
 
 function liveNum(sample: Sample, key: string): number | null {
   const value = sample.live_nums?.[key];
@@ -187,6 +193,10 @@ function StepIcon({ kind }: { kind: Step["kind"] }) {
 }
 
 const OVERVIEW = "overview";
+/** The simulator's launch page: second in the rail while this app has started a SITL run. */
+const SIM_STEP = "sitl";
+/** The board itself: its sensors, memory and README. Right after the overview, not counted as a step. */
+const HARDWARE = "hardware";
 
 type ArmKind = ReturnType<typeof preArmState>["kind"] | "off";
 type Translate = ReturnType<typeof useT>;
@@ -421,7 +431,6 @@ function SetupOverview({
       </div>
       </div>
 
-      <BoardDoc />
       {quadPlaneOff ? (
         <div className="sov-qnote">
           <span>{t("QuadPlane is off. Turning it on in Airframe type adds VTOL motors and a VTOL takeoff after a reboot.")}</span>
@@ -526,8 +535,10 @@ export function SetupStatusFeed() {
   const required = steps.filter((item) => !item.optional);
   const done = steps.filter((item, i) => !item.optional && settled(states[i].state)).length;
   const all = face.frame === "plane" ? PLANE : COPTER;
+  const sensorRows = useSensorRows();
   const body = JSON.stringify({
     vehicle: face.frame,
+    sensors: face.arm === "off" ? null : sensorsForAssistant(sensorRows, face.frame),
     ready_to_arm: face.arm === "off" ? "unknown" : face.arm,
     done,
     required: required.length,
@@ -571,12 +582,22 @@ export const HardwareSetup = memo(function HardwareSetup() {
   const done = steps.filter((item, i) => !item.optional && settled(states[i].state)).length;
   const attention = states.filter((st) => st.state === "warn" || st.state === "fail").length;
   const blocking = states.filter((st) => st.state === "fail").length;
-  const overview = !steps.some((item) => item.id === open);
+  const launch = useSitlLaunch();
+  const simRunning = useStorePicked((s) => !!s.sitl_running);
+  // The step is there only while a simulation runs; when it stops, the page falls back to the overview.
+  const simShown = !!launch && simRunning;
+  const simOpen = open === SIM_STEP && simShown;
+  const simModel = launch ? sitlModel(launch.vehicle, launch.model) : undefined;
+  const sensorRows = useSensorRows();
+  const sensorsBad = sensorsAttention(sensorRows);
+  const sensOpen = open === HARDWARE;
+  const page = simOpen || sensOpen;
+  const overview = !page && !steps.some((item) => item.id === open);
   const step = steps.find((item) => item.id === open) ?? steps[0];
   // The assistant's view chip follows the page on screen; leaving Setup removes it.
   useEffect(() => {
-    setSetupView({ vehicle: frame, step: overview ? OVERVIEW : step.id, title: overview ? "Overview" : step.title });
-  }, [frame, overview, step.id, step.title]);
+    setSetupView({ vehicle: frame, step: overview || simOpen ? OVERVIEW : sensOpen ? HARDWARE : step.id, title: overview || simOpen ? "Overview" : sensOpen ? "Hardware" : step.title });
+  }, [frame, overview, simOpen, sensOpen, step.id, step.title]);
   useEffect(() => () => setSetupView(null), []);
   const reasonOf = (st: StepFace) => stateReason(t, st);
   const openCount = required.length - done;
@@ -585,7 +606,7 @@ export const HardwareSetup = memo(function HardwareSetup() {
   const hiddenSteps = all.filter((item) => face.hidden.includes(item.id));
   // The assistant reads the Setup status itself, so the request carries no counts or lists.
   const stepIndex = steps.indexOf(step);
-  const stepWaits = !overview && waiting.has(step.id);
+  const stepWaits = !overview && !page && waiting.has(step.id);
   return (
     <div className="setup-wrap">
       {face.armed ? <div className="setup-armed" role="status">{t("Armed. Setup is read-only until the vehicle is disarmed.")}</div> : null}
@@ -606,6 +627,42 @@ export const HardwareSetup = memo(function HardwareSetup() {
               </span>
             </span>
           </button>
+          <button
+            type="button"
+            className={`setup-step setup-sens ${face.arm === "off" ? "todo" : sensorsBad ? "warn" : "done"}${sensOpen ? " on" : ""}`}
+            aria-current={sensOpen ? "true" : undefined}
+            title={t("Hardware")}
+            onClick={() => setOpen(HARDWARE)}
+          >
+            <span className="setup-ico">
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="4" y="4" width="8" height="8" rx="1.2" /><path d="M6 1.5v2.5M10 1.5v2.5M6 12v2.5M10 12v2.5M1.5 6h2.5M1.5 10h2.5M12 6h2.5M12 10h2.5" /></svg>
+            </span>
+            <span className="setup-copy">
+              <b>{t("Hardware")}</b>
+              <span className="setup-state">
+                {face.arm === "off" ? t("No link") : sensorsBad ? counted(t, sensorsBad, "1 not found or not healthy", "{n} not found or not healthy") : counted(t, sensorRows.length, "1 sensor", "{n} sensors")}
+              </span>
+            </span>
+          </button>
+          {launch && simShown ? (
+            <button
+              type="button"
+              className={`setup-step setup-sim done${simOpen ? " on" : ""}`}
+              aria-current={simOpen ? "true" : undefined}
+              title={t("Simulation launch")}
+              onClick={() => setOpen(SIM_STEP)}
+            >
+              <span className="setup-ico">
+                <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="2" y="3" width="12" height="8" rx="1.2" /><path d="M5.5 13.5h5M8 11v2.5M6.5 5.5 9.5 7l-3 1.5z" /></svg>
+              </span>
+              <span className="setup-copy">
+                <b>{t("Simulation launch")}</b>
+                <span className="setup-state">
+                  {[simModel ? (launch.vehicle === "plane" ? t(simModel.label) : simModel.label) : launch.model, launch.files.some((f) => f.name === "model.json") ? t("own file") : ""].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+            </button>
+          ) : null}
           {GROUPS.map((group) => {
             const members = steps.map((item, i) => ({ item, i })).filter(({ item }) => item.group === group);
             if (!members.length) return null;
@@ -614,7 +671,7 @@ export const HardwareSetup = memo(function HardwareSetup() {
                 <div className="setup-group-head"><span>{t(group)}</span></div>
                 <ol className="setup-list">
                   {members.map(({ item, i }) => {
-                    const on = !overview && item.id === step.id;
+                    const on = !overview && !page && item.id === step.id;
                     const st = states[i];
                     const waits = waiting.has(item.id);
                     const reason = waits ? t("Waiting for you · open chat") : reasonOf(st);
@@ -650,10 +707,10 @@ export const HardwareSetup = memo(function HardwareSetup() {
         <div className="setup-detail">
           <div className="setup-ph">
             <div className="setup-ph-copy">
-              <h3>{overview ? t("Overview") : t(step.title)}</h3>
-              <p>{overview ? t("First setup for a {frame}. Work top to bottom; the order matters.", { frame: t(frame) }) : t(step.body)}</p>
+              <h3>{simOpen ? t("Simulation launch") : sensOpen ? t("Hardware") : overview ? t("Overview") : t(step.title)}</h3>
+              <p>{simOpen ? t("What this simulation was started with: settings, command, and the files it reads.") : sensOpen ? t("The board's sensors with live health, its memory, and its page in the ArduPilot tree.") : overview ? t("First setup for a {frame}. Work top to bottom; the order matters.", { frame: t(frame) }) : t(step.body)}</p>
             </div>
-            {overview ? (
+            {page ? null : overview ? (
               <AskButton label={t(WALK.label)} onClick={() => askAssistant(t(WALK.text, { frame: t(frame) }))} />
             ) : (
               <AskButton
@@ -671,7 +728,20 @@ export const HardwareSetup = memo(function HardwareSetup() {
               <button type="button" onClick={showAssistant}>{t("Open chat")}</button>
             </div>
           ) : null}
-          {overview ? (
+          {simOpen ? (
+            <div className="setup-pbody">
+              <SitlLaunchStep info={launch} running={simRunning} />
+            </div>
+          ) : sensOpen ? (
+            <div className="setup-pbody">
+              <SensorsStep onOpen={setOpen} steps={steps.map((item) => item.id)} />
+              <CrashDump />
+              <div className="sov">
+                <BoardMemory />
+                <BoardDoc />
+              </div>
+            </div>
+          ) : overview ? (
             <div className="setup-pbody">
               <SetupOverview
                 steps={steps}

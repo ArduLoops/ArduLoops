@@ -112,15 +112,19 @@ export function MotorDiagram({
   return (
     <svg className="mw-diagram" width={size} height={size} viewBox="0 0 220 220" role="group" aria-label={frame.title}>
       <path d="M110 8l7 10h-14z" fill="var(--cyan)" />
-      {[...arm.values()].map((p) => (
-        <line key={`${p.x},${p.y}`} x1={CX} y1={CX} x2={p.x} y2={p.y} stroke="#262e3a" strokeWidth={n > 8 ? 6 : 9} strokeLinecap="round" />
-      ))}
+      {frame.custom ? (
+        <circle className="mw-custom-ring" cx={CX} cy={CX} r={reach} fill="none" stroke="#3a4552" strokeWidth={1.5} strokeDasharray="5 5" />
+      ) : (
+        [...arm.values()].map((p) => (
+          <line key={`${p.x},${p.y}`} x1={CX} y1={CX} x2={p.x} y2={p.y} stroke="#262e3a" strokeWidth={n > 8 ? 6 : 9} strokeLinecap="round" />
+        ))
+      )}
       <rect x={CX - (n > 6 ? 15 : 18)} y={CX - (n > 6 ? 20 : 24)} width={n > 6 ? 30 : 36} height={n > 6 ? 40 : 48} rx={8} fill="#1c232e" stroke="#2a333c" strokeWidth={1.5} />
       {spots.map(({ spot, x, y }) => {
         const mark = marks[spot.n] ?? "pending";
         const color = COLOR[mark];
         const thin = mark === "pending" || mark === "pick" || mark === "dim";
-        const dashed = mark === "pick" || mark === "suggest";
+        const dashed = mark === "pick" || mark === "suggest" || (frame.custom && (mark === "pending" || mark === "done"));
         const out = outs?.[spot.n];
         const showOut = out != null && mr >= 15;
         const fs = mr >= 18 ? 15 : mr >= 15 ? 13 : 10;

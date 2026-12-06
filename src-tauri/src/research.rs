@@ -57,6 +57,19 @@ pub fn vehicle_kind(frame: &str) -> &'static str {
     }
 }
 
+/// The value a fresh SITL holds for `name`, and the firmware it came from. The public metadata has no defaults;
+/// `scripts/gen-param-defaults.mjs` writes this file.
+fn sitl_default(kind: &str, name: &str) -> Option<(String, String)> {
+    use std::sync::OnceLock;
+    static DEFAULTS: OnceLock<Value> = OnceLock::new();
+    let all = DEFAULTS.get_or_init(|| serde_json::from_str(include_str!("../resources/param-defaults.json")).unwrap_or(Value::Null));
+    let set = all.get(kind)?;
+    let value = set.get("params")?.get(name)?.as_f64()?;
+    let version = set.get("version").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or("ArduPilot SITL");
+    let shown = if value.fract() == 0.0 && value.abs() < 1e15 { format!("{}", value as i64) } else { format!("{value}") };
+    Some((shown, format!("fresh SITL, {version}")))
+}
+
 pub fn param_doc(frame: &str, name: &str) -> Value {
     let name = name.trim().to_ascii_uppercase();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
@@ -103,13 +116,15 @@ pub fn param_doc(frame: &str, name: &str) -> Value {
         ("match", "stable_fallback".to_string()),
         ("source", pdef_url(kind).to_string()),
     ];
-    for (key, value) in [("human", human), ("range", range), ("units", units), ("reboot", reboot)] {
+    let (default, default_from) = sitl_default(kind, &name).unwrap_or_default();
+    for (key, value) in [("human", human), ("range", range), ("units", units), ("reboot", reboot), ("default", default), ("default_from", default_from)] {
         if !value.is_empty() {
             lines.push((key, value));
         }
     }
     lines.push(("note", concat!(
         "Stable metadata, not a proof that this firmware build uses the same default. ",
+        "`default` is the value a fresh SITL of `default_from` holds; a board's hwdef can set its own. ",
         "The documentation may scale this value against another parameter. ",
         "The magnitude alone does not say the value is low or high. ",
         "A metadata key that is absent was not in the stable metadata.",
@@ -257,16 +272,24 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
         ], None),
     };
     let Some((docname, title)) = best_page(&pages, query) else {
+        let near = near_pages(&pages, query, 6);
+        if near.is_empty() {
+            return render_doc(&[
+                ("ok", "true"),
+                ("known", "false"),
+                ("query", query),
+                ("site", site),
+                ("note", "No official page title has these words. The page is unknown."),
+            ], None);
+        }
         return render_doc(&[
             ("ok", "true"),
             ("known", "false"),
             ("query", query),
             ("site", site),
-            ("note", concat!(
-                "No official page matched. ",
-                "The page is unknown.",
-            )),
-        ], None);
+            ("note", "No page title has most of these words. content lists the closest page titles; one of them as `query` opens that page."),
+        ], Some(&near.join("
+")));
     };
     let url = format!("https://ardupilot.org/{site}/{docname}.html");
     let html = match get_text(&url) {
@@ -409,23 +432,55 @@ fn best_page(pages: &[(String, String)], query: &str) -> Option<(String, String)
     let mut best: Option<(i32, usize)> = None;
     for (i, (doc, title)) in pages.iter().enumerate() {
         let hay = format!("{title} {doc}").to_ascii_lowercase();
+        // Whole words: `rat` from ATC_RAT_RLL_SMAX is not inside `configuration`. A word of four letters or more
+        // also matches the start of a longer one (`stabilize` in `stabilize-mode`, `oscillat` in `oscillation`).
+        let tokens: Vec<&str> = hay.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
+        let has = |word: &str| tokens.iter().any(|t| *t == word || (word.len() >= 4 && t.starts_with(word)));
         let mut score = 0;
         if hay.contains(&q) {
             score += 40;
         }
         for word in &words {
-            if hay.contains(word) {
+            if has(word) {
                 score += 8;
             }
         }
-        if doc.contains("mode") && words.iter().any(|word| doc.contains(word)) {
+        if doc.contains("mode") && words.iter().any(|word| has(word)) {
             score += 12;
         }
         if score > best.map(|(s, _)| s).unwrap_or(0) {
             best = Some((score, i));
         }
     }
-    best.filter(|(score, _)| *score >= 8).map(|(_, i)| pages[i].clone())
+    // Most of the words: "lua battery" is not a page about some battery that never says Lua.
+    let need = 8 * (words.len() / 2 + 1) as i32;
+    best.filter(|(score, _)| *score >= need).map(|(_, i)| pages[i].clone())
+}
+
+/// Page titles that share at least one word with the query, most shared first.
+fn near_pages(pages: &[(String, String)], query: &str, n: usize) -> Vec<String> {
+    let q = query.to_ascii_lowercase();
+    let words: Vec<&str> = q.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 2).collect();
+    let mut scored: Vec<(usize, &str)> = pages
+        .iter()
+        .filter_map(|(doc, title)| {
+            let hay = format!("{title} {doc}").to_ascii_lowercase();
+            let tokens: Vec<&str> = hay.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
+            let hits = words.iter().filter(|w| tokens.iter().any(|t| t == *w || (w.len() >= 4 && t.starts_with(*w)))).count();
+            (hits > 0).then_some((hits, title.as_str()))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
+    let mut out: Vec<String> = Vec::new();
+    for (_, title) in scored {
+        if !out.iter().any(|t| t == title) {
+            out.push(title.to_string());
+        }
+        if out.len() >= n {
+            break;
+        }
+    }
+    out
 }
 
 fn json_string_array(text: &str, key: &str) -> Option<Vec<String>> {
@@ -479,7 +534,7 @@ fn html_article(html: &str) -> String {
     html_text(&slice[..end])
 }
 
-const EXCERPT_CAP: usize = 1_400;
+const EXCERPT_CAP: usize = 4_000;
 
 struct DocSlice {
     text: String,
@@ -549,7 +604,7 @@ pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -
     }
     let (tag, vehicle) = source_tag(frame);
     let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
-    let text = match get_text(&url) {
+    let text = match get_source(&url) {
         Ok(text) => text,
         Err(error) => return render_doc(&[
             ("ok", "false"),
@@ -619,19 +674,15 @@ fn line_window(lines: &[&str], start_line: i64, end_line: Option<i64>) -> LineSl
 const SOURCE_CAP: usize = 8;
 
 pub fn source_many(frame: &str, paths: &[(String, i64, Option<i64>)]) -> Value {
-    files_text(frame, paths, None)
-}
-
-fn files_text(frame: &str, paths: &[(String, i64, Option<i64>)], glob: Option<&str>) -> Value {
     if paths.is_empty() {
-        let mut lines = vec![("ok", "false"), ("error", "pass at least one path")];
-        if let Some(glob) = glob {
-            lines.push(("glob", glob));
-        }
-        return render_doc(&lines, None);
+        return render_doc(&[("ok", "false"), ("error", "pass at least one path")], None);
     }
     let take = paths.len().min(SOURCE_CAP);
-    let files: Vec<Value> = paths.iter().take(take).map(|(path, line, end)| source(frame, path, *line, *end)).collect();
+    // Several files share the one-call budget of 500 lines; a file given its own `end_line` keeps it.
+    let share = (500 / take.max(1)).max(60) as i64;
+    let files: Vec<Value> = paths.iter().take(take)
+        .map(|(path, line, end)| source(frame, path, *line, end.or(if take > 1 { Some(line + share - 1) } else { None })))
+        .collect();
     let remaining = paths.iter().skip(take).map(|(path, _, _)| path.as_str()).collect::<Vec<_>>().join(", ");
     let ok = files.iter().any(|file| file.as_str().is_some_and(|text| text.starts_with("<metadata>\nok: true\n")));
     let count = files.len().to_string();
@@ -639,9 +690,6 @@ fn files_text(frame: &str, paths: &[(String, i64, Option<i64>)], glob: Option<&s
         ("ok", yn(ok)),
         ("count", count.as_str()),
     ];
-    if let Some(glob) = glob {
-        lines.push(("glob", glob));
-    }
     if !remaining.is_empty() {
         lines.push(("remaining", remaining.as_str()));
     }
@@ -657,7 +705,7 @@ fn files_text(frame: &str, paths: &[(String, i64, Option<i64>)], glob: Option<&s
     Value::String(text)
 }
 
-pub fn source_glob(frame: &str, pattern: &str, start_line: i64) -> Value {
+pub fn source_glob(frame: &str, pattern: &str) -> Value {
     let (tag, _) = source_tag(frame);
     let (dir, file_glob) = match split_glob(pattern) {
         Ok(parts) => parts,
@@ -672,10 +720,7 @@ pub fn source_glob(frame: &str, pattern: &str, start_line: i64) -> Value {
             ("resolved", tag),
         ], None),
     };
-    let matched: Vec<(String, i64, Option<i64>)> = listed.into_iter()
-        .filter(|path| glob_name(path, &file_glob))
-        .map(|path| (path, start_line, None))
-        .collect();
+    let matched: Vec<String> = listed.into_iter().filter(|path| glob_name(path, &file_glob)).collect();
     if matched.is_empty() {
         return render_doc(&[
             ("ok", "false"),
@@ -684,7 +729,92 @@ pub fn source_glob(frame: &str, pattern: &str, start_line: i64) -> Value {
             ("resolved", tag),
         ], None);
     }
-    files_text(frame, &matched, Some(pattern))
+    // A glob names the files; reading them is `path` or `paths`, so one call does not pour out a directory.
+    let count = matched.len().to_string();
+    let names = matched.join("
+");
+    render_doc(&[
+        ("ok", "true"),
+        ("glob", pattern),
+        ("resolved", tag),
+        ("count", &count),
+        ("note", "content lists the matching files, one repository path per line. Each is a `path` for this tool."),
+    ], Some(&names))
+}
+
+const SEARCH_FILES: usize = 12;
+const SEARCH_HITS: usize = 80;
+
+/// The lines of these files, or of the files a glob lists, that contain the pattern: case-insensitive text, `|` between
+/// alternatives. Each hit is `path:line: text`, so the model reads around a line instead of paging through a file.
+pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str) -> Value {
+    let (tag, _) = source_tag(frame);
+    let needles: Vec<String> = pattern.split('|').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
+    if needles.is_empty() {
+        return render_doc(&[("ok", "false"), ("error", "pattern is empty")], None);
+    }
+    let mut files: Vec<String> = paths.iter().map(|p| p.trim().trim_start_matches('/').to_string()).collect();
+    if let Some(glob) = glob {
+        let (dir, file_glob) = match split_glob(glob) {
+            Ok(parts) => parts,
+            Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob)], None),
+        };
+        match list_dir(tag, &dir) {
+            Ok(listed) => files.extend(listed.into_iter().filter(|path| glob_name(path, &file_glob))),
+            Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob), ("resolved", tag)], None),
+        }
+    }
+    files.retain(|path| allowed_path(path));
+    if files.is_empty() {
+        return render_doc(&[("ok", "false"), ("error", "pass path, paths, or a glob inside ArduCopter, ArduPlane, Rover, or libraries")], None);
+    }
+    let skipped: Vec<String> = files.split_off(files.len().min(SEARCH_FILES));
+    let mut hits: Vec<String> = Vec::new();
+    let mut more = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for path in &files {
+        let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
+        let Ok(text) = get_source(&url) else {
+            failed.push(path.clone());
+            continue;
+        };
+        for (i, line) in text.lines().enumerate() {
+            let low = line.to_ascii_lowercase();
+            if !needles.iter().any(|n| low.contains(n.as_str())) {
+                continue;
+            }
+            if hits.len() >= SEARCH_HITS {
+                more += 1;
+                continue;
+            }
+            let shown: String = line.trim().chars().take(200).collect();
+            hits.push(format!("{path}:{}: {shown}", i + 1));
+        }
+    }
+    let count = hits.len().to_string();
+    let searched = files.len().to_string();
+    let more_text = more.to_string();
+    let skipped_text = skipped.join(", ");
+    let failed_text = failed.join(", ");
+    let mut meta = vec![
+        ("ok", "true"),
+        ("pattern", pattern),
+        ("resolved", tag),
+        ("files_searched", searched.as_str()),
+        ("hits", count.as_str()),
+    ];
+    if more > 0 {
+        meta.push(("more_hits", more_text.as_str()));
+    }
+    if !skipped.is_empty() {
+        meta.push(("not_searched", skipped_text.as_str()));
+    }
+    if !failed.is_empty() {
+        meta.push(("unreadable", failed_text.as_str()));
+    }
+    meta.push(("note", "content is one hit per line: path:line: text. `path` with `start_line` reads around a hit."));
+    render_doc(&meta, Some(&hits.join("
+")))
 }
 
 fn source_tag(frame: &str) -> (&'static str, &'static str) {
@@ -792,6 +922,24 @@ fn pdef_url(kind: &str) -> &'static str {
 }
 
 const GET_TEXT_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// A file at a pinned tag never changes, so one read serves the rest of the session.
+fn get_source(url: &str) -> Result<String, String> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(text) = cache.lock().ok().and_then(|map| map.get(url).cloned()) {
+        return Ok(text);
+    }
+    let text = get_text(url)?;
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 300 {
+            map.clear();
+        }
+        map.insert(url.to_string(), text.clone());
+    }
+    Ok(text)
+}
 
 fn get_text(url: &str) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(25)).build();
@@ -1134,7 +1282,7 @@ mod tests {
         assert!(super::value_list(r#"<param name="X"><field name="Range">0 1</field></param>"#).is_empty());
     }
 
-    use super::{article_window, best_page, compact_index, glob_name, json_string_array, line_window, read_index_head, source, source_slice, split_glob, LineSlice};
+    use super::{article_window, best_page, compact_index, near_pages, sitl_default, glob_name, json_string_array, line_window, read_index_head, source, source_slice, split_glob, LineSlice};
 
     #[test]
     fn search_index_arrays_match_a_mode_title() {
@@ -1148,12 +1296,52 @@ mod tests {
     }
 
     #[test]
+    fn a_word_fragment_inside_a_longer_word_is_not_a_match() {
+        let pages = vec![
+            ("docs/common-rc-transmitter-flight-mode-configuration".to_string(), "RC Transmitter Flight Mode Configuration".to_string()),
+            ("docs/loiter-mode".to_string(), "Loiter Mode".to_string()),
+        ];
+        // `rat` is inside `configuration`; no page is about ATC_RAT_RLL_SMAX.
+        assert!(best_page(&pages, "ATC_RAT_RLL_SMAX").is_none());
+        assert_eq!(best_page(&pages, "loiter").unwrap().0, "docs/loiter-mode");
+        let pages = vec![
+            ("docs/common-aerotate-dronecan-battery".to_string(), "Aerotate DroneCAN Battery".to_string()),
+            ("docs/common-lua-scripts".to_string(), "Lua Scripts".to_string()),
+        ];
+        assert!(best_page(&pages, "lua battery").is_none());
+        assert_eq!(best_page(&pages, "lua scripts").unwrap().0, "docs/common-lua-scripts");
+        assert!(best_page(&pages, "smart battery health telemetry").is_none());
+    }
+
+    #[test]
+    fn a_missed_query_lists_the_closest_titles_and_a_title_opens_its_page() {
+        let pages = vec![
+            ("docs/common-compass-calibration-in-mission-planner".to_string(), "Compass Calibration".to_string()),
+            ("docs/common-prearm-safety-checks".to_string(), "Pre-Arm Safety Checks".to_string()),
+            ("docs/loiter-mode".to_string(), "Loiter Mode".to_string()),
+        ];
+        assert!(best_page(&pages, "Compass not calibrated arming").is_none());
+        let near = near_pages(&pages, "Compass not calibrated arming", 6);
+        assert_eq!(near.first().map(String::as_str), Some("Compass Calibration"));
+        assert!(!near.iter().any(|t| t == "Loiter Mode"));
+        assert_eq!(best_page(&pages, "Pre-Arm Safety Checks").unwrap().0, "docs/common-prearm-safety-checks");
+    }
+
+    #[test]
+    fn a_parameter_default_comes_from_the_fresh_sitl_table() {
+        let (value, from) = sitl_default("copter", "MOT_SPIN_MIN").expect("default");
+        assert_eq!(value, "0.15");
+        assert!(from.starts_with("fresh SITL"));
+        assert!(sitl_default("copter", "SIM_SPEEDUP").is_none());
+    }
+
+    #[test]
     fn excerpt_starts_at_the_match_and_the_next_offset_continues() {
-        let filler = "x".repeat(2_000);
+        let filler = "x".repeat(5_000);
         let article = format!("{filler}\n\nALT_HOLD oscillates when the altitude controller is too stiff.\n\n{filler}");
         let first = article_window(&article, "altitude hold oscillation", None);
         assert!(first.text.starts_with("ALT_HOLD"));
-        assert_eq!(first.text.chars().count(), 1_400);
+        assert_eq!(first.text.chars().count(), super::EXCERPT_CAP);
         let next = first.next_offset.expect("the page continues");
         assert_eq!(next, first.offset + first.text.chars().count());
         let second = article_window(&article, "altitude hold oscillation", Some(next));

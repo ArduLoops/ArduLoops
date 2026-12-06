@@ -9,7 +9,7 @@ import { type WizardClose } from "../wizards/close";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { FRAME_DEFS } from "../lib/motorFrameData";
-import { CLASS_NAMES, motorFrame, type MotorFrame } from "../lib/motorFrames";
+import { CLASS_NAMES, frameFromParams, motorFrame, scriptedClass, type MotorFrame } from "../lib/motorFrames";
 import { noteUi, sameParam, send as sendCmd, writeParam } from "../mav/cmd";
 import { getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
@@ -98,14 +98,15 @@ export function FrameStep() {
   const savedCls = num(params, "FRAME_CLASS");
   const savedType = num(params, "FRAME_TYPE");
   const drawable = savedCls != null && CLASSES.includes(savedCls);
-  const savedFrame = savedCls != null ? motorFrame(savedCls, savedType) : null;
+  const scripted = scriptedClass(savedCls);
+  const savedFrame = scripted ? frameFromParams(params) : savedCls != null ? motorFrame(savedCls, savedType) : null;
   const saved = drawable ? choiceFor(savedCls as number, savedType) : null;
   const facts = useVehicleFacts();
   const [wizard, setWizard] = useState<"class" | "type" | null>(null);
   const armed = useStorePicked((s) => !!s.armed);
   const ready = sample.ok && !armed;
   const sim = sitlModel("copter", useStorePicked((s) => s.sitl_model));
-  const simOff = sample.ok && isSitl(params) && sim != null && savedCls != null && (sim.params.FRAME_CLASS !== savedCls || sim.params.FRAME_TYPE !== savedType);
+  const simOff = sample.ok && isSitl(params) && sim != null && savedCls != null && !scriptedClass(savedCls) && (sim.params.FRAME_CLASS !== savedCls || sim.params.FRAME_TYPE !== savedType);
 
   const row = (n: number, state: "done" | "warn" | "todo", title: string, detail: string, which: "class" | "type" | null, primary = false) => (
     <div className="ms-wstep">
@@ -118,13 +119,16 @@ export function FrameStep() {
   return (
     <div className="frs">
       {!sample.ok ? <div className="frs-note info">{t("Connect a vehicle to read its frame.")}</div> : null}
-      {sample.ok && savedCls != null && !drawable ? (
+      {sample.ok && scripted ? (
+        <div className="frs-note info">{t("Custom frame ({name}, FRAME_CLASS {n}): a script on the board sets the motors. The drawing shows the Motor outputs on a circle.", { name: t(CLASS_NAMES[savedCls as number]), n: savedCls ?? "" })}</div>
+      ) : null}
+      {sample.ok && savedCls != null && !drawable && !scripted ? (
         <div className="frs-note warn">{t("Saved: {name} (FRAME_CLASS {n}). This page draws motor-matrix frames; set this one in Params.", { name: CLASS_NAMES[savedCls] ?? "?", n: savedCls })}</div>
       ) : null}
       {simOff && sim ? <div className="frs-note warn">{t("SITL simulates {model}. The motors here follow FRAME_CLASS and FRAME_TYPE, so they do not match the physics.", { model: sim.label })}</div> : null}
       <div className="ms-top">
         <div className="ms-art fs-art">
-          {savedFrame && drawable ? (
+          {savedFrame && (drawable || scripted) ? (
             <MotorDiagram
               frame={savedFrame}
               size={220}
@@ -135,13 +139,13 @@ export function FrameStep() {
               servoLabel={t("Servo")}
             />
           ) : <div className="fs-empty">{t("No frame yet")}</div>}
-          <span>{savedFrame && drawable ? savedFrame.title : sample.ok ? t("Pick a frame class") : ""}</span>
+          <span>{savedFrame && scripted ? t("{frame} · custom frame", { frame: t(savedFrame.title) }) : savedFrame && drawable ? savedFrame.title : sample.ok ? t("Pick a frame class") : ""}</span>
         </div>
         <div className="ms-cards">
           <div className="ms-card">
             <div className="ms-card-head"><b>{t("Frame")}</b><span className="ms-fix">{t("A change needs a reboot")}</span></div>
-            {row(1, drawable ? "done" : "todo", "Class", drawable ? `${t(CLASS_NAMES[savedCls as number])} · FRAME_CLASS ${savedCls}` : t("How many arms"), "class", !drawable)}
-            {row(2, drawable ? "done" : "todo", "Type", drawable && saved ? `${saved.label} · ${savedCls === 7 ? t("not used") : `FRAME_TYPE ${savedType}`}` : t("How the motors are laid out"), drawable && savedCls !== 7 ? "type" : null)}
+            {row(1, drawable || scripted ? "done" : "todo", "Class", drawable || scripted ? `${t(CLASS_NAMES[savedCls as number])} · FRAME_CLASS ${savedCls}` : t("How many arms"), "class", !drawable && !scripted)}
+            {scripted ? row(2, "done", "Type", t("Set by the script on the board"), null) : row(2, drawable ? "done" : "todo", "Type", drawable && saved ? `${saved.label} · ${savedCls === 7 ? t("not used") : `FRAME_TYPE ${savedType}`}` : t("How the motors are laid out"), drawable && savedCls !== 7 ? "type" : null)}
             <div className="ms-wstep">
               <StepNum n={3} state={facts.profiled ? "done" : "todo"} />
               <span className="ms-wstep-copy"><b>{t("Vehicle profile")}</b><span>{facts.chips.length ? facts.chips.join(" · ") : t("Props, cells, weight and how it flies")}</span></span>
@@ -151,7 +155,7 @@ export function FrameStep() {
           </div>
         </div>
       </div>
-      {sample.ok && !drawable ? <div className="frs-bk">{t("Helicopters use their own firmware. Single, coax and bicopter frames use servos and are set in Params.")}</div> : null}
+      {sample.ok && !drawable && !scripted ? <div className="frs-bk">{t("Helicopters use their own firmware. Single, coax and bicopter frames use servos and are set in Params.")}</div> : null}
       <div className="frs-foot">
         <a href={GUIDE} target="_blank" rel="noreferrer">{t("Frame type configuration")} ↗</a>
       </div>

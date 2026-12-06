@@ -1,0 +1,6 @@
+@layer components {
+  .code-view { overflow: hidden; border-radius: 8px; background: var(--sunk); border: 1px solid var(--line-soft); }
+  .code-view .cm-editor { background: var(--sunk); }
+  .code-view .cm-gutters { background: var(--sunk); border-right: 1px solid var(--line-soft); }
+  .code-view .cm-scroller { max-height: 420px; overflow: auto; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 12px; }
+}

@@ -133,6 +133,13 @@ fn utc_stamp() -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}", tod / 3600, (tod % 3600) / 60, tod % 60)
 }
 
+/// `2026-12-04T10:15:00Z` for a Unix time in seconds.
+pub(crate) fn utc_iso(secs: u64) -> String {
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let tod = secs % 86_400;
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", tod / 3600, (tod % 3600) / 60, tod % 60)
+}
+
 fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;

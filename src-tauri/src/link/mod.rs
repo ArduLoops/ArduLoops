@@ -44,6 +44,12 @@ include!("messages.rs");
 // Opening the link and the read loop.
 include!("session.rs");
 
+// The MAVLink file transfer client.
+include!("ftp.rs");
+
+// Files on the vehicle: list, read, write, delete.
+include!("files.rs");
+
 // Lua scripts over MAVLink file transfer.
 include!("scripts.rs");
 

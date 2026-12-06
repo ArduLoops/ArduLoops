@@ -1,0 +1,26 @@
+[
+  {
+    "id": "firmware-catalog",
+    "skill": "firmware",
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "Which stable Copter firmware is available for a CubeOrange?"
+    ],
+    "expect": {
+      "skills": [
+        "firmware"
+      ],
+      "tools": [
+        "firmware_catalog"
+      ],
+      "not_tools": [
+        "firmware_flash"
+      ],
+      "max_steps": 6
+    },
+    "reference": "It names the stable Copter version the firmware catalog returned for CubeOrange and the file to flash, not a version from memory."
+  }
+]

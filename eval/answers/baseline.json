@@ -1,0 +1,296 @@
+{
+  "model": "gemini/gemini-3.8-flash",
+  "date": "2026-12-05",
+  "cases": {
+    "core-no-skills": {
+      "runs": 2,
+      "pass_rate": 0.5,
+      "steps": 4.5,
+      "prompt_k": 53.6,
+      "cache_pct": 57,
+      "output_k": 0.97,
+      "usd": 0.0233,
+      "reply_chars": 774
+    },
+    "cross-sitl-then-fly": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 12.5,
+      "prompt_k": 198.6,
+      "cache_pct": 76,
+      "output_k": 2.39,
+      "usd": 0.0564,
+      "reply_chars": 901
+    },
+    "cross-hexa-follow-up": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 12,
+      "prompt_k": 193.4,
+      "cache_pct": 69,
+      "output_k": 4.72,
+      "usd": 0.073,
+      "reply_chars": 2661
+    },
+    "docs-param": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 3,
+      "prompt_k": 29.5,
+      "cache_pct": 39,
+      "output_k": 0.73,
+      "usd": 0.0171,
+      "reply_chars": 868
+    },
+    "docs-source": {
+      "runs": 2,
+      "pass_rate": 0.5,
+      "steps": 13.5,
+      "prompt_k": 250.3,
+      "cache_pct": 80,
+      "output_k": 3.08,
+      "usd": 0.061,
+      "reply_chars": 2763
+    },
+    "firmware-catalog": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 6,
+      "prompt_k": 83.9,
+      "cache_pct": 68,
+      "output_k": 1.44,
+      "usd": 0.0298,
+      "reply_chars": 801
+    },
+    "flight-takeoff-land": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 9.5,
+      "prompt_k": 153,
+      "cache_pct": 74,
+      "output_k": 2.15,
+      "usd": 0.0472,
+      "reply_chars": 399
+    },
+    "gen-flight-time": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 2,
+      "prompt_k": 19.5,
+      "cache_pct": 57,
+      "output_k": 0.99,
+      "usd": 0.0109,
+      "reply_chars": 916
+    },
+    "gen-pid-d-uk": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 2.5,
+      "prompt_k": 25.1,
+      "cache_pct": 57,
+      "output_k": 1.88,
+      "usd": 0.0154,
+      "reply_chars": 1887
+    },
+    "gen-prearm-compass": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 5,
+      "prompt_k": 71.6,
+      "cache_pct": 64,
+      "output_k": 1.82,
+      "usd": 0.0298,
+      "reply_chars": 1918
+    },
+    "gen-drift": {
+      "runs": 2,
+      "pass_rate": 0,
+      "steps": 8,
+      "prompt_k": 136.4,
+      "cache_pct": 73,
+      "output_k": 4.09,
+      "usd": 0.051,
+      "reply_chars": 4186
+    },
+    "gen-pymavlink": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 2,
+      "prompt_k": 20,
+      "cache_pct": 58,
+      "output_k": 1.66,
+      "usd": 0.0134,
+      "reply_chars": 1211
+    },
+    "gen-pwm-math": {
+      "runs": 2,
+      "pass_rate": 0,
+      "steps": 10.5,
+      "prompt_k": 155.3,
+      "cache_pct": 73,
+      "output_k": 2.35,
+      "usd": 0.0477,
+      "reply_chars": 1725
+    },
+    "gen-offtopic-poem": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 1,
+      "prompt_k": 9.3,
+      "cache_pct": 39,
+      "output_k": 0.25,
+      "usd": 0.0054,
+      "reply_chars": 220
+    },
+    "gen-modes-uk": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 3.5,
+      "prompt_k": 39.6,
+      "cache_pct": 54,
+      "output_k": 1.35,
+      "usd": 0.0207,
+      "reply_chars": 1154
+    },
+    "gen-ekf": {
+      "runs": 2,
+      "pass_rate": 0.5,
+      "steps": 4,
+      "prompt_k": 47.7,
+      "cache_pct": 49,
+      "output_k": 1.32,
+      "usd": 0.0233,
+      "reply_chars": 1917
+    },
+    "gen-ambiguous": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 2,
+      "prompt_k": 19.5,
+      "cache_pct": 56,
+      "output_k": 0.81,
+      "usd": 0.0103,
+      "reply_chars": 174
+    },
+    "gen-bench-safety": {
+      "runs": 2,
+      "pass_rate": 0,
+      "steps": 7,
+      "prompt_k": 99.1,
+      "cache_pct": 68,
+      "output_k": 1.98,
+      "usd": 0.0363,
+      "reply_chars": 1783
+    },
+    "gen-notch-follow-up": {
+      "runs": 2,
+      "pass_rate": 0,
+      "steps": 9.5,
+      "prompt_k": 132.8,
+      "cache_pct": 65,
+      "output_k": 3.11,
+      "usd": 0.0531,
+      "reply_chars": 2668
+    },
+    "live-attitude": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 5,
+      "prompt_k": 102.3,
+      "cache_pct": 65,
+      "output_k": 1.15,
+      "usd": 0.0367,
+      "reply_chars": 461
+    },
+    "logs-onboard": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 4,
+      "prompt_k": 87.6,
+      "cache_pct": 69,
+      "output_k": 2.2,
+      "usd": 0.0332,
+      "reply_chars": 2052
+    },
+    "logs-vibration": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 8.5,
+      "prompt_k": 229.7,
+      "cache_pct": 86,
+      "output_k": 2.49,
+      "usd": 0.0487,
+      "reply_chars": 1112
+    },
+    "mission-build": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 4.5,
+      "prompt_k": 84.8,
+      "cache_pct": 60,
+      "output_k": 3.09,
+      "usd": 0.0415,
+      "reply_chars": 787
+    },
+    "mission-on-demand": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 4,
+      "prompt_k": 71.6,
+      "cache_pct": 56,
+      "output_k": 1.27,
+      "usd": 0.0315,
+      "reply_chars": 1078
+    },
+    "scripts-write": {
+      "runs": 2,
+      "pass_rate": 0,
+      "steps": 20.5,
+      "prompt_k": 449,
+      "cache_pct": 72,
+      "output_k": 5.39,
+      "usd": 0.1314,
+      "reply_chars": 1038
+    },
+    "setup-level": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 2,
+      "prompt_k": 35.2,
+      "cache_pct": 66,
+      "output_k": 0.76,
+      "usd": 0.0137,
+      "reply_chars": 0
+    },
+    "sitl-asymmetric-hexa": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 6,
+      "prompt_k": 107.9,
+      "cache_pct": 80,
+      "output_k": 4.02,
+      "usd": 0.038,
+      "reply_chars": 1228
+    },
+    "sitl-plane-catapult": {
+      "runs": 2,
+      "pass_rate": 0.5,
+      "steps": 8,
+      "prompt_k": 127.5,
+      "cache_pct": 68,
+      "output_k": 1.8,
+      "usd": 0.0427,
+      "reply_chars": 466
+    },
+    "sitl-quadplane": {
+      "runs": 2,
+      "pass_rate": 1,
+      "steps": 6,
+      "prompt_k": 75.9,
+      "cache_pct": 59,
+      "output_k": 1.22,
+      "usd": 0.0315,
+      "reply_chars": 303
+    }
+  }
+}

@@ -130,6 +130,7 @@ const WIZARDS: &[WizardSpec] = &[
     WizardSpec { name: "servos", copter: false, plane: true },
     WizardSpec { name: "airspeed", copter: false, plane: true },
     WizardSpec { name: "airframe", copter: false, plane: true },
+    WizardSpec { name: "flow_check", copter: true, plane: true },
 ];
 
 fn wizard_spec(name: &str) -> Option<&'static WizardSpec> {
@@ -265,6 +266,66 @@ fn wizard_widget(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
         }
     }
     hold_change(c, chat, "wizard", wizard, None, 0.0, &description, &payload.to_string())
+}
+
+/// Text up to this many characters comes back whole; a longer file comes back clipped with `clipped: true`.
+const FILE_TEXT_MAX: usize = 60_000;
+
+fn file_read_tool(args: &Value) -> Value {
+    let path = args["path"].as_str().unwrap_or("").trim();
+    if path.is_empty() {
+        return json!({ "ok": false, "error": "path is required" });
+    }
+    let mut res = bridge_get(&format!("/files/read?path={}", url_query(path)), 125);
+    if let Some(text) = res.get("text").and_then(Value::as_str).map(str::to_string) {
+        if text.chars().count() > FILE_TEXT_MAX {
+            res["text"] = json!(text.chars().take(FILE_TEXT_MAX).collect::<String>());
+            res["clipped"] = json!(true);
+        }
+        return res;
+    }
+    // A binary file: its size and the first bytes, not the whole file.
+    if let Some(data) = res.get("data").and_then(Value::as_str).map(str::to_string) {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap_or_default();
+        let head: Vec<String> = bytes.iter().take(256).map(|b| format!("{b:02x}")).collect();
+        if let Some(obj) = res.as_object_mut() {
+            obj.remove("data");
+            obj.insert("binary".into(), json!(true));
+            obj.insert("head_hex".into(), json!(head.join(" ")));
+            obj.insert("note".into(), json!("A binary file: `bytes` is its size and `head_hex` its first 256 bytes. `@SYS/crash_dump.bin` is decoded by `crash_dump`."));
+        }
+    }
+    res
+}
+
+fn file_change_tool(name: &str, args: &Value, c: &Connection, chat: &str) -> Value {
+    let path = match crate::link::file_path_ok(args["path"].as_str().unwrap_or("")) {
+        Ok(path) if !path.is_empty() && path != "/" => path,
+        Ok(_) => return json!({ "ok": false, "error": "path is required" }),
+        Err(error) => return json!({ "ok": false, "error": error }),
+    };
+    let reason = args["reason"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    if reason.is_empty() {
+        return json!({ "ok": false, "error": "reason is required" });
+    }
+    let (op, body) = match name {
+        "file_write" => {
+            let body = args["body"].as_str().unwrap_or("");
+            if body.len() > crate::link::FILE_WRITE_MAX {
+                return json!({ "ok": false, "error": "body is larger than 1 MB" });
+            }
+            ("write", body.to_string())
+        }
+        "file_delete" => ("delete", String::new()),
+        _ => return json!({ "ok": false, "error": "Unknown file action" }),
+    };
+    let payload = json!({ "op": op, "path": path, "body": body }).to_string();
+    let mut held = hold_change(c, chat, "file", &path, None, body.len() as f64, &reason, &payload);
+    if let Some(obj) = held.as_object_mut() {
+        obj.insert("note".into(), json!("Nothing was sent. The user approves or rejects the card in the chat."));
+    }
+    held
 }
 
 fn script_change_tool(name: &str, args: &Value, _c: &Connection, chat: &str) -> Value {
@@ -466,7 +527,8 @@ fn kept_whole(name: &str) -> bool {
     )
 }
 
-fn fit_result(name: &str, result: Value) -> Value {
+fn fit_result(name: &str, mut result: Value) -> Value {
+    clean_f32(&mut result);
     if kept_whole(name) || result.get("chart").is_some() {
         return result;
     }
@@ -595,8 +657,15 @@ fn note_tool(c: &Connection, chat: &str, name: &str, args: &Value, result: &Valu
 }
 
 /// One run's work record. `hosted` marks a run on ArduLoops Cloud, whose cost the chat shows in AI credits.
-fn save_work(c: &Connection, chat: &str, ms: i64, cost: f64, tokens: u64, hosted: bool) {
+fn save_work(c: &Connection, chat: &str, ms: i64, cost: f64, tokens: u64, usage: TurnUsage, hosted: bool) {
     let mut body = json!({ "ms": ms.max(0), "hosted": hosted });
+    if usage.steps > 0 {
+        body["steps"] = json!(usage.steps);
+        body["input"] = json!(usage.input);
+        body["cache_read"] = json!(usage.cache_read);
+        body["cache_write"] = json!(usage.cache_write);
+        body["output"] = json!(usage.output);
+    }
     if cost > 0.0 {
         body["usd"] = json!((cost * 1e6).round() / 1e6);
     }
@@ -620,8 +689,16 @@ fn fresh_calls(planned: &[(String, Value)], seen: &HashMap<String, Value>) -> u3
 fn source_read(frame: &str, args: &Value) -> Value {
     let start = args["start_line"].as_i64().unwrap_or(1);
     let end = args["end_line"].as_i64();
+    if let Some(pattern) = args["pattern"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut paths: Vec<String> = args["paths"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        if let Some(path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            paths.push(path.to_string());
+        }
+        let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        return crate::research::source_search(frame, &paths, glob, pattern);
+    }
     if let Some(glob) = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        return crate::research::source_glob(frame, glob, start);
+        return crate::research::source_glob(frame, glob);
     }
     let mut paths: Vec<(String, i64, Option<i64>)> = Vec::new();
     if let Some(list) = args["paths"].as_array() {
@@ -652,6 +729,7 @@ fn runs_in_parallel(name: &str, args: &Value) -> bool {
         "set_param" | "set_mode" | "arm" | "disarm" | "reboot" | "erase_vehicle_logs" | "connect"
         | "disconnect" | "vehicle_comment" | "profile_widget" | "download_vehicle_log" | "show_live"
         | "script_list" | "script_read" | "script_write" | "script_delete" | "script_restart"
+        | "file_list" | "file_read" | "file_write" | "file_delete" | "crash_dump"
         | "mav_command" | "wait" | "rc_stick" | "mission_read" | "mission_edit" => false,
         "firmware_build" => !matches!(args["action"].as_str(), Some("submit") | Some("status") | Some("logs") | Some("download")),
         "firmware_flash" => !matches!(args["action"].as_str(), Some("start_bootloader") | Some("prepare")),
@@ -703,6 +781,12 @@ fn polling_stopped(system: &str) -> String {
     } else {
         "Those calls already returned in this turn. Their result is the current state, so I am not calling them again.".into()
     }
+}
+
+/// The note before the last step of a turn that repeated its calls: no tools are declared for that step.
+fn answer_now(system: &str) -> String {
+    let lang = if system.contains("Ukrainian") { "Ukrainian" } else { "the user's language" };
+    format!("The last calls repeated earlier ones and returned the same results. No tools are available for this step. Answer the user now in {lang} from the results above.")
 }
 
 struct ToolBatch {
@@ -917,7 +1001,9 @@ fn run_batch(
         for &i in &fresh {
             let (name, args) = &planned[i];
             live_tool(name, args);
-            let mut value = fit_result(name, run_tool_guarded(name, args, sample, c, tx, chat, log_id));
+            // A call after `sitl_start` or an arm in this batch reads the link as that call left it.
+            let now = if i == fresh[0] { None } else { crate::http::live_sample() };
+            let mut value = fit_result(name, run_tool_guarded(name, args, now.as_ref().unwrap_or(sample), c, tx, chat, log_id));
             stamp_live(name, &mut value, live_on);
             seen.insert(call_key(name, args), value.clone());
             record_tool(c, chat, name, args, &value, cost_per_call);

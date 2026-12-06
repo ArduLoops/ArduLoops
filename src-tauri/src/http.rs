@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::link::{mode_custom, remember_brief, Cmd, LogBrief, MissionItem, Sample, ScriptJob};
+use crate::link::{mode_custom, remember_brief, Cmd, FileJob, LogBrief, MissionItem, Sample, ScriptJob};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HTTP_ADDR: &str = "127.0.0.1:8767";
@@ -19,7 +19,16 @@ pub fn bridge_addr() -> String {
 
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type, authorization, cache-control\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\n";
 
+static LIVE: std::sync::OnceLock<Arc<Mutex<Sample>>> = std::sync::OnceLock::new();
+
+/// The link as it is now. An assistant turn starts from a copy taken when the question was sent; a tool that runs
+/// after `sitl_start`, an arm or a reboot in the same turn reads this instead.
+pub(crate) fn live_sample() -> Option<Sample> {
+    LIVE.get()?.lock().ok().map(|g| g.clone())
+}
+
 pub fn serve(addr: &str, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) {
+    let _ = LIVE.set(latest.clone());
     let listener = match TcpListener::bind(addr) {
         Ok(l) => l,
         Err(err) => {
@@ -47,9 +56,28 @@ pub fn serve(addr: &str, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) {
     }
 }
 
+/// On Windows `try_clone` makes an inheritable socket handle. A process started while a request is open (the
+/// firmware uploader) would hold the connection, and its exit aborts it: the caller then reads a reset in place of
+/// the reply that was already sent.
+fn keep_from_children(stream: TcpStream) -> TcpStream {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        // SAFETY: the handle is a live socket owned by `stream`; only its inherit flag changes.
+        unsafe {
+            windows_sys::Win32::Foundation::SetHandleInformation(
+                stream.as_raw_socket() as _,
+                windows_sys::Win32::Foundation::HANDLE_FLAG_INHERIT,
+                0,
+            );
+        }
+    }
+    stream
+}
+
 fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std::io::Result<()> {
     stream.set_nodelay(true).ok();
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(keep_from_children(stream.try_clone()?));
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
@@ -77,6 +105,15 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
 
     if path == "/scripts" || path.starts_with("/scripts/") {
         return scripts_http(reader, &method, &path, &query, &headers, &latest, &tx);
+    }
+    if method == "GET" && path == "/crashdump" {
+        let sample = latest.lock().map(|g| g.clone()).unwrap_or_else(|_| Sample::empty());
+        let body = crashdump_http(&sample, &tx);
+        let mut socket = reader.into_inner();
+        return reply(&mut socket, 200, "application/json", &serde_json::to_vec(&body)?);
+    }
+    if path == "/files" || path.starts_with("/files/") {
+        return files_http(reader, &method, &path, &query, &headers, &latest, &tx);
     }
 
     if method == "POST" && path == "/open" {
@@ -903,6 +940,11 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
         reply(&mut socket, 200, "application/json", &json)?;
         return Ok(());
     }
+    if method == "GET" && path == "/sitl/launch" {
+        let json = serde_json::to_vec(&crate::sitl::last_launch()).unwrap_or_else(|_| b"null".to_vec());
+        reply(&mut socket, 200, "application/json", &json)?;
+        return Ok(());
+    }
     if method == "GET" && path == "/boards" {
         let linked = latest.lock().map(|g| if g.ok { g.boot_uid.clone() } else { String::new() }).unwrap_or_default();
         let body = crate::board_sync::boards(&linked).unwrap_or_else(|error| serde_json::json!({ "boards": [], "error": error }));
@@ -1699,12 +1741,149 @@ fn scripts_http(
     }
 }
 
+/// One file transfer at a time: scripts, the file browser and the assistant share the vehicle's single session.
+static FTP_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn script_exchange(tx: &Sender<Cmd>, job: ScriptJob, wait: Duration) -> Result<serde_json::Value, String> {
-    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _gate = GATE.try_lock().map_err(|_| "File transfer is busy".to_string())?;
+    let _gate = FTP_GATE.try_lock().map_err(|_| "File transfer is busy".to_string())?;
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     tx.send(Cmd::Script { job, reply: reply_tx }).map_err(|_| "Link stopped".to_string())?;
     reply_rx.recv_timeout(wait).unwrap_or_else(|_| Err("Script request timed out".into()))
+}
+
+/// A file job on the link thread. Reads of large files take up to two minutes.
+pub(crate) fn file_exchange(tx: &Sender<Cmd>, job: FileJob) -> Result<serde_json::Value, String> {
+    let wait = Duration::from_secs(if matches!(job, FileJob::Read { .. } | FileJob::Write { .. }) { 120 } else { 20 });
+    let _gate = FTP_GATE.try_lock().map_err(|_| "File transfer is busy".to_string())?;
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    tx.send(Cmd::Files { job, reply: reply_tx }).map_err(|_| "Link stopped".to_string())?;
+    reply_rx.recv_timeout(wait).unwrap_or_else(|_| Err("File request timed out".into()))
+}
+
+/// The crash dump on the linked board, decoded, with the fault record from `persistent.parm`.
+fn crashdump_http(sample: &Sample, tx: &Sender<Cmd>) -> serde_json::Value {
+    use base64::Engine as _;
+    if !sample.ok {
+        return serde_json::json!({ "ok": false, "error": "Disconnected" });
+    }
+    let listed = file_exchange(tx, FileJob::List { path: "@SYS".into() });
+    let entries = match &listed {
+        Ok(v) => v["entries"].as_array().cloned().unwrap_or_default(),
+        Err(error) => return serde_json::json!({ "ok": false, "error": error }),
+    };
+    let size = entries.iter().find(|e| e["name"] == "crash_dump.bin").map(|e| e["bytes"].as_u64().unwrap_or(0));
+    let persistent = file_exchange(tx, FileJob::Read { path: "@SYS/persistent.parm".into() })
+        .ok()
+        .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or("")).ok())
+        .and_then(|b| String::from_utf8(b).ok());
+    let Some(size) = size else {
+        return serde_json::json!({ "ok": true, "supported": false, "present": false, "persistent": persistent,
+            "note": "This firmware lists no crash_dump.bin in @SYS: it keeps no crash dump in flash (a board with an SD card writes APM/crash_dump.bin, or the build has crash dumps off)." });
+    };
+    if size == 0 {
+        return serde_json::json!({ "ok": true, "supported": true, "present": false, "bytes": 0, "persistent": persistent });
+    }
+    let bytes = match file_exchange(tx, FileJob::Read { path: "@SYS/crash_dump.bin".into() }) {
+        Ok(v) => base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or("")).unwrap_or_default(),
+        Err(error) => return serde_json::json!({ "ok": false, "present": true, "bytes": size, "error": error }),
+    };
+    // The ELF of the running build, when the firmware library has it.
+    let running = crate::db::library(sample).ok().and_then(|lib| {
+        lib["artifacts"].as_array()?.iter().find(|a| a["running"] == true).cloned()
+    });
+    let elf = running.as_ref().and_then(|a| crate::crashdump::elf_beside(a["file_path"].as_str().unwrap_or("")));
+    let elf_missing = match (&running, &elf) {
+        (None, _) => Some("The running firmware was not flashed from this app's firmware library, so its ELF is not here."),
+        (Some(_), None) => Some("The library has this build without its ELF (a local .apj import, or downloaded before ELFs were kept)."),
+        _ => None,
+    };
+    let symbols = elf.as_deref().and_then(|p| crate::crashdump::Symbols::open(p).ok());
+    match crate::crashdump::parse(&bytes) {
+        Ok(dump) => {
+            let mut out = crate::crashdump::describe(&dump, symbols.as_ref());
+            out["ok"] = serde_json::json!(true);
+            out["supported"] = serde_json::json!(true);
+            out["present"] = serde_json::json!(true);
+            out["bytes"] = serde_json::json!(bytes.len());
+            out["persistent"] = serde_json::json!(persistent);
+            out["elf"] = serde_json::json!(elf.map(|p| p.display().to_string()));
+            out["elf_missing"] = serde_json::json!(elf_missing);
+            out["note"] = serde_json::json!(crate::crashdump::NOTE);
+            out
+        }
+        Err(error) => serde_json::json!({ "ok": false, "present": true, "bytes": bytes.len(), "error": error, "persistent": persistent }),
+    }
+}
+
+/// `GET /files?path=` lists a directory; `GET /files/read?path=` reads a file (`raw=1` for the bytes);
+/// `POST /files/write {path, text | base64}`, `/files/remove {path}`, `/files/mkdir {path}` change the vehicle.
+fn files_http(
+    mut reader: BufReader<TcpStream>,
+    method: &str,
+    path: &str,
+    query: &HashMap<String, String>,
+    headers: &HashMap<String, String>,
+    latest: &Arc<Mutex<Sample>>,
+    tx: &Sender<Cmd>,
+) -> std::io::Result<()> {
+    use base64::Engine as _;
+    let linked = latest.lock().map(|g| g.ok).unwrap_or(false);
+    let fail = |socket: &mut TcpStream, code: u16, error: &str| {
+        reply(socket, code, "application/json", &serde_json::to_vec(&serde_json::json!({ "ok": false, "error": error })).unwrap_or_default())
+    };
+    let job = match (method, path) {
+        ("GET", "/files") => FileJob::List { path: query.get("path").cloned().unwrap_or_default() },
+        ("GET", "/files/read") => FileJob::Read { path: query.get("path").cloned().unwrap_or_default() },
+        ("POST", "/files/write" | "/files/remove" | "/files/mkdir") => {
+            let len = headers.get("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(crate::link::FILE_WRITE_MAX * 2);
+            let mut raw = vec![0u8; len];
+            if len > 0 {
+                reader.read_exact(&mut raw)?;
+            }
+            let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_else(|_| serde_json::json!({}));
+            let target = body["path"].as_str().unwrap_or("").to_string();
+            match path {
+                "/files/remove" => FileJob::Remove { path: target },
+                "/files/mkdir" => FileJob::Mkdir { path: target },
+                _ => {
+                    let bytes = if let Some(text) = body["text"].as_str() {
+                        text.as_bytes().to_vec()
+                    } else {
+                        match base64::engine::general_purpose::STANDARD.decode(body["base64"].as_str().unwrap_or("")) {
+                            Ok(bytes) => bytes,
+                            Err(_) => return fail(&mut reader.into_inner(), 400, "base64 does not decode"),
+                        }
+                    };
+                    FileJob::Write { path: target, body: bytes }
+                }
+            }
+        }
+        _ => return fail(&mut reader.into_inner(), 404, "Not found"),
+    };
+    let mut socket = reader.into_inner();
+    if !linked {
+        return fail(&mut socket, 409, "Disconnected");
+    }
+    let raw = query.get("raw").is_some_and(|v| v == "1");
+    match file_exchange(tx, job) {
+        Ok(value) if raw && value.get("data").is_some() => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(value["data"].as_str().unwrap_or("")).unwrap_or_default();
+            reply(&mut socket, 200, "application/octet-stream", &bytes)
+        }
+        Ok(mut value) => {
+            // Text comes back as text; anything else stays base64.
+            if let Some(data) = value.get("data").and_then(|v| v.as_str()).map(str::to_string) {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(&data).unwrap_or_default();
+                if let Ok(text) = String::from_utf8(bytes) {
+                    value["text"] = serde_json::json!(text);
+                    value.as_object_mut().map(|o| o.remove("data"));
+                }
+            }
+            value["ok"] = serde_json::json!(true);
+            reply(&mut socket, 200, "application/json", &serde_json::to_vec(&value)?)
+        }
+        Err(error) => fail(&mut socket, 409, &error),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1880,6 +2059,26 @@ fn state_view(s: &Sample) -> serde_json::Value {
         "log_list_expected": s.log_list_expected,
         "log_list_at": s.log_list_at,
         "log_download": s.log_download,
+        // The assistant's SITL tools and scripts read the simulator from here.
+        "simulator": s.is_simulator(),
+        "sitl_running": s.sitl_running,
+        "sitl_phase": s.sitl_phase,
+        "sitl_detail": s.sitl_detail,
+        "sitl_vehicle": s.sitl_vehicle,
+        "sitl_engine": s.sitl_engine,
+        "sitl_engines": s.sitl_engines,
+        "sitl_model": s.sitl_model,
+        "sitl_model_arg": s.sitl_model_arg,
+        "sitl_model_json": s.sitl_model_json,
+        "home_lat": s.home_lat,
+        "home_lon": s.home_lon,
+        "init_total": s.init_total,
+        "init_done": s.init_done,
+        // The assistant's arm, wait and command tools poll these after they act.
+        "linked": s.ok,
+        "groundspeed": s.gspd,
+        "heading": s.hdg,
+        "texts": s.texts.iter().take(64).collect::<Vec<_>>(),
     })
 }
 

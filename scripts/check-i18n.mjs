@@ -14,8 +14,8 @@ function walk(dir) {
   return out;
 }
 
-// uk_starters.ts and uk_mission.ts are merged into uk (uk.ts), so their keys count as uk keys.
-const ukSrc = ["uk.ts", "uk_starters.ts", "uk_mission.ts"].map((f) => readFileSync(join(root, "i18n", f), "utf8")).join("\n");
+// uk_starters.ts, uk_mission.ts and uk_sitl.ts are merged into uk (uk.ts), so their keys count as uk keys.
+const ukSrc = ["uk.ts", "uk_starters.ts", "uk_mission.ts", "uk_sitl.ts"].map((f) => readFileSync(join(root, "i18n", f), "utf8")).join("\n");
 const ukKeys = new Set();
 {
   const re = /(?:^|\n)\s*(?:(\w+)|"((?:\\.|[^"\\])*)")\s*:/g;
@@ -26,7 +26,7 @@ const ukKeys = new Set();
 const used = new Set();
 const tRe = /\bt\(\s*"((?:\\.|[^"\\])*)"/g;
 for (const file of walk(root)) {
-  if (/i18n\/uk(_starters|_mission)?\.ts$/.test(file.replace(/\\/g, "/"))) continue;
+  if (/i18n\/uk(_starters|_mission|_sitl)?\.ts$/.test(file.replace(/\\/g, "/"))) continue;
   const src = readFileSync(file, "utf8");
   tRe.lastIndex = 0;
   let m;
@@ -85,6 +85,15 @@ for (const rel of ["cascade.ts", "mav/axis.ts", "plane/cascade.ts"]) {
       for (const k of ["label", "unit", "note"]) if (f[k]) used.add(f[k]);
     }
   }
+}
+
+{
+  // SITL physics: plane labels and groups, plane options, and every model file field are shown in the SITL rail.
+  // Copter labels and groups are frame names and stay as they are.
+  const cat = JSON.parse(readFileSync(join(root, "lib/sitlCatalog.json"), "utf8"));
+  for (const m of cat.models) if (m.vehicle === "plane") { used.add(m.label); used.add(m.group); }
+  for (const o of cat.plane_options) used.add(o.label);
+  for (const f of [...cat.frame_fields, ...cat.motor_fields, ...cat.aero_fields]) used.add(f.label);
 }
 
 const missing = [...used].filter((k) => !ukKeys.has(k)).sort();

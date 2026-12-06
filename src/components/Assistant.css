@@ -425,10 +425,13 @@
   .float-win header button.ai-doc-action.cyan { background: var(--cyan-fill); }
   .float-win header button.ai-doc-action.cyan:hover { background: #1b6482; }
   .ai-doc-share-bar {
-    flex: none; padding: 4px 12px 6px; font-size: 12px; word-break: break-all;
+    flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 12px; font-size: 12px;
     border-bottom: 1px solid var(--btn); background: #101418;
   }
-  .ai-doc-share-bar a { color: var(--cyan); }
+  .ai-doc-share-bar a { color: var(--cyan); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai-doc-share-bar > span { flex: 1; min-width: 0; color: var(--dim); }
+  .ai-doc-share-bar button.ai-doc-action { flex: none; height: 24px; padding: 0 10px; font-size: 12px; color: var(--ink); background: var(--btn); }
+  .ai-doc-share-bar button.ai-doc-action:hover { background: var(--btn-hover); }
   .ai-doc-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 0 0 14px 14px; background: var(--sunk); }
   .ai-doc-window.full .ai-doc-body { border-radius: 0; }
   .ai-doc-body iframe { display: block; width: 100%; flex: 1; min-height: 0; border: 0; background: #fff; }
@@ -455,6 +458,7 @@
   .proposal-status { color: var(--dim); font-size: 12px; }
   .proposal-fold { margin: 8px 0 0; color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .proposal-note { margin: 8px 0 0; color: var(--dim); font-size: 13px; line-height: 1.45; }
+  .proposal-error { margin: 8px 0 0; color: var(--hot); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
   .proposal-comment { display: block; width: 100%; box-sizing: border-box; margin: 8px 0 0; min-height: 64px; max-height: 160px; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); color: var(--ink); font: inherit; font-size: 13px; }
   .ai-msgs article.proposal > .proposal-more { display: block; width: max-content; margin: 6px 0 0 auto; padding: 0; background: transparent; color: var(--dim); font-size: 12px; }
   .proposal-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 0; }

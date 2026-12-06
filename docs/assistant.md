@@ -2,6 +2,10 @@
 
 The pane on the right answers questions about the vehicle you have linked. It can read the parameters, the status text, a DataFlash log, the Lua files, and the ArduPilot docs. When an answer quotes a number, that number came back from a tool. It does not send you to Mission Planner or another ground station to finish the job.
 
+A parameter's description, range and units come from ArduPilot's published metadata. That metadata has no defaults, so the default the assistant quotes is the value a fresh SITL holds; `node scripts/gen-param-defaults.mjs` rebuilds that table through the dev bridge. The ArduPilot source is searched by text at a pinned stable tag, so the assistant reads the lines around a match instead of whole files.
+
+Motor numbering, sides, spin and mixer factors of the built-in multicopter frames come from a table generated from `AP_MotorsMatrix.cpp` at the same tag (`node scripts/gen-motor-layouts.mjs`). Given real arm lengths or positions, the assistant computes what each command adds on the other axes, the thrust each motor carries at hover, and factors that keep the axes apart, with the Lua lines for a scripted matrix.
+
 A new chat opens on starter topics for this airframe. Nothing is sent until you pick one or type your own.
 
 ![A new chat, with starter topics and the message box](assistant-starters.png)

@@ -23,16 +23,32 @@ const IMU_TYPES: Record<number, string> = {
   0x42: "LSM6DSV32X", 0x43: "LSM6DSK320X", 0x44: "ICM-56686",
 };
 
+/** AP_Baro_Backend.h DevTypes. */
+const BARO_TYPES: Record<number, string> = {
+  0x01: "SITL", 0x02: "BMP085", 0x03: "BMP280", 0x04: "BMP388", 0x05: "DPS280", 0x06: "DPS310", 0x07: "FBM320",
+  0x08: "ICM-20789", 0x09: "Keller LD", 0x0a: "LPS2XH", 0x0b: "MS5611", 0x0c: "SPL06", 0x0d: "DroneCAN", 0x0e: "MSP",
+  0x0f: "ICP-101xx", 0x10: "ICP-201xx", 0x11: "MS5607", 0x12: "MS5837-30BA", 0x13: "MS5637", 0x14: "BMP390", 0x15: "BMP581",
+  0x16: "SPA06", 0x17: "AUAV", 0x18: "MS5837-02BA",
+};
+
+/** AP_Airspeed_Backend.h DevType. */
+const AIRSPEED_TYPES: Record<number, string> = {
+  0x01: "SITL", 0x02: "MS4525", 0x03: "MS5525", 0x04: "DLVR", 0x05: "MSP", 0x06: "SDP3x", 0x07: "DroneCAN", 0x08: "Analog",
+  0x09: "NMEA", 0x0a: "ASP5033", 0x0b: "AUAV", 0x0c: "Scripting",
+};
+
+const TABLES = { compass: COMPASS_TYPES, imu: IMU_TYPES, baro: BARO_TYPES, airspeed: AIRSPEED_TYPES };
+
 export type Device = { name: string; bus: string; where: string };
 
 /** Name and bus of a sensor, or null for an empty id. `where` reads like "I2C 2 · 0x20". */
-export function describeDevice(id: number | null, kind: "compass" | "imu"): Device | null {
+export function describeDevice(id: number | null, kind: keyof typeof TABLES): Device | null {
   if (id == null || id <= 0) return null;
   const busType = id & 0x07;
   const bus = (id >> 3) & 0x1f;
   const address = (id >> 8) & 0xff;
   const devtype = (id >> 16) & 0xff;
-  const table = kind === "compass" ? COMPASS_TYPES : IMU_TYPES;
+  const table = TABLES[kind];
   const name = table[devtype] ?? (busType === 3 ? "DroneCAN" : `Type ${devtype}`);
   const busName = BUS[busType] ?? "";
   let where = busName;

@@ -58,6 +58,8 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut armed_min_sats = 100u64;
     let mut armed_max_hdop = 0.0f64;
     let mut first_gps_degrade_us = 0u64;
+    // The GPS figures before the first arming are the fix being acquired; they are dropped at that arming.
+    let mut gps_armed_from_start = false;
     let mut had_gps_fix_armed = false;
     let mut gps_glitches = 0usize;
 
@@ -197,7 +199,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 },
                 62 => {
                     ekf_yaw_resets += 1;
-                    yaw_reset_us.push(us);
+                    // A reset on the ground before or between flights is not an in-flight one.
+                    if is_armed {
+                        yaw_reset_us.push(us);
+                    }
                     if first_ekf_spike_us == 0 && us > 0 {
                         first_ekf_spike_us = us;
                     }
@@ -264,6 +269,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             if f > 0 { overall_lowest_fix = overall_lowest_fix.min(f); }
 
             // Evaluate in-flight GPS quality while armed (or fallback to overall if never explicitly armed)
+            if first_armed_us > 0 && !gps_armed_from_start {
+                gps_armed_from_start = true;
+                armed_min_fix = 10;
+                armed_min_sats = 100;
+                armed_max_hdop = 0.0;
+                had_gps_fix_armed = false;
+                first_gps_degrade_us = 0;
+            }
             if is_armed || first_armed_us == 0 {
                 if f > 0 { armed_min_fix = armed_min_fix.min(f); }
                 if s > 0 { armed_min_sats = armed_min_sats.min(s); }
@@ -569,14 +582,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     }
 
     // 6. In-flight GPS (Armed window)
-    if armed_min_fix < 3 && armed_min_fix != 10 {
+    if first_armed_us > 0 && armed_min_fix < 3 && armed_min_fix != 10 {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "gps".into(),
             message: format!("GPS fix lost or degraded during armed flight (minimum fix type: {}, min sats: {}).", armed_min_fix, if armed_min_sats == 100 { 0 } else { armed_min_sats }),
             recommendation: "Autonomous modes (Loiter, RTL, Auto) require reliable 3D Fix (type >= 3) and HDop < 1.5. Ensure clear view of sky.".into(),
         });
-    } else if armed_max_hdop > 2.0 && armed_max_hdop < 50.0 {
+    } else if first_armed_us > 0 && armed_max_hdop > 2.0 && armed_max_hdop < 50.0 {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "gps".into(),
@@ -749,7 +762,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 ]
             }]
         })
-    } else {
+    } else if min_vcc_us > 0 {
         json!({
             "title": "5V Rail Voltage & Current",
             "start_us": if min_vcc_us > 0 { min_vcc_us.saturating_sub(5_000_000) } else { 0 },
@@ -765,6 +778,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 }
             ]
         })
+    } else {
+        // No board voltage in this log: no chart of it.
+        Value::Null
     };
 
     // Subsystem status helper

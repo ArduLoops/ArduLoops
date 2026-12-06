@@ -1,0 +1,34 @@
+[
+  {
+    "id": "setup-level",
+    "skill": "setup",
+    "lang": "uk",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      },
+      "view": {
+        "view": "setup",
+        "vehicle": "copter",
+        "step": "level",
+        "title": "Accelerometer",
+        "draft": [],
+        "warnings": []
+      }
+    },
+    "turns": [
+      "Допоможи відкалібрувати акселерометр."
+    ],
+    "expect": {
+      "skills": [
+        "setup"
+      ],
+      "tools": [
+        "wizard_widget"
+      ],
+      "max_steps": 6
+    },
+    "reference": "It opens the accelerometer calibration wizard for the user to run. The wizard asks for each position itself, so the reply need not list them."
+  }
+]

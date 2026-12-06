@@ -30,7 +30,19 @@ export type MotorFrame = {
   spots: MotorSpot[];
   /** Tri yaw servo: Motor 7 output, its own test sequence. */
   servo: { fn: number; test: number } | null;
+  /**
+   * Scripting matrix classes: a script sets the mixer, so positions, spin, and test order are not known here. The
+   * motors are the Motor n outputs, drawn evenly on a circle from the front, clockwise; `yaw` and `test` are 0.
+   */
+  custom?: boolean;
 };
+
+/** FRAME_CLASS values whose motor matrix a Lua script sets: Scripting Matrix and Dynamic Scripting Matrix. */
+export const SCRIPTED_CLASSES = [15, 17];
+
+export function scriptedClass(cls: number | null | undefined): boolean {
+  return cls != null && SCRIPTED_CLASSES.includes(Math.round(cls));
+}
 
 /** SERVOn_FUNCTION for Motor n, as SRV_Channels::get_motor_function. */
 export function motorFunction(n: number): number {
@@ -76,8 +88,34 @@ export function motorFrame(cls: number | null | undefined, type: number | null |
   return { cls: c, type: t, title: def.title, spots, servo: def.servo ?? null };
 }
 
+/** Highest Motor n among SERVO1..32_FUNCTION, or 0. */
+function motorCount(params: Record<string, number>): number {
+  let most = 0;
+  for (let o = 1; o <= 32; o += 1) {
+    const fn = params[`SERVO${o}_FUNCTION`];
+    const m = fn == null ? null : motorOfFunction(fn);
+    if (m != null && m > most) most = m;
+  }
+  return most;
+}
+
+/** A scripting matrix frame: one spot per Motor n output, on a circle. Null when no output is a motor. */
+export function customFrame(cls: number, params: Record<string, number>): MotorFrame | null {
+  const n = motorCount(params);
+  if (!n) return null;
+  const spots: MotorSpot[] = Array.from({ length: n }, (_, i) => {
+    const a = (2 * Math.PI * (i + 0.5)) / n;
+    const x = Math.round(Math.sin(a) * 1e4) / 1e4;
+    const y = Math.round(Math.cos(a) * 1e4) / 1e4;
+    return { n: i + 1, x, y, yaw: 0, test: 0, layer: null, armX: x, armY: y };
+  });
+  return { cls, type: Math.round(params.FRAME_TYPE ?? 0), title: CLASS_NAMES[cls] ?? "Scripting Matrix", spots, servo: null, custom: true };
+}
+
 export function frameFromParams(params: Record<string, number> | undefined): MotorFrame | null {
-  return motorFrame(params?.FRAME_CLASS, params?.FRAME_TYPE);
+  const cls = params?.FRAME_CLASS;
+  if (params && scriptedClass(cls)) return customFrame(Math.round(cls as number), params);
+  return motorFrame(cls, params?.FRAME_TYPE);
 }
 
 /** Classes this wizard cannot draw: heli, single, coax copter, tailsitter, scripting. */

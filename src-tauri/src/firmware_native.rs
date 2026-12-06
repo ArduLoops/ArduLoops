@@ -305,6 +305,19 @@ fn member(name: &str) -> Result<(), String> {
         "Unsafe archive member",
     )
 }
+/// The custom build server serves `.tar.gz`: the gzip layer comes off first, within the archive size limit.
+fn gunzip(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes);
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(Cursor::new(bytes))
+        .take(MAX as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("Archive could not be decompressed: {e}"))?;
+    need(out.len() <= MAX, "Archive expands beyond size limit")?;
+    Ok(out)
+}
 fn unpack(bytes: &[u8]) -> Result<(String, Vec<u8>), String> {
     if bytes.iter().skip_while(|x| x.is_ascii_whitespace()).next() == Some(&b'{') {
         return Ok(("firmware.apj".into(), bytes.into()));
@@ -358,6 +371,43 @@ fn unpack(bytes: &[u8]) -> Result<(String, Vec<u8>), String> {
     found.ok_or_else(|| {
         "Artifact must contain exactly one APJ; ambiguous archives are refused".into()
     })
+}
+
+/// The firmware ELF in a build archive: waf writes it to `bin/` as the vehicle name without an extension
+/// (`arducopter`), next to the `.apj`. It is found by its ELF header. None when the archive has none.
+fn unpack_elf(bytes: &[u8]) -> Option<Vec<u8>> {
+    let is_elf = |b: &[u8]| b.len() > 4 && b[..4] == [0x7f, b'E', b'L', b'F'];
+    if let Ok(mut z) = zip::ZipArchive::new(Cursor::new(bytes)) {
+        for i in 0..z.len().min(4096) {
+            let mut e = z.by_index(i).ok()?;
+            if e.is_dir() || e.size() as usize > MAX || member(e.name()).is_err() {
+                continue;
+            }
+            let mut b = Vec::new();
+            e.read_to_end(&mut b).ok()?;
+            if is_elf(&b) {
+                return Some(b);
+            }
+        }
+        return None;
+    }
+    let mut t = tar::Archive::new(Cursor::new(bytes));
+    for e in t.entries().ok()?.take(4096) {
+        let mut e = e.ok()?;
+        if !e.header().entry_type().is_file() || e.size() as usize > MAX {
+            continue;
+        }
+        let name = e.path().ok()?.to_string_lossy().into_owned();
+        if member(&name).is_err() {
+            continue;
+        }
+        let mut b = Vec::new();
+        e.read_to_end(&mut b).ok()?;
+        if is_elf(&b) {
+            return Some(b);
+        }
+    }
+    None
 }
 #[derive(Clone)]
 struct Image {
@@ -522,7 +572,8 @@ fn download(a: &Value) -> Result<Value, String> {
         .filter_map(Value::as_str)
         .collect();
     need(one == two, "Build features mismatch")?;
-    let (name, raw) = unpack(&request(&format!("{API}{path}/artifact"), None, true)?)?;
+    let archive = gunzip(request(&format!("{API}{path}/artifact"), None, true)?)?;
+    let (name, raw) = unpack(&archive)?;
     let img = apj(&raw)?;
     if let Some(g) = img.git.as_deref() {
         let expected = status["version"]["git_hash"].as_str().unwrap_or("");
@@ -536,7 +587,9 @@ fn download(a: &Value) -> Result<Value, String> {
     let aid = sha(&raw);
     let d = local("artifacts", &aid)?;
     fs::write(d.join("firmware.apj"), &raw).map_err(|e| e.to_string())?;
-    let m = json!({"artifact_id":aid,"sha256":aid,"board_id":img.board,"image_size":img.size,"git_identity":img.git,"description":img.description,"archive_name":name,"build_id":id,"request":wanted,"path":d.join("firmware.apj").display().to_string(),"built_at":status["time_created"].as_f64().unwrap_or_else(now),"downloaded_at":now()});
+    // The ELF names functions and source lines in a crash dump of this build.
+    let elf = unpack_elf(&archive).and_then(|b| fs::write(d.join("firmware.elf"), b).ok()).map(|_| d.join("firmware.elf").display().to_string());
+    let m = json!({"elf": elf,"artifact_id":aid,"sha256":aid,"board_id":img.board,"image_size":img.size,"git_identity":img.git,"description":img.description,"archive_name":name,"build_id":id,"request":wanted,"path":d.join("firmware.apj").display().to_string(),"built_at":status["time_created"].as_f64().unwrap_or_else(now),"downloaded_at":now()});
     save(&d.join("manifest.json"), &m)?;
     save(&d.join("build.json"), &status)?;
     Ok(m)
@@ -628,6 +681,15 @@ fn flash(a: &Value) -> Result<Value, String> {
         "status" => {
             let d = local("flash-plans", field(a, "plan_id")?)?;
             let mut s = load(&d.join("status.json"))?;
+            // What the card names: the image and the USB port from the plan.
+            if let Ok(plan) = load(&d.join("plan.json")) {
+                s["firmware"] = json!({
+                    "description": plan.pointer("/firmware/description"),
+                    "git_identity": plan.pointer("/firmware/git_identity"),
+                    "image_size": plan.pointer("/firmware/image_size"),
+                });
+                s["port"] = plan.pointer("/port/port").cloned().unwrap_or(Value::Null);
+            }
             if let Ok(b) = fs::read(d.join("upload.log")) {
                 s["log_tail"] = json!(String::from_utf8_lossy(&b[b.len().saturating_sub(12000)..]));
             }
@@ -852,7 +914,10 @@ impl Boot {
         self.sync()?;
         Ok(u32::from_le_bytes(x.try_into().unwrap()))
     }
-    fn upload(&mut self, img: &Image) -> Result<(), String> {
+    /// `progress(stage, done, total)`: "erasing", then "writing" per block, then "verifying".
+    fn upload(&mut self, img: &Image, mut progress: impl FnMut(&str, usize, usize)) -> Result<(), String> {
+        let total = img.bytes.len();
+        progress("erasing", 0, total);
         self.write(&[0x23, 0x20])?;
         let end = std::time::Instant::now() + Duration::from_secs(20);
         while std::time::Instant::now() < end {
@@ -863,12 +928,16 @@ impl Boot {
         if std::time::Instant::now() >= end {
             return Err("Timed out waiting for erase".into());
         }
+        let mut done = 0;
         for x in img.bytes.chunks(252) {
             self.write(&[0x27, x.len() as u8])?;
             self.write(x)?;
             self.write(&[0x20])?;
-            self.reply()?
+            self.reply()?;
+            done += x.len();
+            progress("writing", done, total);
         }
+        progress("verifying", total, total);
         if self.rev == 2 {
             for x in img.bytes.chunks(252) {
                 self.write(&[0x28, x.len() as u8, 0x20])?;
@@ -960,12 +1029,24 @@ pub fn run_worker(id: &str) -> Result<(), String> {
             dev.flash as usize >= img.bytes.len(),
             "Firmware does not fit in bootloader flash space; erase refused",
         )?;
+        let (dev_board, dev_flash) = (dev.board, dev.flash);
         save(
             &dir.join("status.json"),
-            &json!({"state":"programming","plan_id":id,"board_id":dev.board,"flash_size":dev.flash}),
+            &json!({"state":"programming","plan_id":id,"board_id":dev_board,"flash_size":dev_flash}),
         )?;
         programming = true;
-        dev.upload(&img)?;
+        let mut shown = (String::new(), usize::MAX);
+        dev.upload(&img, |stage, done, total| {
+            // A new stage, or every 2 % of the image: the card reads this file once a second.
+            let step = (done * 50).checked_div(total).unwrap_or(0);
+            if shown.0 != stage || shown.1 != step {
+                shown = (stage.to_string(), step);
+                let _ = save(
+                    &dir.join("status.json"),
+                    &json!({"state":"programming","stage":stage,"done":done,"total":total,"plan_id":id,"board_id":dev_board,"flash_size":dev_flash}),
+                );
+            }
+        })?;
         save(
             &dir.join("status.json"),
             &json!({"state":"written_verified","plan_id":id,"sha256":m["sha256"],"next_step":"Reconnect and verify firmware, parameters, sensors, modes and pre-arm checks. Flight readiness is not established."}),
@@ -1010,6 +1091,30 @@ pub fn tools() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_server_tar_gz_gives_apj_and_elf() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut add = |name: &str, body: &[u8]| {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            tar.append_data(&mut h, name, body).unwrap();
+        };
+        add("copter-X-1/bin/arducopter.apj", br#"{"board_id":1}"#);
+        add("copter-X-1/bin/arducopter", b"ELF elf body");
+        add("copter-X-1/bin/arducopter.bin", b"bin");
+        let plain = tar.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, &plain).unwrap();
+        let archive = gunzip(gz.finish().unwrap()).unwrap();
+        let (name, apj) = unpack(&archive).unwrap();
+        assert_eq!(name, "copter-X-1/bin/arducopter.apj");
+        assert_eq!(apj, br#"{"board_id":1}"#);
+        assert_eq!(unpack_elf(&archive).unwrap(), b"ELF elf body");
+        assert_eq!(gunzip(plain.clone()).unwrap(), plain);
+    }
 
     #[test]
     fn feature_dependencies_are_closed() {

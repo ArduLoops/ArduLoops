@@ -721,9 +721,15 @@ pub fn magfit_bytes(
         if rot_scores.len() >= 2 {
             let best = rot_scores[0];
             let second = rot_scores[1];
-            let ratio = if best.1 > 1e-6 { second.1 / best.1 } else { 1.0 };
-            let matches = best.0 == logged_params.orientation;
-            effective_orientation = best.0;
+            // A best fit with no error at all is as decisive as it gets; the shown ratio stops at 1000.
+            let ratio = if best.1 > 1e-6 { (second.1 / best.1).min(1000.0) } else if second.1 > 1e-6 { 1000.0 } else { 1.0 };
+            // Two rotations that fit within 5% of each other are not told apart by these attitudes
+            // (a log on the ground, a short hover): the logged rotation stays.
+            let determined = ratio >= ORIENT_DECISIVE_RATIO;
+            let matches = if determined { json!(best.0 == logged_params.orientation) } else { Value::Null };
+            if determined {
+                effective_orientation = best.0;
+            }
 
             orient_result = json!({
                 "logged": rotation_name(logged_params.orientation),
@@ -731,6 +737,7 @@ pub fn magfit_bytes(
                 "second_best": rotation_name(second.0),
                 "cost_ratio": (ratio * 100.0).round() / 100.0,
                 "matches": matches,
+                "determined": determined,
             });
         }
     }
@@ -1059,6 +1066,28 @@ pub fn magfit_bytes(
         params_map.insert(format!("COMPASS_ORIENT{}", stem_num), json!(effective_orientation));
     }
 
+    // The limits ArduPilot's own compass calibration accepts (CompassCalibrator::fit_acceptable_status, fix_radius).
+    let offs_max = parms.get("COMPASS_OFFS_MAX").copied().filter(|v| *v > 0.0).unwrap_or(1800.0);
+    let mut outside: Vec<String> = Vec::new();
+    for (name, value) in &params_map {
+        let Some(v) = value.as_f64() else { continue };
+        let bad = if name.starts_with("COMPASS_OFS") {
+            v.abs() >= offs_max
+        } else if name.starts_with("COMPASS_DIA") {
+            v <= 0.2 || v >= 5.0
+        } else if name.starts_with("COMPASS_ODI") {
+            v.abs() >= 1.0
+        } else if name.starts_with("COMPASS_SCALE") {
+            v != 0.0 && (v - 1.0).abs() > 0.3
+        } else {
+            false
+        };
+        if bad {
+            outside.push(name.clone());
+        }
+    }
+    let within_limits = outside.is_empty();
+
     let mut key_intervals = BTreeMap::new();
     if max_curr_us > 0 && max_curr > 5.0 {
         key_intervals.insert("max_current".to_string(), json!({
@@ -1144,15 +1173,25 @@ pub fn magfit_bytes(
         "reduction_pct": reduction_pct,
         "orientation": orient_result,
         "params": Value::Object(params_map),
+        "within_limits": within_limits,
+        "outside_limits": outside,
         "note": concat!(
             "orig_error_mgauss is the field residual with the calibration active in the flight. ",
             "fit_error_mgauss is the residual error with the newly calculated parameters. ",
             "reduction_pct is the error reduction. ",
             "coverage_pct is the spherical attitude coverage score (80-bin Fibonacci lattice). ",
-            "orientation states whether the logged COMPASS_ORIENT matches the best-fit rotation."
+            "orientation states whether the logged COMPASS_ORIENT matches the best-fit rotation. ",
+            "cost_ratio is the second-best rotation's error over the best one's. Below 1.05 the attitudes in the log do not tell them apart: ",
+            "determined is false, matches is null, and the fit and params keep the logged rotation. ",
+            "within_limits is whether params are inside what ArduPilot's own compass calibration accepts: each DIA above 0.2 and below 5, ",
+            "each ODI below 1 in size, each OFS below COMPASS_OFFS_MAX (1800 when the log has none), and SCALE within 30% of 1. ",
+            "outside_limits names the ones that are not; ArduPilot would reject that fit. Low coverage_pct (attitudes seen from few directions) gives such a fit."
         )
     })
 }
+
+/// The second-best rotation's error over the best one's from which the best one is the answer.
+const ORIENT_DECISIVE_RATIO: f64 = 1.05;
 
 /// Public API called by agent or catalog.
 pub fn magfit(

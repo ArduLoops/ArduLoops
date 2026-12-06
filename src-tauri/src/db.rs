@@ -482,6 +482,14 @@ fn stored_profile(conn: &Connection, key: &str) -> Value {
 /// The boards this computer has seen with their MCU UID, newest first: note, profile, and what
 /// is kept for each (saved parameters, logs on this computer, assistant chats). `linked` is the
 /// UID of the board on the link now, or "".
+/// Whether a controller row has this key, or the account has a board with it.
+pub fn controller_known(key: &str) -> bool {
+    let local = open().ok().is_some_and(|conn| {
+        conn.query_row("SELECT 1 FROM controllers WHERE controller_key=?1", [key], |_| Ok(())).is_ok()
+    });
+    local || cloud_boards().unwrap_or_default().iter().any(|row| row["key"] == key || row["controller_key"] == key)
+}
+
 pub fn boards(linked: &str) -> Result<Value, String> {
     let conn = open()?;
     let mut stmt = conn

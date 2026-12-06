@@ -34,7 +34,7 @@ function docUrl(board: string) {
   };
 }
 
-function useLinkedBoardDoc(): BoardDocReply | null {
+export function useLinkedBoardDoc(): BoardDocReply | null {
   const identity = usePicked((s) => `${s.ok ? 1 : 0}|${s.board_name ?? ""}|${s.boot_uid ?? ""}|${versionKnown(s) ? 1 : 0}`);
   return useBoardDoc(identity);
 }

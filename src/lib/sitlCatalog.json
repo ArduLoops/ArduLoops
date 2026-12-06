@@ -1,0 +1,3494 @@
+{
+ "source": "ardupilot 46d985e951: Tools/autotest/pysim/vehicleinfo.json, Tools/autotest default_params and models, libraries/SITL. Regenerate with node scripts/gen-sitl-catalog.mjs ../ardupilot",
+ "base": {
+  "copter": {
+   "FRAME_TYPE": 0,
+   "FS_THR_ENABLE": 1,
+   "ARSPD_PIN": 1,
+   "ARSPD_BUS": 2,
+   "ATC_RAT_YAW_P": 0.3,
+   "ATC_RAT_YAW_I": 0.02,
+   "BATT_MONITOR": 4,
+   "COMPASS_OFS_X": 5,
+   "COMPASS_OFS_Y": 13,
+   "COMPASS_OFS_Z": -18,
+   "COMPASS_OFS2_X": 5,
+   "COMPASS_OFS2_Y": 13,
+   "COMPASS_OFS2_Z": -18,
+   "COMPASS_OFS3_X": 5,
+   "COMPASS_OFS3_Y": 13,
+   "COMPASS_OFS3_Z": -18,
+   "FENCE_RADIUS": 150,
+   "FRAME_CLASS": 1,
+   "RC1_MAX": 2000,
+   "RC1_MIN": 1000,
+   "RC1_TRIM": 1500,
+   "RC2_MAX": 2000,
+   "RC2_MIN": 1000,
+   "RC2_TRIM": 1500,
+   "RC3_MAX": 2000,
+   "RC3_MIN": 1000,
+   "RC3_TRIM": 1500,
+   "RC4_MAX": 2000,
+   "RC4_MIN": 1000,
+   "RC4_TRIM": 1500,
+   "RC5_MAX": 2000,
+   "RC5_MIN": 1000,
+   "RC5_TRIM": 1500,
+   "RC6_MAX": 2000,
+   "RC6_MIN": 1000,
+   "RC6_TRIM": 1500,
+   "RC7_MAX": 2000,
+   "RC7_MIN": 1000,
+   "RC7_OPTION": 7,
+   "RC7_TRIM": 1500,
+   "RC8_MAX": 2000,
+   "RC8_MIN": 1000,
+   "RC8_TRIM": 1500,
+   "FLTMODE1": 7,
+   "FLTMODE2": 9,
+   "FLTMODE3": 6,
+   "FLTMODE4": 3,
+   "FLTMODE5": 5,
+   "FLTMODE6": 0,
+   "SIM_BARO_RND": 0,
+   "INS_ACCOFFS_X": 0.001,
+   "INS_ACCOFFS_Y": 0.001,
+   "INS_ACCOFFS_Z": 0.001,
+   "INS_ACCSCAL_X": 1.001,
+   "INS_ACCSCAL_Y": 1.001,
+   "INS_ACCSCAL_Z": 1.001,
+   "INS_ACC2OFFS_X": 0.001,
+   "INS_ACC2OFFS_Y": 0.001,
+   "INS_ACC2OFFS_Z": 0.001,
+   "INS_ACC2SCAL_X": 1.001,
+   "INS_ACC2SCAL_Y": 1.001,
+   "INS_ACC2SCAL_Z": 1.001,
+   "INS_ACC3OFFS_X": 0,
+   "INS_ACC3OFFS_Y": 0,
+   "INS_ACC3OFFS_Z": 0,
+   "INS_ACC3SCAL_X": 1,
+   "INS_ACC3SCAL_Y": 1,
+   "INS_ACC3SCAL_Z": 1,
+   "MOT_THST_EXPO": 0.65,
+   "MOT_THST_HOVER": 0.39,
+   "MOT_BAT_VOLT_MIN": 9.6,
+   "MOT_BAT_VOLT_MAX": 12.8
+  },
+  "plane": {
+   "EK2_ENABLE": 1,
+   "BATT_MONITOR": 4,
+   "LOG_BITMASK": 65535,
+   "AIRSPEED_CRUISE": 22,
+   "PTCH_TRIM_DEG": 0,
+   "TRIM_THROTTLE": 50,
+   "PTCH_LIM_MIN_DEG": -20,
+   "PTCH_LIM_MAX_DEG": 25,
+   "ROLL_LIMIT_DEG": 65,
+   "LAND_PITCH_DEG": 1,
+   "LAND_FLARE_SEC": 3,
+   "LAND_DISARMDELAY": 3,
+   "ARSPD_USE": 1,
+   "AIRSPEED_MAX": 30,
+   "AIRSPEED_MIN": 10,
+   "KFF_RDDRMIX": 0.5,
+   "THR_MAX": 100,
+   "RC1_MAX": 2000,
+   "RC1_MIN": 1000,
+   "RC1_TRIM": 1500,
+   "RC2_MAX": 2000,
+   "RC2_MIN": 1000,
+   "RC2_TRIM": 1500,
+   "RC3_MAX": 2000,
+   "RC3_MIN": 1000,
+   "SERVO3_MIN": 1000,
+   "SERVO3_MAX": 2000,
+   "RC3_TRIM": 1000,
+   "RC4_MAX": 2000,
+   "RC4_MIN": 1000,
+   "RC4_TRIM": 1500,
+   "RC5_MAX": 2000,
+   "RC5_MIN": 1000,
+   "RC5_TRIM": 1500,
+   "RC6_MAX": 2000,
+   "RC6_MIN": 1000,
+   "RC6_TRIM": 1500,
+   "RC7_MAX": 2000,
+   "RC7_MIN": 1000,
+   "RC7_TRIM": 1500,
+   "RC8_MAX": 2000,
+   "RC8_MIN": 1000,
+   "RC8_TRIM": 1500,
+   "FLTMODE1": 10,
+   "FLTMODE2": 11,
+   "FLTMODE3": 12,
+   "FLTMODE4": 5,
+   "FLTMODE5": 2,
+   "FLTMODE6": 0,
+   "FLTMODE_CH": 8,
+   "WP_LOITER_RAD": 80,
+   "WP_RADIUS": 50,
+   "RLL2SRV_RMAX": 90,
+   "RLL2SRV_TCONST": 0.25,
+   "RLL_RATE_D": 0.01743,
+   "RLL_RATE_FF": 0.237212,
+   "RLL_RATE_I": 0.25,
+   "RLL_RATE_P": 0.3,
+   "PTCH2SRV_RMAX_DN": 90,
+   "PTCH2SRV_RMAX_UP": 90,
+   "PTCH2SRV_TCONST": 0.25,
+   "PTCH_RATE_D": 0.007265,
+   "PTCH_RATE_FF": 0.595723,
+   "PTCH_RATE_I": 0.11,
+   "PTCH_RATE_P": 0.15,
+   "PTCH2SRV_RLL": 1,
+   "NAVL1_PERIOD": 15,
+   "ACRO_LOCKING": 1,
+   "INS_ACCOFFS_X": 0.001,
+   "INS_ACCOFFS_Y": 0.001,
+   "INS_ACCOFFS_Z": 0.001,
+   "INS_ACCSCAL_X": 1.001,
+   "INS_ACCSCAL_Y": 1.001,
+   "INS_ACCSCAL_Z": 1.001,
+   "INS_ACC2OFFS_X": 0.001,
+   "INS_ACC2OFFS_Y": 0.001,
+   "INS_ACC2OFFS_Z": 0.001,
+   "INS_ACC2SCAL_X": 1.001,
+   "INS_ACC2SCAL_Y": 1.001,
+   "INS_ACC2SCAL_Z": 1.001,
+   "INS_GYR_CAL": 0
+  }
+ },
+ "models": [
+  {
+   "vehicle": "copter",
+   "id": "+",
+   "model": "+",
+   "label": "Quad +",
+   "group": "Quad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 1,
+    "FRAME_TYPE": 0
+   },
+   "motors": 4,
+   "motor_layout": [
+    [
+     90,
+     1
+    ],
+    [
+     -90,
+     1
+    ],
+    [
+     0,
+     -1
+    ],
+    [
+     180,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "x",
+   "model": "x",
+   "label": "Quad X",
+   "group": "Quad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 1,
+    "FRAME_TYPE": 1
+   },
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     135,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "bfx",
+   "model": "bfx",
+   "label": "Quad BF X",
+   "group": "Quad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 1,
+    "FRAME_TYPE": 12
+   },
+   "motors": 4,
+   "motor_layout": [
+    [
+     135,
+     -1
+    ],
+    [
+     45,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "djix",
+   "model": "djix",
+   "label": "Quad DJI X",
+   "group": "Quad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 1,
+    "FRAME_TYPE": 13
+   },
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     135,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "cwx",
+   "model": "cwx",
+   "label": "Quad CW X",
+   "group": "Quad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 1,
+    "FRAME_TYPE": 14
+   },
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "hexa",
+   "model": "hexa",
+   "label": "Hexa +",
+   "group": "Hexa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 2,
+    "FRAME_TYPE": 0
+   },
+   "motors": 6,
+   "motor_layout": [
+    [
+     0,
+     -1
+    ],
+    [
+     180,
+     1
+    ],
+    [
+     -120,
+     -1
+    ],
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     1
+    ],
+    [
+     120,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "hexax",
+   "model": "hexax",
+   "label": "Hexa X",
+   "group": "Hexa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 2,
+    "FRAME_TYPE": 1
+   },
+   "motors": 6,
+   "motor_layout": [
+    [
+     90,
+     -1
+    ],
+    [
+     -90,
+     1
+    ],
+    [
+     -30,
+     -1
+    ],
+    [
+     150,
+     1
+    ],
+    [
+     30,
+     1
+    ],
+    [
+     -150,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "hexa-cwx",
+   "model": "hexa-cwx",
+   "label": "Hexa CW X",
+   "group": "Hexa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 2,
+    "FRAME_TYPE": 14
+   },
+   "motors": 6,
+   "motor_layout": [
+    [
+     30,
+     1
+    ],
+    [
+     90,
+     -1
+    ],
+    [
+     150,
+     1
+    ],
+    [
+     -150,
+     -1
+    ],
+    [
+     -90,
+     1
+    ],
+    [
+     -30,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "hexa-dji",
+   "model": "hexa-dji",
+   "label": "Hexa DJI X",
+   "group": "Hexa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 2,
+    "FRAME_TYPE": 13
+   },
+   "motors": 6,
+   "motor_layout": [
+    [
+     30,
+     1
+    ],
+    [
+     -30,
+     -1
+    ],
+    [
+     -90,
+     1
+    ],
+    [
+     -150,
+     -1
+    ],
+    [
+     150,
+     1
+    ],
+    [
+     90,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa-cwx",
+   "model": "octa-cwx",
+   "label": "Octa CW X",
+   "group": "Octa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 3,
+    "FRAME_TYPE": 14
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     22.5,
+     1
+    ],
+    [
+     67.5,
+     -1
+    ],
+    [
+     112.5,
+     1
+    ],
+    [
+     157.5,
+     -1
+    ],
+    [
+     -157.5,
+     1
+    ],
+    [
+     -112.5,
+     -1
+    ],
+    [
+     -67.5,
+     1
+    ],
+    [
+     -22.5,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa-quad-cwx",
+   "model": "octa-quad-cwx",
+   "label": "OctaQuad CW X",
+   "group": "OctaQuad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 4,
+    "FRAME_TYPE": 14,
+    "ATC_ACC_P_MAX": 1000,
+    "ATC_ACC_R_MAX": 1000,
+    "ATC_ACC_Y_MAX": 180,
+    "ATC_ANG_PIT_P": 10,
+    "ATC_ANG_RLL_P": 10,
+    "ATC_ANG_YAW_P": 6.545896,
+    "ATC_RAT_PIT_D": 0.002108911,
+    "ATC_RAT_PIT_I": 0.1170543,
+    "ATC_RAT_PIT_IMAX": 0.75,
+    "ATC_RAT_PIT_P": 0.1170543,
+    "ATC_RAT_RLL_D": 0.002219906,
+    "ATC_RAT_RLL_I": 0.1232151,
+    "ATC_RAT_RLL_IMAX": 1,
+    "ATC_RAT_RLL_P": 0.1232151,
+    "ATC_RAT_YAW_P": 0.04,
+    "ATC_RAT_YAW_I": 0.004,
+    "ATC_RATE_FF_ENAB": 1,
+    "ATC_RATE_P_MAX": 0,
+    "ATC_RATE_R_MAX": 0,
+    "ATC_RATE_Y_MAX": 0,
+    "MOT_THST_EXPO": 0,
+    "MOT_THST_HOVER": 0.4826759,
+    "MOT_YAW_HEADROOM": 300
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     45,
+     -1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     135,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -135,
+     -1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     -45,
+     1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa-quad",
+   "model": "octa-quad",
+   "label": "OctaQuad +",
+   "group": "OctaQuad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 4,
+    "FRAME_TYPE": 0,
+    "ATC_ACC_P_MAX": 1000,
+    "ATC_ACC_R_MAX": 1000,
+    "ATC_ACC_Y_MAX": 180,
+    "ATC_ANG_PIT_P": 10,
+    "ATC_ANG_RLL_P": 10,
+    "ATC_ANG_YAW_P": 6.545896,
+    "ATC_RAT_PIT_D": 0.002108911,
+    "ATC_RAT_PIT_I": 0.1170543,
+    "ATC_RAT_PIT_IMAX": 0.75,
+    "ATC_RAT_PIT_P": 0.1170543,
+    "ATC_RAT_RLL_D": 0.002219906,
+    "ATC_RAT_RLL_I": 0.1232151,
+    "ATC_RAT_RLL_IMAX": 1,
+    "ATC_RAT_RLL_P": 0.1232151,
+    "ATC_RAT_YAW_P": 0.04,
+    "ATC_RAT_YAW_I": 0.004,
+    "ATC_RATE_FF_ENAB": 1,
+    "ATC_RATE_P_MAX": 0,
+    "ATC_RATE_R_MAX": 0,
+    "ATC_RATE_Y_MAX": 0,
+    "MOT_THST_EXPO": 0,
+    "MOT_THST_HOVER": 0.4826759,
+    "MOT_YAW_HEADROOM": 300
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     -45,
+     1
+    ],
+    [
+     45,
+     -1
+    ],
+    [
+     135,
+     1
+    ],
+    [
+     -135,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa-quad-cor",
+   "model": "octa-quad-cor",
+   "label": "OctaQuad X co-rotating",
+   "group": "OctaQuad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 4,
+    "FRAME_TYPE": 20,
+    "ATC_ACC_P_MAX": 1000,
+    "ATC_ACC_R_MAX": 1000,
+    "ATC_ACC_Y_MAX": 180,
+    "ATC_ANG_PIT_P": 10,
+    "ATC_ANG_RLL_P": 10,
+    "ATC_ANG_YAW_P": 6.545896,
+    "ATC_RAT_PIT_D": 0.0005,
+    "ATC_RAT_PIT_D_FF": 0,
+    "ATC_RAT_PIT_FF": 0,
+    "ATC_RAT_PIT_FLTD": 20,
+    "ATC_RAT_PIT_FLTE": 0,
+    "ATC_RAT_PIT_FLTT": 20,
+    "ATC_RAT_PIT_I": 0.104851,
+    "ATC_RAT_PIT_IMAX": 0.75,
+    "ATC_RAT_PIT_P": 0.104851,
+    "ATC_RAT_RLL_D": 0.0005,
+    "ATC_RAT_RLL_D_FF": 0,
+    "ATC_RAT_RLL_FF": 0,
+    "ATC_RAT_RLL_FLTD": 20,
+    "ATC_RAT_RLL_FLTE": 0,
+    "ATC_RAT_RLL_FLTT": 20,
+    "ATC_RAT_RLL_I": 0.104851,
+    "ATC_RAT_RLL_IMAX": 1,
+    "ATC_RAT_RLL_P": 0.104851,
+    "ATC_RAT_YAW_D": 0,
+    "ATC_RAT_YAW_D_FF": 0,
+    "ATC_RAT_YAW_FF": 0,
+    "ATC_RAT_YAW_FLTD": 20,
+    "ATC_RAT_YAW_FLTE": 1,
+    "ATC_RAT_YAW_FLTT": 20,
+    "ATC_RAT_YAW_I": 0.076034,
+    "ATC_RAT_YAW_IMAX": 0.5,
+    "ATC_RAT_YAW_P": 0.760343,
+    "ATC_RATE_FF_ENAB": 1,
+    "ATC_RATE_P_MAX": 0,
+    "ATC_RATE_R_MAX": 0,
+    "ATC_RATE_Y_MAX": 0,
+    "MOT_THST_EXPO": 0,
+    "MOT_THST_HOVER": 0.4826759,
+    "MOT_YAW_HEADROOM": 300
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     45,
+     1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     -135,
+     1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa-quad-cw-cor",
+   "model": "octa-quad-cw-cor",
+   "label": "OctaQuad CW X co-rotating",
+   "group": "OctaQuad",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 4,
+    "FRAME_TYPE": 21,
+    "ATC_ACC_P_MAX": 1000,
+    "ATC_ACC_R_MAX": 1000,
+    "ATC_ACC_Y_MAX": 180,
+    "ATC_ANG_PIT_P": 10,
+    "ATC_ANG_RLL_P": 10,
+    "ATC_ANG_YAW_P": 6.545896,
+    "ATC_RAT_PIT_D": 0.0005,
+    "ATC_RAT_PIT_D_FF": 0,
+    "ATC_RAT_PIT_FF": 0,
+    "ATC_RAT_PIT_FLTD": 20,
+    "ATC_RAT_PIT_FLTE": 0,
+    "ATC_RAT_PIT_FLTT": 20,
+    "ATC_RAT_PIT_I": 0.104851,
+    "ATC_RAT_PIT_IMAX": 0.75,
+    "ATC_RAT_PIT_P": 0.104851,
+    "ATC_RAT_RLL_D": 0.0005,
+    "ATC_RAT_RLL_D_FF": 0,
+    "ATC_RAT_RLL_FF": 0,
+    "ATC_RAT_RLL_FLTD": 20,
+    "ATC_RAT_RLL_FLTE": 0,
+    "ATC_RAT_RLL_FLTT": 20,
+    "ATC_RAT_RLL_I": 0.104851,
+    "ATC_RAT_RLL_IMAX": 1,
+    "ATC_RAT_RLL_P": 0.104851,
+    "ATC_RAT_YAW_D": 0,
+    "ATC_RAT_YAW_D_FF": 0,
+    "ATC_RAT_YAW_FF": 0,
+    "ATC_RAT_YAW_FLTD": 20,
+    "ATC_RAT_YAW_FLTE": 1,
+    "ATC_RAT_YAW_FLTT": 20,
+    "ATC_RAT_YAW_I": 0.076034,
+    "ATC_RAT_YAW_IMAX": 0.5,
+    "ATC_RAT_YAW_P": 0.760343,
+    "ATC_RATE_FF_ENAB": 1,
+    "ATC_RATE_P_MAX": 0,
+    "ATC_RATE_R_MAX": 0,
+    "ATC_RATE_Y_MAX": 0,
+    "MOT_THST_EXPO": 0,
+    "MOT_THST_HOVER": 0.4826759,
+    "MOT_YAW_HEADROOM": 300
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     45,
+     1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     135,
+     -1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     -45,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa",
+   "model": "octa",
+   "label": "Octa +",
+   "group": "Octa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 3,
+    "FRAME_TYPE": 0
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     0,
+     -1
+    ],
+    [
+     180,
+     -1
+    ],
+    [
+     45,
+     1
+    ],
+    [
+     135,
+     1
+    ],
+    [
+     -45,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -90,
+     -1
+    ],
+    [
+     90,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "octa-dji",
+   "model": "octa-dji",
+   "label": "Octa DJI X",
+   "group": "Octa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 3,
+    "FRAME_TYPE": 13
+   },
+   "motors": 8,
+   "motor_layout": [
+    [
+     22.5,
+     1
+    ],
+    [
+     -22.5,
+     -1
+    ],
+    [
+     -67.5,
+     1
+    ],
+    [
+     -112.5,
+     -1
+    ],
+    [
+     -157.5,
+     1
+    ],
+    [
+     157.5,
+     -1
+    ],
+    [
+     112.5,
+     1
+    ],
+    [
+     67.5,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "deca",
+   "model": "deca",
+   "label": "Deca +",
+   "group": "Deca",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 14,
+    "FRAME_TYPE": 0,
+    "ATC_RAT_YAW_P": 0.04,
+    "ATC_RAT_YAW_I": 0.004
+   },
+   "motors": 10,
+   "motor_layout": [
+    [
+     0,
+     1
+    ],
+    [
+     36,
+     -1
+    ],
+    [
+     72,
+     1
+    ],
+    [
+     108,
+     -1
+    ],
+    [
+     144,
+     1
+    ],
+    [
+     180,
+     -1
+    ],
+    [
+     -144,
+     1
+    ],
+    [
+     -108,
+     -1
+    ],
+    [
+     -72,
+     1
+    ],
+    [
+     -36,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "deca-cwx",
+   "model": "deca-cwx",
+   "label": "Deca CW X",
+   "group": "Deca",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 14,
+    "FRAME_TYPE": 14,
+    "ATC_RAT_YAW_P": 0.04,
+    "ATC_RAT_YAW_I": 0.004
+   },
+   "motors": 10,
+   "motor_layout": [
+    [
+     0,
+     1
+    ],
+    [
+     36,
+     -1
+    ],
+    [
+     72,
+     1
+    ],
+    [
+     108,
+     -1
+    ],
+    [
+     144,
+     1
+    ],
+    [
+     180,
+     -1
+    ],
+    [
+     -144,
+     1
+    ],
+    [
+     -108,
+     -1
+    ],
+    [
+     -72,
+     1
+    ],
+    [
+     -36,
+     -1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "tri",
+   "model": "tri",
+   "label": "Tri",
+   "group": "Tri",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 7,
+    "FRAME_TYPE": 0,
+    "SERVO7_MIN": 1000,
+    "SERVO7_MAX": 2000,
+    "SERVO7_TRIM": 1500,
+    "ATC_RAT_YAW_FLTE": 5,
+    "MOT_YAW_SV_ANGLE": 60
+   },
+   "motors": 3,
+   "motor_layout": [
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     -1
+    ],
+    [
+     180,
+     1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "y6",
+   "model": "y6",
+   "label": "Y6",
+   "group": "Y6",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 5,
+    "FRAME_TYPE": 0
+   },
+   "motors": 6,
+   "motor_layout": [
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     -1
+    ],
+    [
+     -60,
+     1
+    ],
+    [
+     180,
+     -1
+    ],
+    [
+     60,
+     -1
+    ],
+    [
+     180,
+     1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "dodeca-hexa",
+   "model": "dodeca-hexa",
+   "label": "Dodeca-Hexa +",
+   "group": "Dodeca-Hexa",
+   "base": "copter",
+   "params": {
+    "FRAME_CLASS": 12,
+    "FRAME_TYPE": 0,
+    "ATC_RAT_YAW_P": 0.04,
+    "ATC_RAT_YAW_I": 0.004
+   },
+   "motors": 12,
+   "motor_layout": [
+    [
+     30,
+     1
+    ],
+    [
+     30,
+     -1
+    ],
+    [
+     90,
+     -1
+    ],
+    [
+     90,
+     1
+    ],
+    [
+     150,
+     1
+    ],
+    [
+     150,
+     -1
+    ],
+    [
+     -150,
+     -1
+    ],
+    [
+     -150,
+     1
+    ],
+    [
+     -90,
+     1
+    ],
+    [
+     -90,
+     -1
+    ],
+    [
+     -30,
+     -1
+    ],
+    [
+     -30,
+     1
+    ]
+   ],
+   "frame_json": true
+  },
+  {
+   "vehicle": "copter",
+   "id": "singlecopter",
+   "model": "singlecopter",
+   "label": "Single",
+   "group": "Single",
+   "base": null,
+   "params": {
+    "FRAME_CLASS": 8,
+    "FRAME_TYPE": 0,
+    "BATT_MONITOR": 4,
+    "COMPASS_OFS2_X": 5,
+    "COMPASS_OFS2_Y": 13,
+    "COMPASS_OFS2_Z": -18,
+    "COMPASS_OFS3_X": 1,
+    "COMPASS_OFS3_Y": 1,
+    "COMPASS_OFS3_Z": 1,
+    "COMPASS_OFS_X": 2.8749,
+    "COMPASS_OFS_Y": -21.8262,
+    "COMPASS_OFS_Z": -21.8422,
+    "FLTMODE1": 7,
+    "FLTMODE2": 9,
+    "FLTMODE3": 6,
+    "FLTMODE4": 3,
+    "FLTMODE5": 5,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACC3OFFS_X": 0,
+    "INS_ACC3OFFS_Y": 0,
+    "INS_ACC3OFFS_Z": 0,
+    "INS_ACC3SCAL_X": 1,
+    "INS_ACC3SCAL_Y": 1,
+    "INS_ACC3SCAL_Z": 1,
+    "RC1_MAX": 2000,
+    "RC1_MIN": 1000,
+    "RC1_TRIM": 1500,
+    "RC2_MAX": 2000,
+    "RC2_MIN": 1000,
+    "RC2_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "RC3_TRIM": 1500,
+    "RC4_MAX": 2000,
+    "RC4_MIN": 1000,
+    "RC4_TRIM": 1500,
+    "RC5_MAX": 2000,
+    "RC5_MIN": 1000,
+    "RC5_TRIM": 1500,
+    "RC6_MAX": 2000,
+    "RC6_MIN": 1000,
+    "RC6_TRIM": 1500,
+    "RC7_MAX": 2000,
+    "RC7_MIN": 1000,
+    "RC7_TRIM": 1500,
+    "RC8_MAX": 2000,
+    "RC8_MIN": 1000,
+    "RC8_TRIM": 1500,
+    "ATC_RATE_FF_ENAB": 1,
+    "ATC_RAT_PIT_D": 0.2,
+    "ATC_RAT_PIT_FLTD": 20,
+    "ATC_RAT_PIT_I": 2,
+    "ATC_RAT_PIT_IMAX": 1,
+    "ATC_RAT_PIT_P": 2,
+    "ATC_RAT_RLL_D": 0.2,
+    "ATC_RAT_RLL_FLTD": 20,
+    "ATC_RAT_RLL_I": 2,
+    "ATC_RAT_RLL_IMAX": 1,
+    "ATC_RAT_RLL_P": 2,
+    "ATC_RAT_YAW_D": 0,
+    "ATC_RAT_YAW_FLTE": 5,
+    "ATC_RAT_YAW_I": 0.139709,
+    "ATC_RAT_YAW_IMAX": 0.222,
+    "ATC_RAT_YAW_P": 1.397085,
+    "SERVO5_MIN": 1000,
+    "SERVO5_MAX": 2000,
+    "SERVO6_MIN": 1000,
+    "SERVO6_MAX": 2000
+   },
+   "motors": null,
+   "motor_layout": null,
+   "frame_json": false
+  },
+  {
+   "vehicle": "copter",
+   "id": "coaxcopter",
+   "model": "coaxcopter",
+   "label": "Coax",
+   "group": "Coax",
+   "base": null,
+   "params": {
+    "FRAME_CLASS": 9,
+    "FRAME_TYPE": 0,
+    "BATT_MONITOR": 4,
+    "COMPASS_OFS2_X": 5,
+    "COMPASS_OFS2_Y": 13,
+    "COMPASS_OFS2_Z": -18,
+    "COMPASS_OFS3_X": 1,
+    "COMPASS_OFS3_Y": 1,
+    "COMPASS_OFS3_Z": 1,
+    "COMPASS_OFS_X": 2.8749,
+    "COMPASS_OFS_Y": -21.8262,
+    "COMPASS_OFS_Z": -21.8422,
+    "FLTMODE1": 7,
+    "FLTMODE2": 9,
+    "FLTMODE3": 6,
+    "FLTMODE4": 3,
+    "FLTMODE5": 5,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACC3OFFS_X": 0,
+    "INS_ACC3OFFS_Y": 0,
+    "INS_ACC3OFFS_Z": 0,
+    "INS_ACC3SCAL_X": 1,
+    "INS_ACC3SCAL_Y": 1,
+    "INS_ACC3SCAL_Z": 1,
+    "RC1_MAX": 2000,
+    "RC1_MIN": 1000,
+    "RC1_TRIM": 1500,
+    "RC2_MAX": 2000,
+    "RC2_MIN": 1000,
+    "RC2_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "RC3_TRIM": 1500,
+    "RC4_MAX": 2000,
+    "RC4_MIN": 1000,
+    "RC4_TRIM": 1500,
+    "RC5_MAX": 2000,
+    "RC5_MIN": 1000,
+    "RC5_TRIM": 1500,
+    "RC6_MAX": 2000,
+    "RC6_MIN": 1000,
+    "RC6_TRIM": 1500,
+    "RC7_MAX": 2000,
+    "RC7_MIN": 1000,
+    "RC7_TRIM": 1500,
+    "RC8_MAX": 2000,
+    "RC8_MIN": 1000,
+    "RC8_TRIM": 1500,
+    "ATC_RATE_FF_ENAB": 1,
+    "ATC_RAT_PIT_D": 0.2,
+    "ATC_RAT_PIT_FLTD": 20,
+    "ATC_RAT_PIT_I": 2,
+    "ATC_RAT_PIT_IMAX": 1,
+    "ATC_RAT_PIT_P": 2,
+    "ATC_RAT_RLL_D": 0.2,
+    "ATC_RAT_RLL_FLTD": 20,
+    "ATC_RAT_RLL_I": 2,
+    "ATC_RAT_RLL_IMAX": 1,
+    "ATC_RAT_RLL_P": 2,
+    "ATC_RAT_YAW_D": 0,
+    "ATC_RAT_YAW_FLTE": 5,
+    "ATC_RAT_YAW_I": 0.139709,
+    "ATC_RAT_YAW_IMAX": 0.222,
+    "ATC_RAT_YAW_P": 1.397085,
+    "SERVO5_MIN": 1000,
+    "SERVO5_MAX": 2000,
+    "SERVO6_MIN": 1000,
+    "SERVO6_MAX": 2000
+   },
+   "motors": null,
+   "motor_layout": null,
+   "frame_json": false
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane",
+   "model": "plane",
+   "label": "Conventional",
+   "group": "Plane",
+   "base": "plane",
+   "params": {},
+   "layout": "conventional",
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-elevon",
+   "model": "plane-elevon",
+   "label": "Flying wing",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "SERVO1_FUNCTION": 78,
+    "SERVO2_FUNCTION": 77,
+    "SERVO1_REVERSED": 1,
+    "SERVO2_REVERSED": 1,
+    "SERVO4_FUNCTION": 0
+   },
+   "layout": "wing",
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-vtail",
+   "model": "plane-vtail",
+   "label": "V-tail",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "SERVO2_FUNCTION": 80,
+    "SERVO4_FUNCTION": 79,
+    "SERVO2_REVERSED": 1
+   },
+   "layout": "vtail",
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-dspoilers",
+   "model": "plane-dspoilers",
+   "label": "Differential spoilers",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "SERVO1_FUNCTION": 16,
+    "SERVO2_FUNCTION": 17,
+    "SERVO4_FUNCTION": 86,
+    "SERVO5_FUNCTION": 87
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-elevrev",
+   "model": "plane-elevrev",
+   "label": "Reversed pitch and yaw",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "SERVO2_REVERSED": 1,
+    "SERVO4_REVERSED": 1,
+    "RC2_REVERSED": 1,
+    "RC4_REVERSED": 1
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-redundant",
+   "model": "plane-redundant",
+   "label": "Redundant surfaces",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "RC2_REVERSED": 1,
+    "RC4_REVERSED": 1,
+    "SERVO2_REVERSED": 0,
+    "SERVO9_FUNCTION": 4,
+    "SERVO10_FUNCTION": 19,
+    "SERVO12_FUNCTION": 21,
+    "SERVO12_REVERSED": 1
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-3d",
+   "model": "plane-3d",
+   "label": "3D aerobatic",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "RLL2SRV_RMAX": 75,
+    "RLL2SRV_ACCEL": 0,
+    "RLL_RATE_P": 0.253315,
+    "RLL_RATE_I": 0.039625,
+    "RLL_RATE_D": 0.005096,
+    "RLL_RATE_FF": 0.039625,
+    "RLL_RATE_FLTT": 3.183099,
+    "RLL_RATE_FLTD": 10,
+    "PTCH2SRV_TCONST": 0.75,
+    "PTCH2SRV_RMAX_UP": 75,
+    "PTCH2SRV_RMAX_DN": 75,
+    "PTCH2SRV_ACCEL": 0,
+    "PTCH_RATE_P": 0.361746,
+    "PTCH_RATE_I": 0.27131,
+    "PTCH_RATE_D": 0.007887,
+    "PTCH_RATE_FF": 0.063623,
+    "PTCH_RATE_FLTT": 2.122066,
+    "PTCH_RATE_FLTD": 10,
+    "YAW_RATE_ENABLE": 1,
+    "YAW_RATE_P": 0.6,
+    "YAW_RATE_I": 0.548437,
+    "YAW_RATE_D": 0.03,
+    "YAW_RATE_FF": 0.55,
+    "YAW_RATE_FLTT": 3.18,
+    "YAW_RATE_FLTD": 10,
+    "YAW_RATE_SMAX": 460,
+    "ACRO_ROLL_RATE": 360,
+    "ACRO_YAW_RATE": 60,
+    "ACRO_LOCKING": 2,
+    "AHRS_EKF_TYPE": 10,
+    "TRIM_THROTTLE": 30,
+    "NAVL1_PERIOD": 7,
+    "AIRSPEED_CRUISE": 24,
+    "AIRSPEED_MAX": 30,
+    "ROLL_LIMIT_DEG": 70,
+    "SCR_ENABLE": 1,
+    "SCR_HEAP_SIZE": 350000,
+    "SCR_VM_I_COUNT": 400000
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-jet",
+   "model": "plane-jet",
+   "label": "Jet (22 kg)",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "RTL_ALTITUDE": 200,
+    "AIRSPEED_MAX": 80,
+    "AIRSPEED_MIN": 25,
+    "FBWB_CLIMB_RATE": 5,
+    "LAND_FLARE_SEC": 2,
+    "PTCH_LIM_MAX_DEG": 20,
+    "PTCH_LIM_MIN_DEG": -25,
+    "ROLL_LIMIT_DEG": 70,
+    "NAVL1_PERIOD": 17,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_FF": 0.69,
+    "PTCH_RATE_I": 0.5,
+    "PTCH_RATE_P": 0.09,
+    "PTCH2SRV_RLL": 1.04,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_FF": 0.57,
+    "RLL_RATE_I": 0.5,
+    "RLL_RATE_P": 0.13,
+    "RLL2SRV_RMAX": 70,
+    "SCALING_SPEED": 40,
+    "TECS_CLMB_MAX": 15,
+    "TECS_LAND_ARSPD": 30,
+    "TECS_RLL2THR": 5,
+    "TECS_SINK_MAX": 8.5,
+    "TECS_SINK_MIN": 10,
+    "THR_SLEWRATE": 30,
+    "TKOFF_ROTATE_SPD": 20,
+    "TKOFF_THR_MAX": 100,
+    "AIRSPEED_CRUISE": 40,
+    "TRIM_THROTTLE": 36,
+    "WP_LOITER_RAD": 180,
+    "WP_RADIUS": 140,
+    "PTCH_RATE_IMAX": 0.666667,
+    "RLL_RATE_IMAX": 0.666667
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-ice",
+   "model": "plane-ice",
+   "label": "Combustion engine",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "ICE_ENABLE": 1,
+    "ICE_RPM_CHAN": 1,
+    "ICE_RPM_THRESH": 50,
+    "SERVO13_FUNCTION": 67,
+    "SERVO14_FUNCTION": 69,
+    "RC11_OPTION": 179,
+    "RPM1_TYPE": 10,
+    "SERVO3_REVERSED": 1
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-soaring",
+   "model": "plane-soaring",
+   "label": "Soaring",
+   "group": "Plane",
+   "base": "plane",
+   "params": {
+    "AIRSPEED_MAX": 20,
+    "AIRSPEED_MIN": 8,
+    "FLIGHT_OPTIONS": 2,
+    "PTCH_RATE_I": 0.15,
+    "PTCH_RATE_IMAX": 0.888889,
+    "RC7_OPTION": 88,
+    "SIM_THML_SCENARI": 1,
+    "SOAR_ALT_CUTOFF": 150,
+    "SOAR_ALT_MAX": 350,
+    "SOAR_ALT_MIN": 50,
+    "SOAR_DIST_AHEAD": 5,
+    "SOAR_ENABLE": 1,
+    "SOAR_MIN_CRSE_S": 10,
+    "SOAR_MIN_THML_S": 20,
+    "SOAR_POLAR_B": 0.045,
+    "SOAR_POLAR_CD0": 0.05,
+    "SOAR_POLAR_K": 71.1,
+    "SOAR_Q1": 0.001,
+    "SOAR_Q2": 0.1,
+    "SOAR_R": 0.2,
+    "SOAR_VSPEED": 0.7,
+    "TECS_SPDWEIGHT": 2,
+    "AIRSPEED_CRUISE": 9,
+    "NAVL1_LIM_BANK": 60,
+    "NAVL1_PERIOD": 10,
+    "PTCH_RATE_FF": 0.385,
+    "PTCH_RATE_P": 0.04,
+    "PTCH_RATE_D": 0
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "plane-tailsitter",
+   "model": "plane-tailsitter",
+   "label": "Tailsitter",
+   "group": "Plane",
+   "base": null,
+   "params": {
+    "BATT_MONITOR": 4,
+    "AIRSPEED_CRUISE": 22,
+    "TRIM_THROTTLE": 50,
+    "PTCH_LIM_MIN_DEG": -20,
+    "PTCH_LIM_MAX_DEG": 25,
+    "ROLL_LIMIT_DEG": 65,
+    "ARSPD_USE": 1,
+    "AIRSPEED_MAX": 30,
+    "AIRSPEED_MIN": 10,
+    "THR_MAX": 100,
+    "KFF_RDDRMIX": 1,
+    "RC1_MAX": 2000,
+    "RC1_MIN": 1000,
+    "RC1_TRIM": 1500,
+    "RC2_MAX": 2000,
+    "RC2_MIN": 1000,
+    "RC2_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "RC3_TRIM": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RC4_MAX": 2000,
+    "RC4_MIN": 1000,
+    "RC4_TRIM": 1500,
+    "RC5_MAX": 2000,
+    "RC5_MIN": 1000,
+    "RC5_TRIM": 1500,
+    "RC6_MAX": 2000,
+    "RC6_MIN": 1000,
+    "RC6_TRIM": 1500,
+    "RC7_MAX": 2000,
+    "RC7_MIN": 1000,
+    "RC7_TRIM": 1500,
+    "RC8_MAX": 2000,
+    "RC8_MIN": 1000,
+    "RC8_TRIM": 1500,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 2,
+    "FLTMODE6": 0,
+    "FLTMODE_CH": 8,
+    "WP_LOITER_RAD": 80,
+    "WP_RADIUS": 50,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.15,
+    "RLL_RATE_P": 0.2,
+    "RLL2SRV_RMAX": 0,
+    "RLL2SRV_TCONST": 0.5,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.15,
+    "PTCH_RATE_P": 0.2,
+    "PTCH2SRV_RLL": 1,
+    "NAVL1_PERIOD": 15,
+    "ACRO_LOCKING": 1,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "Q_ENABLE": 1,
+    "Q_FRAME_CLASS": 10,
+    "PTCH_RATE_FF": 0.975,
+    "PTCH_RATE_IMAX": 0.666667,
+    "RLL_RATE_FF": 0.975,
+    "RLL_RATE_IMAX": 0.666667
+   },
+   "frame_json": false,
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "glider",
+   "model": "glider",
+   "label": "Glider (balloon drop)",
+   "group": "Plane",
+   "base": null,
+   "params": {
+    "THR_MAX": 0,
+    "THR_FAILSAFE": 2,
+    "STALL_PREVENTION": 0,
+    "RTL_RADIUS": 175,
+    "WP_RADIUS": 90,
+    "KFF_RDDRMIX": 0.07,
+    "PTCH_LIM_MAX_DEG": 10,
+    "PTCH_LIM_MIN_DEG": -15,
+    "ROLL_LIMIT_DEG": 30,
+    "RLL_RATE_FF": 0.6,
+    "RLL_RATE_P": 0.5,
+    "RLL_RATE_I": 0.14,
+    "RLL_RATE_D": 0.01,
+    "RLL_RATE_IMAX": 0.67,
+    "RLL2SRV_TCONST": 0.7,
+    "RLL2SRV_RMAX": 30,
+    "PTCH_RATE_FF": 0.5,
+    "PTCH_RATE_P": 0.3,
+    "PTCH_RATE_I": 0.9,
+    "PTCH_RATE_D": 0.01,
+    "PTCH_RATE_IMAX": 0.67,
+    "PTCH2SRV_TCONST": 0.45,
+    "PTCH2SRV_RMAX_UP": 75,
+    "PTCH2SRV_RMAX_DN": 75,
+    "AIRSPEED_CRUISE": 38,
+    "AIRSPEED_MIN": 17,
+    "AIRSPEED_MAX": 45,
+    "ARSPD_USE": 1,
+    "HOME_RESET_ALT": -1,
+    "TECS_INTEG_GAIN": 0.25,
+    "TECS_SPDWEIGHT": 1.7,
+    "TECS_PTCH_DAMP": 0.6,
+    "TECS_SINK_MAX": 8.5,
+    "TECS_PITCH_MAX": 10,
+    "TECS_PITCH_MIN": -15,
+    "TECS_OPTIONS": 3,
+    "TECS_PTCH_FF_V0": 25,
+    "TECS_HDEM_TCONST": 2,
+    "NAVL1_PERIOD": 20,
+    "NAVL1_LIM_BANK": 30,
+    "SCHED_LOOP_RATE": 200,
+    "WP_LOITER_RAD": 230,
+    "CHUTE_ENABLED": 1,
+    "CHUTE_TYPE": 10,
+    "CHUTE_SERVO_ON": 1900,
+    "CHUTE_OPTIONS": 1,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "SIM_SERVO_SPEED": 0.11,
+    "SIM_SERVO_DELAY": 0.01,
+    "SIM_SERVO_FILTER": 10,
+    "SIM_GLD_BLN_BRST": 50000,
+    "SERVO1_MIN": 1000,
+    "SERVO1_MAX": 2000,
+    "SERVO1_FUNCTION": 0,
+    "SERVO2_FUNCTION": 4,
+    "SERVO3_TRIM": 1460,
+    "SERVO3_REVERSED": 1,
+    "SERVO3_FUNCTION": 19,
+    "SERVO4_REVERSED": 1,
+    "SERVO5_FUNCTION": 4,
+    "SERVO6_FUNCTION": 56,
+    "SERVO9_FUNCTION": 27
+   },
+   "frame_json": false,
+   "aero_json": false,
+   "options": false
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane",
+   "model": "quadplane",
+   "label": "QuadPlane X",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741
+   },
+   "frame_json": true,
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     135,
+     -1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-tri",
+   "model": "quadplane-tri",
+   "label": "QuadPlane Tri",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "Q_FRAME_CLASS": 7
+   },
+   "frame_json": true,
+   "motors": 3,
+   "motor_layout": [
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     -1
+    ],
+    [
+     180,
+     1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-tilttri",
+   "model": "quadplane-tilttri",
+   "label": "Tilt-rotor Tri",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "Q_FRAME_CLASS": 7,
+    "SERVO3_FUNCTION": 0,
+    "Q_TILT_ENABLE": 1,
+    "Q_TILT_MASK": 3,
+    "Q_TILT_TYPE": 0,
+    "SERVO12_FUNCTION": 41,
+    "SERVO12_MIN": 1000,
+    "SERVO12_MAX": 2000
+   },
+   "frame_json": true,
+   "motors": 3,
+   "motor_layout": [
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     -1
+    ],
+    [
+     180,
+     1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-tilttrivec",
+   "model": "quadplane-tilttrivec",
+   "label": "Tilt-rotor Tri, vectored yaw",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0.016,
+    "PTCH_RATE_I": 0.933,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.574,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 6,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0.012,
+    "RLL_RATE_I": 0.218,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.74,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.126,
+    "Q_A_RAT_RLL_I": 0.126,
+    "Q_A_RAT_RLL_D": 0.003,
+    "Q_A_RAT_PIT_P": 0.12,
+    "Q_A_RAT_PIT_I": 0.12,
+    "Q_A_RAT_PIT_D": 0.0025,
+    "Q_A_RAT_YAW_P": 0.5,
+    "Q_A_RAT_YAW_I": 0.05,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 0.933,
+    "RLL_RATE_FF": 0.218,
+    "Q_FRAME_CLASS": 7,
+    "Q_TILT_ENABLE": 1,
+    "Q_TILT_MASK": 3,
+    "Q_TILT_TYPE": 2,
+    "Q_TILT_YAW_ANGLE": 10,
+    "SERVO3_FUNCTION": 0,
+    "SERVO12_FUNCTION": 76,
+    "SERVO12_MIN": 1000,
+    "SERVO12_MAX": 2000,
+    "SERVO13_FUNCTION": 75,
+    "SERVO13_MIN": 1000,
+    "SERVO13_MAX": 2000,
+    "Q_A_RAT_RLL_FLTT": 10,
+    "Q_A_RAT_PIT_FLTT": 10,
+    "Q_A_RAT_YAW_D": 0.01,
+    "Q_A_RAT_YAW_FLTT": 10,
+    "Q_A_RAT_YAW_FLTE": 0,
+    "Q_A_RAT_YAW_FLTD": 10,
+    "RLL2SRV_TCONST": 0.2,
+    "RLL2SRV_RMAX": 120,
+    "RLL_RATE_FLTT": 7.957,
+    "RLL_RATE_FLTD": 10,
+    "PTCH2SRV_TCONST": 0.3,
+    "PTCH2SRV_RMAX_UP": 120,
+    "PTCH2SRV_RMAX_DN": 120,
+    "PTCH_RATE_FLTT": 5.305,
+    "PTCH_RATE_FLTD": 10
+   },
+   "frame_json": true,
+   "motors": 3,
+   "motor_layout": [
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     -1
+    ],
+    [
+     180,
+     1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-tilthvec",
+   "model": "quadplane-tilthvec",
+   "label": "Tilt-rotor H, vectored yaw",
+   "group": "QuadPlane",
+   "base": "plane",
+   "params": {
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "Q_ENABLE": 1,
+    "Q_FRAME_CLASS": 1,
+    "Q_FRAME_TYPE": 3,
+    "Q_RTL_MODE": 1,
+    "Q_TILT_TYPE": 2,
+    "Q_TILT_YAW_ANGLE": 10,
+    "Q_TILT_MASK": 15,
+    "Q_VFWD_GAIN": 0.1,
+    "Q_A_ANGLE_MAX": 45,
+    "Q_ASSIST_SPEED": 6,
+    "SERVO12_FUNCTION": 76,
+    "SERVO13_FUNCTION": 75,
+    "SERVO12_MIN": 1000,
+    "SERVO12_MAX": 2000,
+    "SERVO13_MIN": 1000,
+    "SERVO13_MAX": 2000,
+    "Q_A_RAT_RLL_P": 0.15,
+    "Q_A_RAT_PIT_P": 0.15,
+    "Q_A_RAT_RLL_D": 0.002,
+    "Q_A_RAT_PIT_D": 0.002
+   },
+   "frame_json": true,
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     -1
+    ],
+    [
+     -135,
+     -1
+    ],
+    [
+     -45,
+     1
+    ],
+    [
+     135,
+     1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-tilt",
+   "model": "quadplane-tilt",
+   "label": "Tilt-rotor quad",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "Q_FRAME_CLASS": 1,
+    "Q_FRAME_TYPE": 1,
+    "Q_TILT_ENABLE": 1,
+    "Q_TILT_TYPE": 2,
+    "Q_TILT_YAW_ANGLE": 10,
+    "Q_TILT_MASK": 5,
+    "SERVO3_FUNCTION": 0,
+    "SERVO12_FUNCTION": 76,
+    "SERVO13_FUNCTION": 75,
+    "SERVO12_MIN": 1000,
+    "SERVO12_MAX": 2000,
+    "SERVO13_MIN": 1000,
+    "SERVO13_MAX": 2000
+   },
+   "frame_json": true,
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     135,
+     -1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-cl84",
+   "model": "quadplane-cl84",
+   "label": "Tilt-wing CL-84",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "Q_FRAME_CLASS": 7,
+    "Q_TILT_ENABLE": 1,
+    "Q_TILT_MASK": 3,
+    "Q_TILT_TYPE": 1,
+    "Q_TILT_RATE_DN": 12.85,
+    "Q_TILT_RATE_UP": 12.85,
+    "SERVO12_FUNCTION": 41,
+    "SERVO12_MIN": 1000,
+    "SERVO12_MAX": 2000
+   },
+   "frame_json": true,
+   "motors": 3,
+   "motor_layout": [
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     -1
+    ],
+    [
+     180,
+     1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-copter_tailsitter",
+   "model": "quadplane-copter_tailsitter",
+   "label": "Copter tailsitter",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.541613,
+    "Q_A_RAT_RLL_I": 0.541613,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.528246,
+    "Q_A_RAT_PIT_I": 0.528246,
+    "Q_A_RAT_PIT_D": 0.004973,
+    "Q_A_RAT_YAW_P": 0.391919,
+    "Q_A_RAT_YAW_I": 0.039192,
+    "Q_A_ANG_RLL_P": 3.455029,
+    "Q_A_ANG_PIT_P": 18,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "Q_FRAME_CLASS": 1,
+    "Q_FRAME_TYPE": 0,
+    "Q_TAILSIT_MOTMX": 3,
+    "Q_A_ACC_P_MAX": 2070.69,
+    "Q_A_ACC_R_MAX": 1178.85,
+    "Q_A_ACC_Y_MAX": 122.87,
+    "Q_A_ANGLE_BOOST": 1,
+    "Q_A_ANG_LIM_TC": 1,
+    "Q_A_ANG_YAW_P": 2.068653,
+    "Q_A_INPUT_TC": 0.2,
+    "Q_A_RATE_FF_ENAB": 1,
+    "Q_A_RATE_P_MAX": 0,
+    "Q_A_RATE_R_MAX": 0,
+    "Q_A_RATE_Y_MAX": 0,
+    "Q_A_RAT_PIT_FF": 0,
+    "Q_A_RAT_PIT_IMAX": 0.5,
+    "Q_A_RAT_RLL_FF": 0,
+    "Q_A_RAT_RLL_IMAX": 0.5,
+    "Q_A_RAT_YAW_D": 0,
+    "Q_A_RAT_YAW_FF": 0,
+    "Q_A_RAT_YAW_IMAX": 0.5,
+    "Q_TRANS_DECEL": 8,
+    "SIM_SONAR_ROT": 4,
+    "SIM_SONAR_SCALE": 10,
+    "RNGFND1_TYPE": 100,
+    "RNGFND1_PIN": 0,
+    "RNGFND1_SCALING": 10,
+    "RNGFND1_MIN": 0.1,
+    "RNGFND1_MAX": 50,
+    "RNGFND1_ORIENT": 12,
+    "RNGFND_LANDING": 1,
+    "RNGFND_LND_ORNT": 12
+   },
+   "frame_json": true,
+   "motors": 4,
+   "motor_layout": [
+    [
+     90,
+     1
+    ],
+    [
+     -90,
+     1
+    ],
+    [
+     0,
+     -1
+    ],
+    [
+     180,
+     -1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "quadplane-ice",
+   "model": "quadplane-ice",
+   "label": "QuadPlane, combustion engine",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "ICE_ENABLE": 1,
+    "ICE_RPM_CHAN": 1,
+    "ICE_RPM_THRESH": 50,
+    "SERVO13_FUNCTION": 67,
+    "SERVO14_FUNCTION": 69,
+    "RC11_OPTION": 179,
+    "RPM1_TYPE": 10,
+    "SERVO3_REVERSED": 1,
+    "Q_OPTIONS": 64
+   },
+   "frame_json": true,
+   "motors": 4,
+   "motor_layout": [
+    [
+     45,
+     1
+    ],
+    [
+     -135,
+     1
+    ],
+    [
+     -45,
+     -1
+    ],
+    [
+     135,
+     -1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  },
+  {
+   "vehicle": "plane",
+   "id": "firefly",
+   "model": "firefly",
+   "label": "Firefly tilt-rotor Y6",
+   "group": "QuadPlane",
+   "base": null,
+   "params": {
+    "ARMING_RUDDER": 2,
+    "AIRSPEED_MAX": 35,
+    "AIRSPEED_MIN": 13,
+    "ARSPD_USE": 1,
+    "AUTOTUNE_LEVEL": 8,
+    "COMPASS_OFS2_X": -0.420265,
+    "COMPASS_OFS2_Y": -0.726942,
+    "COMPASS_OFS2_Z": 6.665476,
+    "COMPASS_OFS3_X": -0.420265,
+    "COMPASS_OFS3_Y": -0.726942,
+    "COMPASS_OFS3_Z": 6.665476,
+    "COMPASS_OFS_X": -0.45357,
+    "COMPASS_OFS_Y": -0.585846,
+    "COMPASS_OFS_Z": 6.815743,
+    "EK3_ENABLE": 1,
+    "FBWB_CLIMB_RATE": 10,
+    "FLTMODE1": 10,
+    "FLTMODE2": 11,
+    "FLTMODE3": 12,
+    "FLTMODE4": 5,
+    "FLTMODE5": 19,
+    "FLTMODE6": 5,
+    "FLTMODE_CH": 5,
+    "INS_ACC2OFFS_X": 0.001,
+    "INS_ACC2OFFS_Y": 0.001,
+    "INS_ACC2OFFS_Z": 0.001,
+    "INS_ACC2SCAL_X": 1.001,
+    "INS_ACC2SCAL_Y": 1.001,
+    "INS_ACC2SCAL_Z": 1.001,
+    "INS_ACCOFFS_X": 0.001,
+    "INS_ACCOFFS_Y": 0.001,
+    "INS_ACCOFFS_Z": 0.001,
+    "INS_ACCSCAL_X": 1.001,
+    "INS_ACCSCAL_Y": 1.001,
+    "INS_ACCSCAL_Z": 1.001,
+    "INS_GYR_CAL": 0,
+    "KFF_RDDRMIX": 0.5,
+    "PTCH_LIM_MAX_DEG": 30,
+    "PTCH_LIM_MIN_DEG": -30,
+    "ROLL_LIMIT_DEG": 65,
+    "NAVL1_PERIOD": 14,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.2125,
+    "PTCH_RATE_IMAX": 0.888889,
+    "PTCH_RATE_P": 0.309954,
+    "PTCH2SRV_RLL": 1,
+    "Q_ASSIST_SPEED": 18,
+    "Q_ENABLE": 1,
+    "RALLY_INCL_HOME": 0,
+    "RALLY_LIMIT_KM": 5,
+    "RALLY_TOTAL": 0,
+    "RC1_DZ": 30,
+    "RC1_MAX": 1886,
+    "RC1_MIN": 1087,
+    "RC1_TRIM": 1500,
+    "RC3_MAX": 2000,
+    "RC3_MIN": 1000,
+    "SERVO3_MIN": 1000,
+    "SERVO3_MAX": 2000,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.2125,
+    "RLL_RATE_IMAX": 0.888889,
+    "RLL_RATE_P": 0.141009,
+    "SCHED_LOOP_RATE": 300,
+    "THR_MAX": 100,
+    "AIRSPEED_CRUISE": 25,
+    "LOG_BITMASK": 65534,
+    "Q_M_THST_EXPO": 0.65,
+    "Q_M_PWM_MIN": 1000,
+    "Q_M_PWM_MAX": 2000,
+    "Q_M_BAT_VOLT_MAX": 12.8,
+    "Q_M_BAT_VOLT_MIN": 9.6,
+    "Q_A_RAT_RLL_P": 0.108,
+    "Q_A_RAT_RLL_I": 0.108,
+    "Q_A_RAT_RLL_D": 0.001,
+    "Q_A_RAT_PIT_P": 0.103,
+    "Q_A_RAT_PIT_I": 0.103,
+    "Q_A_RAT_PIT_D": 0.001,
+    "Q_A_RAT_YAW_P": 0.2,
+    "Q_A_RAT_YAW_I": 0.02,
+    "Q_A_ANG_RLL_P": 6,
+    "Q_A_ANG_PIT_P": 6,
+    "RTL_ALTITUDE": 20,
+    "PTCH_RATE_FF": 1.407055,
+    "RLL_RATE_FF": 0.552741,
+    "Q_FRAME_CLASS": 5,
+    "Q_FRAME_TYPE": 11,
+    "Q_TILT_ENABLE": 1,
+    "Q_TILT_MASK": 54,
+    "Q_TILT_MAX": 60,
+    "Q_TILT_RATE_DN": 15,
+    "Q_VFWD_GAIN": 0.1,
+    "Q_WVANE_GAIN": 0.3,
+    "SERVO1_FUNCTION": 78,
+    "SERVO2_FUNCTION": 77,
+    "SERVO1_REVERSED": 1,
+    "SERVO2_REVERSED": 1,
+    "SERVO3_FUNCTION": 33,
+    "SERVO4_FUNCTION": 34,
+    "SERVO5_FUNCTION": 35,
+    "SERVO6_FUNCTION": 36,
+    "SERVO7_FUNCTION": 37,
+    "SERVO8_FUNCTION": 38,
+    "SERVO9_FUNCTION": 41,
+    "SERVO9_MIN": 1000,
+    "SERVO9_MAX": 2000
+   },
+   "frame_json": true,
+   "motors": 6,
+   "motor_layout": [
+    [
+     180,
+     1
+    ],
+    [
+     60,
+     1
+    ],
+    [
+     -60,
+     1
+    ],
+    [
+     180,
+     -1
+    ],
+    [
+     60,
+     -1
+    ],
+    [
+     -60,
+     -1
+    ]
+   ],
+   "aero_json": true,
+   "options": true
+  }
+ ],
+ "plane_options": [
+  {
+   "suffix": "-catapult",
+   "label": "Catapult launch",
+   "does": "Servo output 7 above 1700 µs fires the launcher: 15 m/s² forward for 2 s."
+  },
+  {
+   "suffix": "-bungee",
+   "label": "Bungee launch",
+   "does": "Servo output 7 above 1700 µs fires the launcher: 7 m/s² forward for 4 s."
+  },
+  {
+   "suffix": "-throw",
+   "label": "Hand launch",
+   "does": "Servo output 7 above 1700 µs fires the launcher: 25 m/s² forward for 0.4 s."
+  },
+  {
+   "suffix": "-heavy",
+   "label": "Heavy airframe (8 kg)",
+   "does": "The airframe weighs 8 kg."
+  },
+  {
+   "suffix": "-revthrust",
+   "label": "Reverse thrust",
+   "does": "Throttle output 3 runs both ways: below its trim the motor pushes backwards."
+  },
+  {
+   "suffix": "-steering",
+   "label": "Ground steering",
+   "does": "Servo output 5 steers the plane on the ground."
+  }
+ ],
+ "frame_fields": [
+  {
+   "key": "mass",
+   "label": "Mass",
+   "unit": "kg",
+   "def": 3,
+   "param": "SIM_FRM_MASS"
+  },
+  {
+   "key": "diagonal_size",
+   "label": "Motor-to-motor diagonal",
+   "unit": "m",
+   "def": 0.35,
+   "param": "SIM_FRM_DIAG_SZ"
+  },
+  {
+   "key": "refSpd",
+   "label": "Reference speed (drag test)",
+   "unit": "m/s",
+   "def": 15.08,
+   "param": "SIM_FRM_REF_SPD"
+  },
+  {
+   "key": "refAngle",
+   "label": "Reference tilt (drag test)",
+   "unit": "°",
+   "def": 45,
+   "param": "SIM_FRM_REF_ANG"
+  },
+  {
+   "key": "refVoltage",
+   "label": "Battery voltage at hover",
+   "unit": "V",
+   "def": 12.09,
+   "param": "SIM_FRM_REF_VOLT"
+  },
+  {
+   "key": "refCurrent",
+   "label": "Current at hover",
+   "unit": "A",
+   "def": 29.3,
+   "param": "SIM_FRM_REF_AMP"
+  },
+  {
+   "key": "refAlt",
+   "label": "Altitude of the reference test",
+   "unit": "m AMSL",
+   "def": 593,
+   "param": "SIM_FRM_REF_ALT"
+  },
+  {
+   "key": "maxVoltage",
+   "label": "Full pack voltage",
+   "unit": "V",
+   "def": 12.6,
+   "param": "SIM_FRM_BAT_VOLT"
+  },
+  {
+   "key": "battCapacityAh",
+   "label": "Battery capacity (0 unlimited)",
+   "unit": "Ah",
+   "def": 0,
+   "param": "SIM_FRM_BAT_CAP"
+  },
+  {
+   "key": "refBatRes",
+   "label": "Battery resistance",
+   "unit": "Ω",
+   "def": 0.01,
+   "param": "SIM_FRM_BAT_RES"
+  },
+  {
+   "key": "propExpo",
+   "label": "Thrust curve expo (MOT_THST_EXPO)",
+   "unit": "",
+   "def": 0.65,
+   "param": "SIM_FRM_EXPO"
+  },
+  {
+   "key": "refRotRate",
+   "label": "Yaw rate at full yaw",
+   "unit": "°/s",
+   "def": 120,
+   "param": "SIM_FRM_ROT_RATE"
+  },
+  {
+   "key": "hoverThrOut",
+   "label": "Hover throttle output",
+   "unit": "0..1",
+   "def": 0.39,
+   "param": "SIM_FRM_HOVR_THR"
+  },
+  {
+   "key": "pwmMin",
+   "label": "Motor PWM min",
+   "unit": "µs",
+   "def": 1000,
+   "param": "SIM_FRM_PWM_MIN"
+  },
+  {
+   "key": "pwmMax",
+   "label": "Motor PWM max",
+   "unit": "µs",
+   "def": 2000,
+   "param": "SIM_FRM_PWM_MAX"
+  },
+  {
+   "key": "spin_min",
+   "label": "Spin min",
+   "unit": "0..1",
+   "def": 0.15,
+   "param": "SIM_FRM_SPIN_MIN"
+  },
+  {
+   "key": "spin_max",
+   "label": "Spin max",
+   "unit": "0..1",
+   "def": 0.95,
+   "param": "SIM_FRM_SPIN_MAX"
+  },
+  {
+   "key": "slew_max",
+   "label": "Motor slew limit",
+   "unit": "%/s",
+   "def": 150,
+   "param": "SIM_FRM_SLEW_MAX"
+  },
+  {
+   "key": "disc_area",
+   "label": "Total rotor disc area",
+   "unit": "m²",
+   "def": 0.385,
+   "param": "SIM_FRM_DISCAREA"
+  },
+  {
+   "key": "mdrag_coef",
+   "label": "Momentum drag coefficient",
+   "unit": "",
+   "def": null,
+   "param": "SIM_FRM_MDRAG"
+  },
+  {
+   "key": "bbdrag_coef",
+   "label": "Bluff body drag scale",
+   "unit": "",
+   "def": null,
+   "param": "SIM_FRM_BBDRAG"
+  },
+  {
+   "key": "moment_inertia",
+   "label": "Moment of inertia x, y, z (0 estimates it from mass)",
+   "unit": "kg·m²",
+   "vector": true
+  },
+  {
+   "key": "num_motors",
+   "label": "Motor count",
+   "unit": ""
+  }
+ ],
+ "motor_fields": [
+  {
+   "key": "position",
+   "label": "Position x forward, y right, z down (0, 0, 0 keeps the frame's place)",
+   "unit": "m",
+   "vector": true
+  },
+  {
+   "key": "vector",
+   "label": "Thrust direction (0, 0, 0 is straight up)",
+   "unit": "",
+   "vector": true
+  },
+  {
+   "key": "yaw",
+   "label": "Yaw factor: -1 clockwise, 1 counter-clockwise (0 keeps the frame's)",
+   "unit": ""
+  }
+ ],
+ "aero_fields": [
+  {
+   "key": "s",
+   "label": "Wing area",
+   "unit": "m²",
+   "def": 0.45
+  },
+  {
+   "key": "b",
+   "label": "Wing span",
+   "unit": "m",
+   "def": 1.88
+  },
+  {
+   "key": "c",
+   "label": "Mean chord",
+   "unit": "m",
+   "def": 0.24
+  },
+  {
+   "key": "c_lift_0",
+   "label": "Lift at zero angle of attack",
+   "unit": "",
+   "def": 0.56
+  },
+  {
+   "key": "c_lift_deltae",
+   "label": "Lift per elevator",
+   "unit": "1/rad",
+   "def": 0
+  },
+  {
+   "key": "c_lift_a",
+   "label": "Lift slope",
+   "unit": "1/rad",
+   "def": 6.9
+  },
+  {
+   "key": "c_lift_q",
+   "label": "Lift per pitch rate",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "mcoeff",
+   "label": "Stall blending sharpness",
+   "unit": "",
+   "def": 50
+  },
+  {
+   "key": "oswald",
+   "label": "Oswald efficiency",
+   "unit": "",
+   "def": 0.9
+  },
+  {
+   "key": "alpha_stall",
+   "label": "Stall angle of attack",
+   "unit": "rad",
+   "def": 0.4712
+  },
+  {
+   "key": "c_drag_q",
+   "label": "Drag per pitch rate",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "c_drag_deltae",
+   "label": "Drag per elevator",
+   "unit": "1/rad",
+   "def": 0
+  },
+  {
+   "key": "c_drag_p",
+   "label": "Parasitic drag",
+   "unit": "",
+   "def": 0.1
+  },
+  {
+   "key": "c_y_0",
+   "label": "Side force at zero",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "c_y_b",
+   "label": "Side force per sideslip",
+   "unit": "1/rad",
+   "def": -0.98
+  },
+  {
+   "key": "c_y_p",
+   "label": "Side force per roll rate",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "c_y_r",
+   "label": "Side force per yaw rate",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "c_y_deltaa",
+   "label": "Side force per aileron",
+   "unit": "1/rad",
+   "def": 0
+  },
+  {
+   "key": "c_y_deltar",
+   "label": "Side force per rudder",
+   "unit": "1/rad",
+   "def": -0.2
+  },
+  {
+   "key": "c_l_0",
+   "label": "Roll moment at zero",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "c_l_p",
+   "label": "Roll damping",
+   "unit": "",
+   "def": -1
+  },
+  {
+   "key": "c_l_b",
+   "label": "Roll per sideslip (dihedral)",
+   "unit": "1/rad",
+   "def": -0.12
+  },
+  {
+   "key": "c_l_r",
+   "label": "Roll per yaw rate",
+   "unit": "",
+   "def": 0.14
+  },
+  {
+   "key": "c_l_deltaa",
+   "label": "Roll per aileron",
+   "unit": "1/rad",
+   "def": 0.25
+  },
+  {
+   "key": "c_l_deltar",
+   "label": "Roll per rudder",
+   "unit": "1/rad",
+   "def": -0.037
+  },
+  {
+   "key": "c_m_0",
+   "label": "Pitch moment at zero",
+   "unit": "",
+   "def": 0.045
+  },
+  {
+   "key": "c_m_a",
+   "label": "Pitch stability",
+   "unit": "1/rad",
+   "def": -0.7
+  },
+  {
+   "key": "c_m_q",
+   "label": "Pitch damping",
+   "unit": "",
+   "def": -20
+  },
+  {
+   "key": "c_m_deltae",
+   "label": "Pitch per elevator",
+   "unit": "1/rad",
+   "def": 1
+  },
+  {
+   "key": "c_n_0",
+   "label": "Yaw moment at zero",
+   "unit": "",
+   "def": 0
+  },
+  {
+   "key": "c_n_b",
+   "label": "Yaw stability (weathervane)",
+   "unit": "1/rad",
+   "def": 0.25
+  },
+  {
+   "key": "c_n_p",
+   "label": "Yaw per roll rate",
+   "unit": "",
+   "def": 0.022
+  },
+  {
+   "key": "c_n_r",
+   "label": "Yaw damping",
+   "unit": "",
+   "def": -1
+  },
+  {
+   "key": "c_n_deltaa",
+   "label": "Yaw per aileron (adverse yaw)",
+   "unit": "1/rad",
+   "def": 0
+  },
+  {
+   "key": "c_n_deltar",
+   "label": "Yaw per rudder",
+   "unit": "1/rad",
+   "def": 0.1
+  },
+  {
+   "key": "deltaa_max",
+   "label": "Aileron travel",
+   "unit": "rad",
+   "def": 0.3491
+  },
+  {
+   "key": "deltae_max",
+   "label": "Elevator travel",
+   "unit": "rad",
+   "def": 0.3491
+  },
+  {
+   "key": "deltar_max",
+   "label": "Rudder travel",
+   "unit": "rad",
+   "def": 0.3491
+  },
+  {
+   "key": "CGOffset",
+   "label": "Centre of gravity offset x, y, z",
+   "unit": "m",
+   "vector": true,
+   "def": [
+    -0.15,
+    0,
+    -0.05
+   ]
+  }
+ ]
+}

@@ -1,0 +1,27 @@
+[
+  {
+    "id": "core-no-skills",
+    "skill": "core",
+    "lang": "en",
+    "setup": {
+      "link": "none"
+    },
+    "turns": [
+      "In one paragraph: what is the difference between AltHold and Loiter?"
+    ],
+    "expect": {
+      "not_skills": [
+        "sitl",
+        "flight",
+        "mission",
+        "logs",
+        "scripts",
+        "firmware",
+        "setup",
+        "live"
+      ],
+      "max_steps": 3
+    },
+    "reference": "AltHold holds altitude from the barometer while the pilot sets the lean angle, so the copter drifts with wind. Loiter also holds horizontal position with GPS (or another position source), and the sticks command a velocity."
+  }
+]

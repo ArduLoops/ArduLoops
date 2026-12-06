@@ -3,7 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { runtimeLabParams } from "../mav/labInit";
-import { DEFAULT_SITL_MODEL, SITL_MODELS, sitlModel } from "../lib/sitlModels";
+import { DEFAULT_SITL_MODEL, FEATURED_SITL_MODELS, SITL_MODELS, fileFor, sitlModel, type ModelFile } from "../lib/sitlModels";
+import { SitlPhysics } from "./SitlPhysics";
+import { useSitlLaunch } from "../lib/sitlLaunch";
+import { SitlRecent, setupOfLaunch, useRecordSitlRuns, type SitlLaunchSetup } from "./SitlRecent";
 import { send } from "../mav/cmd";
 import { SITL_LINK } from "../mav/link";
 import {
@@ -43,6 +46,8 @@ export function SimRail({
           a.sitl_phase === b.sitl_phase,
   );
   const t = useT();
+  // Every run goes on the recent list, the assistant's too; the rail is mounted even while hidden.
+  useRecordSitlRuns();
   const params = sample.params || {};
   const sitl = isSitl(params);
   const snap = useRef<Record<string, number>>({});
@@ -98,6 +103,7 @@ export function SimRail({
         {sitl
           ? SIM_GROUPS.map((g) => <SimSection key={g.id} group={g} sample={sample} />)
           : null}
+        {sitl ? <SimAllParams params={params} /> : null}
       </div>
     </aside>
   );
@@ -117,7 +123,50 @@ type SitlPrefs = {
   engine?: SitlEngine;
   /** Physics model per vehicle, one of SITL_MODELS. */
   models: Record<"copter" | "plane", string>;
+  /** Plane options added to the model name, such as `-catapult`. */
+  options: string[];
+  /** The JSON model file per physics id. */
+  files: Record<string, ModelFile>;
 };
+
+/** What Start sends for these settings: the model, its options, and the model file the physics reads. */
+function startCmd(prefs: SitlPrefs, engine: SitlEngine | undefined) {
+  const model = sitlModel(prefs.vehicle, prefs.models[prefs.vehicle]);
+  return {
+    op: "sitl_start" as const,
+    vehicle: prefs.vehicle,
+    wipe: prefs.wipe,
+    home: prefs.home,
+    speedup: prefs.speedup,
+    engine,
+    model: prefs.models[prefs.vehicle],
+    options: model?.options ? prefs.options : [],
+    model_json: model ? fileFor(model, prefs.files[model.id]) : null,
+  };
+}
+
+/** The launch these settings make, as the recent list keeps it. */
+function launchSetup(prefs: SitlPrefs, engine: SitlEngine | undefined): SitlLaunchSetup {
+  const cmd = startCmd(prefs, engine);
+  return { vehicle: cmd.vehicle, engine, model: cmd.model, options: cmd.options, file: cmd.model_json, home: cmd.home.trim(), speedup: cmd.speedup };
+}
+
+/** The rail settings with a recent launch put back. Wipe stays as it is. */
+function withSetup(prefs: SitlPrefs, s: SitlLaunchSetup): SitlPrefs {
+  const files = { ...prefs.files };
+  if (s.file) files[s.model] = s.file;
+  else delete files[s.model];
+  return {
+    ...prefs,
+    vehicle: s.vehicle,
+    engine: s.engine,
+    home: s.home,
+    speedup: s.speedup,
+    models: { ...prefs.models, [s.vehicle]: s.model },
+    options: s.vehicle === "plane" ? [...s.options] : prefs.options,
+    files,
+  };
+}
 
 function loadSitlPrefs(): SitlPrefs {
   try {
@@ -128,12 +177,14 @@ function loadSitlPrefs(): SitlPrefs {
     const speedup = Math.min(10, Math.max(1, Math.round(Number(raw.speedup) || 1)));
     const engine: SitlEngine | undefined = raw.engine === "wasm" || raw.engine === "native" ? raw.engine : undefined;
     const models = {
-      copter: sitlModel("copter", raw.models?.copter)?.model ?? DEFAULT_SITL_MODEL.copter,
-      plane: sitlModel("plane", raw.models?.plane)?.model ?? DEFAULT_SITL_MODEL.plane,
+      copter: sitlModel("copter", raw.models?.copter)?.id ?? DEFAULT_SITL_MODEL.copter,
+      plane: sitlModel("plane", raw.models?.plane)?.id ?? DEFAULT_SITL_MODEL.plane,
     };
-    return { vehicle, wipe, home, speedup, engine, models };
+    const options = Array.isArray(raw.options) ? raw.options.filter((o: unknown): o is string => typeof o === "string") : [];
+    const files = raw.files && typeof raw.files === "object" ? (raw.files as Record<string, ModelFile>) : {};
+    return { vehicle, wipe, home, speedup, engine, models, options, files };
   } catch {
-    return { vehicle: "copter", wipe: false, home: DEFAULT_HOME, speedup: 1, models: { ...DEFAULT_SITL_MODEL } };
+    return { vehicle: "copter", wipe: false, home: DEFAULT_HOME, speedup: 1, models: { ...DEFAULT_SITL_MODEL }, options: [], files: {} };
   }
 }
 
@@ -145,15 +196,7 @@ export function startSitl(vehicle: "copter" | "plane"): void {
   const prefs = { ...loadSitlPrefs(), vehicle };
   saveSitlPrefs(prefs);
   window.dispatchEvent(new CustomEvent(SITL_LINK_EVENT, { detail: SITL_LINK }));
-  send({
-    op: "sitl_start",
-    vehicle: prefs.vehicle,
-    wipe: prefs.wipe,
-    home: prefs.home,
-    speedup: prefs.speedup,
-    engine: prefs.engine,
-    model: prefs.models[prefs.vehicle],
-  });
+  send(startCmd(prefs, prefs.engine));
 }
 
 function saveSitlPrefs(p: SitlPrefs): void {
@@ -276,6 +319,10 @@ function SitlLaunch({
   const [prefs, setPrefs] = useState(loadSitlPrefs);
   const phase = sample.sitl_phase || "idle";
   const running = !!sample.sitl_running;
+  const lastLaunch = useSitlLaunch();
+  const physModel = sitlModel(prefs.vehicle, prefs.models[prefs.vehicle]);
+  // A model file or plane options set: the physics differs from the stock model, so the section gets a mark.
+  const physicsChanged = !!physModel && (!!fileFor(physModel, prefs.files[physModel.id]) || (!!physModel.options && prefs.options.length > 0));
   const busy = phase === "download" || phase === "start";
   const engines = (sample.sitl_engines || []).filter((e): e is SitlEngine => e === "native" || e === "wasm");
   const canPick = engines.includes("native") && engines.includes("wasm");
@@ -290,18 +337,23 @@ function SitlLaunch({
     });
   }
 
-  function onStart() {
+  function launch(p: SitlPrefs, e: SitlEngine | undefined) {
     onSitlLink(SITL_LINK);
-    send({
-      op: "sitl_start",
-      vehicle: prefs.vehicle,
-      wipe: prefs.wipe,
-      home: prefs.home,
-      speedup: prefs.speedup,
-      engine,
-      model: prefs.models[prefs.vehicle],
-    });
-    addLog(t("Start") + " · " + t(prefs.vehicle) + (engine === "wasm" ? " · WASM" : ""), "cmd");
+    send(startCmd(p, e));
+    addLog(t("Start") + " · " + t(p.vehicle) + (e === "wasm" ? " · WASM" : ""), "cmd");
+  }
+
+  function onStart() {
+    launch(prefs, engine);
+  }
+
+  /** Put a recent launch back into the rail and start it. An engine this build lacks falls back to the default. */
+  function onRecent(s: SitlLaunchSetup) {
+    const next = withSetup(prefs, s);
+    const e = next.engine && engines.includes(next.engine) ? next.engine : engines[0];
+    setPref(next);
+    setSpeed(next.speedup);
+    launch(next, e);
   }
 
   function onStop() {
@@ -416,15 +468,17 @@ function SitlLaunch({
         })}
       </div>
       <div className="sim-models" role="group" aria-label={t("Physics")} title={t("What SITL simulates. Parameters do not change it.")}>
-        {SITL_MODELS[prefs.vehicle].map((m) => {
-          const on = prefs.models[prefs.vehicle] === m.model;
+        {SITL_MODELS[prefs.vehicle].filter((m) => FEATURED_SITL_MODELS[prefs.vehicle].includes(m.id) || m.id === prefs.models[prefs.vehicle]).map((m) => {
+          const on = prefs.models[prefs.vehicle] === m.id;
           return (
-            <button key={m.model} type="button" className={on ? "on" : undefined} aria-pressed={on} disabled={busy || running} onClick={() => setPref({ models: { ...prefs.models, [prefs.vehicle]: m.model } })}>
+            <button key={m.id} type="button" className={on ? "on" : undefined} aria-pressed={on} disabled={busy || running} onClick={() => setPref({ models: { ...prefs.models, [prefs.vehicle]: m.id } })}>
               {prefs.vehicle === "plane" ? t(m.label) : m.label}
+              {on && fileFor(m, prefs.files[m.id]) ? " ✎" : ""}
             </button>
           );
         })}
       </div>
+      <SitlRecent vehicle={prefs.vehicle} current={running && lastLaunch?.vehicle === prefs.vehicle ? setupOfLaunch(lastLaunch) : launchSetup(prefs, engine)} defaultHome={DEFAULT_HOME} running={running} disabled={busy} onPick={onRecent} />
       <button
         type="button"
         className={busy ? "sim-run busy" : running ? "sim-run stop" : "sim-run start"}
@@ -469,6 +523,32 @@ function SitlLaunch({
         ) : null}
       </div>
     </div>
+    <details className="sim-sec more">
+      <summary>
+        <SecIcon id="motors" />
+        {t("Physics")}
+        {physicsChanged ? <i className="sim-pip changed" title={t("Changed from the built-in physics")} aria-label={t("Changed from the built-in physics")} /> : null}
+        <span className="sim-sum">{t("model, options, model file")}</span>
+      </summary>
+      <SitlPhysics
+        vehicle={prefs.vehicle}
+        modelId={prefs.models[prefs.vehicle]}
+        options={prefs.options}
+        file={prefs.files[prefs.models[prefs.vehicle]]}
+        disabled={busy || running}
+        runningArg={running ? sample.sitl_model_arg || "" : ""}
+        runningFile={running ? sample.sitl_model_json || "" : ""}
+        onModel={(id) => setPref({ models: { ...prefs.models, [prefs.vehicle]: id } })}
+        onOptions={(options) => setPref({ options })}
+        onFile={(next) => {
+          const id = prefs.models[prefs.vehicle];
+          const files = { ...prefs.files };
+          if (next) files[id] = next;
+          else delete files[id];
+          setPref({ files });
+        }}
+      />
+    </details>
     <details className="sim-sec more" open>
       <summary>
         <SecIcon id="init" />
@@ -763,4 +843,69 @@ function fmtSim(k: SimKnob, v: number, t: (key: string) => string): string {
   if (!k.unit) return n;
   if (k.unit === "°" || k.unit === "×") return n + k.unit;
   return `${n} ${k.unit}`;
+}
+
+/** Every SIM_ parameter the vehicle sent, with a filter. A value is written when the field is left or Enter is pressed. */
+function SimAllParams({ params }: { params: Record<string, number> }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const names = Object.keys(params).filter((n) => n.startsWith("SIM_")).sort();
+  const q = filter.trim().toUpperCase();
+  const shown = q ? names.filter((n) => n.includes(q)) : names;
+  return (
+    <details className="sim-sec more" onToggle={(ev) => setOpen((ev.currentTarget as HTMLDetailsElement).open)}>
+      <summary>
+        <SecIcon id="imu" />
+        {t("All SIM_ parameters")}
+        <span className="sim-sum">{names.length}</span>
+      </summary>
+      {open ? (
+        <>
+          <input
+            className="sim-home"
+            value={filter}
+            spellCheck={false}
+            placeholder={t("Filter, such as FRM or GPS1")}
+            aria-label={t("Filter, such as FRM or GPS1")}
+            onChange={(ev) => setFilter(ev.target.value)}
+          />
+          <div className="sim-all">
+            {shown.slice(0, 300).map((name) => (
+              <SimParamRow key={name} name={name} value={params[name]} />
+            ))}
+          </div>
+          {shown.length > 300 ? <p className="sim-note">{t("{n} more: narrow the filter.", { n: shown.length - 300 })}</p> : null}
+        </>
+      ) : null}
+    </details>
+  );
+}
+
+function SimParamRow({ name, value }: { name: string; value: number }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft == null) return;
+    const v = Number(draft);
+    setDraft(null);
+    if (draft.trim() === "" || !Number.isFinite(v) || v === value) return;
+    send({ op: "param", name, value: v });
+    addLog(`${name} ${v}`, "cmd");
+  };
+  return (
+    <label className="sim-all-row">
+      <span>{name.slice(4)}</span>
+      <input
+        type="number"
+        step="any"
+        value={draft ?? String(Number(value.toPrecision(7)))}
+        onChange={(ev) => setDraft(ev.target.value)}
+        onBlur={commit}
+        onKeyDown={(ev) => {
+          if (ev.key === "Enter") commit();
+          if (ev.key === "Escape") setDraft(null);
+        }}
+      />
+    </label>
+  );
 }

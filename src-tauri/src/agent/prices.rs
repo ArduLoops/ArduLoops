@@ -90,6 +90,41 @@ struct StepTokens {
     output: u64,
 }
 
+/// The tokens of one turn's model steps, summed on the turn's thread. The `work` row keeps them, so cache use can be read
+/// per turn: `cache_read` against `input`.
+#[derive(Clone, Copy, Debug, Default)]
+struct TurnUsage {
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+    steps: u32,
+}
+
+thread_local! {
+    static TURN_USAGE: std::cell::Cell<TurnUsage> = std::cell::Cell::new(TurnUsage::default());
+}
+
+fn usage_reset() {
+    TURN_USAGE.with(|u| u.set(TurnUsage::default()));
+}
+
+fn usage_add(t: StepTokens) {
+    TURN_USAGE.with(|u| {
+        let mut v = u.get();
+        v.input += t.input;
+        v.cache_read += t.cache_read;
+        v.cache_write += t.cache_write;
+        v.output += t.output;
+        v.steps += 1;
+        u.set(v);
+    });
+}
+
+fn usage_take() -> TurnUsage {
+    TURN_USAGE.with(|u| u.replace(TurnUsage::default()))
+}
+
 /// USD of one model step at list prices, at Unix time `now`.
 fn step_cost_usd(provider: &str, model: &str, t: StepTokens, now: u64) -> f64 {
     let price = model_price(provider, model);

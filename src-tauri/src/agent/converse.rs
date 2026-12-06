@@ -7,6 +7,7 @@ struct RunOutcome {
     reply: Result<String, String>,
     cost: f64,
     tokens: u64,
+    usage: TurnUsage,
 }
 
 fn converse(
@@ -23,11 +24,13 @@ fn converse(
     tx: &Sender<Cmd>,
     chat: &str,
     log_id: &str,
+    skills: Vec<String>,
 ) -> RunOutcome {
     let mut cost = 0.0f64;
     let mut tokens = 0u64;
-    let reply = converse_steps(provider, model, key, reasoning, system, lang, prompt, images, sample, c, tx, chat, log_id, &mut cost, &mut tokens);
-    RunOutcome { reply, cost, tokens }
+    usage_reset();
+    let reply = converse_steps(provider, model, key, reasoning, system, lang, prompt, images, sample, c, tx, chat, log_id, skills, &mut cost, &mut tokens);
+    RunOutcome { reply, cost, tokens, usage: usage_take() }
 }
 
 fn converse_steps(
@@ -44,6 +47,7 @@ fn converse_steps(
     tx: &Sender<Cmd>,
     chat: &str,
     log_id: &str,
+    mut skills: Vec<String>,
     total_cost: &mut f64,
     total_tokens: &mut u64,
 ) -> Result<String, String> {
@@ -68,14 +72,15 @@ fn converse_steps(
         }
         live_thinking();
         let quota = if turn_id.is_some() { "continue" } else { "turn" };
+        let tools = turn_tools(&skills);
         let mut turn = if hosted {
-            match hosted_turn(provider, model, reasoning, system, lang, &messages, quota, chat, &mut turn_id) {
+            match hosted_turn(provider, model, reasoning, system, lang, &messages, &tools, quota, chat, &mut turn_id) {
                 Ok(turn) => turn,
                 Err(err) if is_step_limit(&err) => return Err("paused_limit".into()),
                 Err(err) => return Err(err),
             }
         } else {
-            provider_turn(provider, model, key, reasoning, system, &messages)?
+            provider_turn(provider, model, key, reasoning, system, &messages, &tools)?
         };
         apply_leaked_tools(&mut turn);
         *total_cost += turn.cost;
@@ -90,28 +95,70 @@ fn converse_steps(
         let planned: Vec<(String, Value)> = turn.calls.iter().map(|call| {
             (call.fn_name.clone(), call.fn_arguments.clone())
         }).collect();
-        let added = fresh_calls(&planned, &seen);
         let cost_per_call = if !planned.is_empty() { turn.cost / planned.len() as f64 } else { 0.0 };
-        let batch = run_batch(&planned, &mut seen, sample, c, tx, chat, log_id, &mut charts, &mut live_on, cost_per_call);
+        // The skill layer answers `skill_load` and calls to tools of skills not loaded yet; the rest run as usual.
+        let answered: Vec<Option<Value>> = planned.iter().map(|(name, args)| {
+            let value = skill_call(name, args, &mut skills, c, chat)?;
+            record_tool(c, chat, name, args, &value, cost_per_call);
+            Some(value)
+        }).collect();
+        let rest: Vec<(String, Value)> = planned.iter().zip(&answered).filter(|(_, a)| a.is_none()).map(|(p, _)| p.clone()).collect();
+        let added = fresh_calls(&rest, &seen) + (planned.len() - rest.len()) as u32;
+        let mut batch = if rest.is_empty() {
+            ToolBatch { results: Vec::new(), all_repeat: false, waiting: false }
+        } else {
+            // The tools read the link as it is now, not as it was when the question was sent.
+            let now = crate::http::live_sample();
+            run_batch(&rest, &mut seen, now.as_ref().unwrap_or(sample), c, tx, chat, log_id, &mut charts, &mut live_on, cost_per_call)
+        };
+        if rest.len() < planned.len() {
+            let mut ran = std::mem::take(&mut batch.results).into_iter();
+            batch.results = answered.into_iter().map(|a| a.unwrap_or_else(|| ran.next().unwrap_or(Value::Null))).collect();
+            batch.all_repeat = false;
+        }
         used += added;
+        let responses: Vec<genai::chat::ToolResponse> = turn.calls.iter().zip(batch.results.iter()).map(|(call, result)| {
+            genai::chat::ToolResponse::from_tool_call(call, &tool_text(result))
+        }).collect();
+        messages.push(genai::chat::ChatMessage::tool(responses));
         if batch.all_repeat {
             repeat_streak += 1;
             if repeat_streak >= 2 {
+                // The same calls twice in a row: one more step without tools, so the reply comes from what they returned.
+                messages.push(genai::chat::ChatMessage::user(answer_now(system)));
+                let none = json!([]);
+                let last = if hosted {
+                    hosted_turn(provider, model, reasoning, system, lang, &messages, &none, "continue", chat, &mut turn_id)
+                } else {
+                    provider_turn(provider, model, key, reasoning, system, &messages, &none)
+                };
+                if let Ok(last) = last {
+                    *total_cost += last.cost;
+                    *total_tokens += last.tokens;
+                    if !last.text.trim().is_empty() {
+                        return Ok(last.text);
+                    }
+                }
                 return Ok(polling_stopped(system));
             }
         } else {
             repeat_streak = 0;
         }
-        let responses: Vec<genai::chat::ToolResponse> = turn.calls.iter().zip(batch.results.iter()).map(|(call, result)| {
-            genai::chat::ToolResponse::from_tool_call(call, &tool_text(result))
-        }).collect();
-        messages.push(genai::chat::ChatMessage::tool(responses));
         if batch.waiting {
             save_assistant(c, chat, &turn.text);
             return Err("awaiting_confirmation".into());
         }
+        // Buttons sent with the reply end the turn: another model step would only repeat that reply.
+        if ends_with_buttons(&turn.text, &planned) {
+            return Ok(turn.text);
+        }
     }
     Err("paused_limit".into())
+}
+
+/// A response whose only calls are `suggest_next` and which carries the reply text.
+pub(crate) fn ends_with_buttons(text: &str, calls: &[(String, Value)]) -> bool {
+    !text.trim().is_empty() && !calls.is_empty() && calls.iter().all(|(name, _)| name == "suggest_next")
 }
 
 /// The server stops one request at its tool count or its cost limit. Continue opens a new request.
@@ -261,7 +308,7 @@ fn conversation_prompt(history: &str, log_id: &str, earlier: bool) -> String {
     format!("Conversation:\n{history}\n{}", xml_block("attached_log", &note))
 }
 
-fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier: bool) -> String {
+fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier: bool, skills: &[String]) -> String {
     let language = reply_language(lang);
     let mut log = attached_log_note(log_id, earlier);
     if !log_id.is_empty() {
@@ -298,8 +345,10 @@ fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier
         let armed = if sample.armed { "armed" } else { "disarmed" };
         format!("Vehicle: {frame}, mode {mode}, {armed}.")
     };
+    let loaded = skill_texts(skills);
+    let loaded = if loaded.is_empty() { String::new() } else { format!("\n\n{loaded}") };
     format!(
-        "{SKILL_ROOT}\n\nRespond only in {language}. Keep parameter names and MAVLink terms in their original spelling.\n\nLines marked steer are notes the user wrote while this turn is still running, including while a confirmation card is open. Use them on the next step. They do not replace the tool result.\n\n{vehicle} {log}\n\n{}",
+        "{SKILL_ROOT}{loaded}\n\nRespond only in {language}. Keep parameter names and MAVLink terms in their original spelling.\n\nLines marked steer are notes the user wrote while this turn is still running, including while a confirmation card is open. Use them on the next step. They do not replace the tool result.\n\n{vehicle} {log}\n\n{}",
         safe_mode_clause(bench)
     )
 }
@@ -332,8 +381,7 @@ fn provider_model(provider: &str, model: &str) -> Result<genai::ModelIden, Strin
     Ok(genai::ModelIden::new(kind, model))
 }
 
-fn chat_tools() -> Vec<genai::chat::Tool> {
-    let schema = tool_schema();
+fn chat_tools(schema: &Value) -> Vec<genai::chat::Tool> {
     let Some(items) = schema.as_array() else {
         return Vec::new();
     };
@@ -585,8 +633,25 @@ fn take_leaked_calls(text: &str) -> (String, Vec<genai::chat::ToolCall>) {
         out.push_str("print(default_api.");
         out.push_str(name);
     }
-    let cleaned = out.replace("```tool_code", "").replace("```tool", "").replace("```", "");
-    (cleaned.trim().to_string(), calls)
+    (strip_tool_fences(&out).trim().to_string(), calls)
+}
+
+/// Removes the fences that held a leaked call. Other code blocks in the reply stay.
+fn strip_tool_fences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("```tool") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + "```tool".len()..];
+        let after = after.strip_prefix("_code").unwrap_or(after);
+        let body = after.trim_start();
+        rest = match body.strip_prefix("```") {
+            Some(tail) => tail,
+            None => after,
+        };
+    }
+    out.push_str(rest);
+    out
 }
 
 fn unfinished_leak(tail: &str) -> bool {
@@ -670,12 +735,13 @@ fn provider_turn(
     reasoning: &str,
     system: &str,
     messages: &[genai::chat::ChatMessage],
+    tools: &Value,
 ) -> Result<ProviderTurn, String> {
     let iden = provider_model(provider, model)?;
     let options = turn_options(provider, model, reasoning);
     let request = genai::chat::ChatRequest::new(messages.iter().cloned().map(settled_message).collect())
         .with_system(system)
-        .with_tools(chat_tools());
+        .with_tools(chat_tools(tools));
     let client = provider_client(key, 90);
     block_on(stream_turn(client, iden, request, options, turn_gen()))
 }
@@ -771,6 +837,7 @@ async fn stream_turn(
                         output: count(usage.completion_tokens),
                     };
                     step_tokens = tokens.input + tokens.output;
+                    usage_add(tokens);
                     let provider = match model.adapter_kind.as_lower_str() {
                         "openai_resp" => "openai",
                         other => other,

@@ -299,7 +299,28 @@ mod live_buffer_tests {
         assert_eq!(value["absent"][0]["id"], "OPTICAL_FLOW.quality");
         assert_eq!(value["missing"][0], "NOT_A_LINE");
         assert!(value["lines"][0]["points"].as_array().unwrap().len() <= 24);
-        assert!(value["note"].as_str().unwrap().contains("An empty unit is unknown."));
+        // The unit is the MAVLink definition's: DISTANCE_SENSOR.current_distance is in cm.
+        assert_eq!(value["lines"][0]["unit"], "cm");
+        assert!(value["note"].as_str().unwrap().contains("MAVLink definition's unit"));
+    }
+
+    #[test]
+    fn a_value_that_did_not_move_carries_no_points() {
+        let now = wall_time();
+        let names = vec!["ATTITUDE.roll".to_string()];
+        let value = with_live_cleared(|buf| {
+            for dt in [3.0, 2.0, 1.0] {
+                let mut s = Sample::empty();
+                s.live_nums.insert("ATTITUDE.roll".into(), 0.25);
+                buf.push_at(&s, now - dt);
+            }
+            buf.query(&names, 60.0)
+        });
+        let line = &value["lines"][0];
+        assert_eq!(line["latest"], 0.25);
+        assert_eq!(line["constant"], true);
+        assert_eq!(line["unit"], "rad");
+        assert!(line.get("points").is_none());
     }
 
     #[test]
@@ -313,14 +334,46 @@ mod live_buffer_tests {
             buf.catalog()
         });
         let fields = value["fields"].as_object().unwrap();
-        let rng = fields.get("DISTANCE_SENSOR.current_distance").unwrap();
-        assert!(fields.get("OPTICAL_FLOW.quality").is_none());
-        assert_eq!(rng, &serde_json::json!({}));
-        assert_eq!(fields["NAMED_VALUE_FLOAT.TUT_TICK"]["l"], "TUT_TICK");
-        assert!(rng.get("l").is_none());
-        assert!(rng.get("u").is_none());
-        assert!(rng.get("p").is_none());
-        assert!(value["note"].as_str().unwrap().contains("An empty unit is unknown."));
+        // One key per message; a field with a MAVLink unit carries it after its name.
+        assert_eq!(fields["DISTANCE_SENSOR"], serde_json::json!(["current_distance cm"]));
+        assert_eq!(fields["NAMED_VALUE_FLOAT"], serde_json::json!(["TUT_TICK"]));
+        assert!(fields.get("OPTICAL_FLOW").is_none());
+        assert!(value["note"].as_str().unwrap().contains("The key is the message"));
+    }
+
+    #[test]
+    fn numbered_fields_of_one_kind_are_one_entry() {
+        let now = wall_time();
+        let value = with_live_cleared(|buf| {
+            let mut sample = Sample::empty();
+            for i in 0..4 {
+                sample.live_nums.insert(format!("ESC_TELEMETRY_1_TO_4.rpm{i}"), 1000.0);
+            }
+            sample.live_nums.insert("ESC_TELEMETRY_1_TO_4.voltage2".into(), 15.0);
+            sample.live_nums.insert("NAMED_VALUE_FLOAT.V01".into(), 1.0);
+            buf.push_at(&sample, now);
+            buf.catalog()
+        });
+        let fields = value["fields"].as_object().unwrap();
+        assert_eq!(fields["ESC_TELEMETRY_1_TO_4"], serde_json::json!(["rpm0..3 rpm", "voltage2 cV"]));
+        // A lone numbered name keeps its spelling.
+        assert_eq!(fields["NAMED_VALUE_FLOAT"], serde_json::json!(["V01"]));
+    }
+
+    #[test]
+    fn a_value_that_moved_only_below_the_rounding_is_constant() {
+        let now = wall_time();
+        let value = with_live_cleared(|buf| {
+            for (k, y) in [0.001_200_01_f64, 0.001_200_02, 0.001_200_03].iter().enumerate() {
+                let mut sample = Sample::empty();
+                sample.live_nums.insert("ATTITUDE.roll".into(), *y);
+                buf.push_at(&sample, now - 2.0 + k as f64 * 0.5);
+            }
+            buf.query(&["ATTITUDE.roll".into()], 10.0)
+        });
+        let line = &value["lines"][0];
+        assert_eq!(line["constant"], true);
+        assert!(line.get("points").is_none());
     }
 
     #[test]
@@ -1137,5 +1190,36 @@ mod stream_watch_tests {
         q.push((MSG_RC_CHANNELS, 40_000.0));
         q.push((MSG_VFR_HUD, 100_000.0));
         assert_eq!(q.cmds.len(), 2);
+    }
+
+    #[test]
+    fn a_parameter_float_is_its_shortest_decimal() {
+        use super::param_f64;
+        assert_eq!(param_f64(0.001), 0.001);
+        assert_eq!(param_f64(1.001), 1.001);
+        assert_eq!(param_f64(16_777_216.0), 16_777_216.0);
+        // The same f32 goes back on a write.
+        for v in [0.001_f32, 0.135, 2753028.0, -300.0, 1e-7] {
+            assert_eq!(param_f64(v) as f32, v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod init_reboot {
+    use super::init_reboot_names;
+    use std::collections::HashMap;
+
+    #[test]
+    fn init_reboots_only_for_a_changed_boot_time_parameter() {
+        let names: Vec<String> = ["BATT_MONITOR", "ATC_RAT_RLL_P", "SERIAL1_PROTOCOL"].iter().map(|s| s.to_string()).collect();
+        let next = HashMap::from([("BATT_MONITOR".to_string(), 0.0), ("ATC_RAT_RLL_P".to_string(), 0.2), ("SERIAL1_PROTOCOL".to_string(), 2.0)]);
+        let at_boot = |name: &str| name == "BATT_MONITOR" || name == "SERIAL1_PROTOCOL";
+        let now = HashMap::from([("BATT_MONITOR".to_string(), 4.0), ("ATC_RAT_RLL_P".to_string(), 0.1), ("SERIAL1_PROTOCOL".to_string(), 2.0)]);
+        assert_eq!(init_reboot_names(&names, &next, &now, at_boot), vec!["BATT_MONITOR".to_string()]);
+        let same = HashMap::from([("BATT_MONITOR".to_string(), 0.0), ("SERIAL1_PROTOCOL".to_string(), 2.0)]);
+        assert!(init_reboot_names(&names, &next, &same, at_boot).is_empty());
+        // Not read yet: counted as a change.
+        assert_eq!(init_reboot_names(&names, &next, &HashMap::new(), at_boot), vec!["BATT_MONITOR".to_string(), "SERIAL1_PROTOCOL".to_string()]);
     }
 }

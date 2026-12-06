@@ -1,0 +1,24 @@
+import { useEffect, useState } from "react";
+import { APP_HTTP } from "../mav/link";
+
+/** Named values of each parameter that has them (`/param-meta`, from the firmware's parameter documentation). */
+export type ParamValues = Record<string, Record<string, string> | undefined>;
+
+const cache: Partial<Record<string, Promise<ParamValues>>> = {};
+
+/** Named values of every parameter of a vehicle, fetched once per vehicle. Empty until it arrives or if it fails. */
+export function useParamValues(vehicle: string): ParamValues {
+  const [values, setValues] = useState<ParamValues>({});
+  useEffect(() => {
+    let live = true;
+    cache[vehicle] ??= fetch(`${APP_HTTP}/param-meta?vehicle=${vehicle}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { params?: Record<string, { values?: Record<string, string> }> } | null) =>
+        Object.fromEntries(Object.entries(body?.params ?? {}).filter(([, m]) => m.values).map(([name, m]) => [name, m.values])),
+      )
+      .catch(() => ({}));
+    void cache[vehicle]!.then((v) => { if (live) setValues(v); });
+    return () => { live = false; };
+  }, [vehicle]);
+  return values;
+}

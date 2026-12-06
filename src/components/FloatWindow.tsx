@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/i18n";
 import { detachWindow, type DetachKind } from "../lib/detach";
+import { followLinkClick } from "../lib/open";
 import { DetachButton } from "./DetachButton";
 
 /**
@@ -229,7 +230,11 @@ export function FloatWindow({
       ref={frame}
       role="dialog"
       aria-label={label}
-      onClick={(ev) => ev.stopPropagation()}
+      onClick={(ev) => {
+        // The click stops here, so the app's document handler never sees links in this window: follow them here.
+        followLinkClick(ev.nativeEvent);
+        ev.stopPropagation();
+      }}
     >
       <header {...drag}>
         <b>{title}</b>

@@ -13,6 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const RAW: &str = "https://raw.githubusercontent.com/ArduPilot/ardupilot/master";
 const HWDEF: &str = "libraries/AP_HAL_ChibiOS/hwdef";
 const LISTING: &str = "https://api.github.com/repos/ArduPilot/ardupilot/contents/libraries/AP_HAL_ChibiOS/hwdef";
+/// README spellings in the hwdef folders, most common first.
+const README_NAMES: [&str; 3] = ["README.md", "Readme.md", "readme.md"];
+/// Bumped when the saved copy misses something a new download would get (2: README in any of README_NAMES).
+const DOC_VERSION: u64 = 2;
 /// A saved copy older than this is downloaded again when the app is online.
 const FRESH_S: u64 = 7 * 24 * 3600;
 const MAX_FILES: usize = 16;
@@ -146,7 +150,14 @@ fn shown_path(board: &str, key: &str) -> String {
 
 /// Download README.md, hwdef.dat with its includes and defaults.parm for one board, and save them.
 fn download(board: &str) -> Result<Value, String> {
-    let readme = get_text(&format!("{RAW}/{HWDEF}/{board}/README.md"))?;
+    // Most boards spell it README.md; some folders have Readme.md or readme.md, and raw GitHub paths are case-sensitive.
+    let mut readme = None;
+    for name in README_NAMES {
+        readme = get_text(&format!("{RAW}/{HWDEF}/{board}/{name}"))?;
+        if readme.is_some() {
+            break;
+        }
+    }
     let mut files: Vec<(String, String)> = Vec::new();
     let mut queue = vec![format!("{board}/hwdef.dat")];
     while let Some(key) = queue.pop() {
@@ -184,7 +195,7 @@ fn download(board: &str) -> Result<Value, String> {
         fs::write(&path, text).map_err(|e| e.to_string())?;
         list.push(json!({ "key": key, "path": shown_path(board, key) }));
     }
-    let meta = json!({ "saved_at": now(), "files": list });
+    let meta = json!({ "saved_at": now(), "files": list, "doc_version": DOC_VERSION });
     fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap_or_default()).map_err(|e| e.to_string())?;
     Ok(meta)
 }
@@ -200,7 +211,7 @@ fn saved(board: &str) -> Option<Value> {
             Some(json!({ "path": item["path"], "text": text }))
         }).collect()
     }).unwrap_or_default();
-    Some(json!({ "board": board, "readme": readme, "files": files, "saved_at": meta["saved_at"] }))
+    Some(json!({ "board": board, "readme": readme, "files": files, "saved_at": meta["saved_at"], "doc_version": meta["doc_version"] }))
 }
 
 fn linked_board(sample: &Sample) -> (String, Option<i64>) {
@@ -226,7 +237,11 @@ pub fn board_doc(sample: &Sample, refresh: bool) -> Value {
         return json!({ "state": if index.is_some() { "none" } else { "never" }, "board": name, "board_id": id });
     };
     let have = saved(&board);
-    let fresh = have.as_ref().and_then(|v| v["saved_at"].as_u64()).is_some_and(|at| now().saturating_sub(at) < FRESH_S);
+    // A copy saved before DOC_VERSION may have missed a README spelled in lower case: download it again.
+    let fresh = have.as_ref().is_some_and(|v| {
+        v["doc_version"].as_u64().unwrap_or(0) >= DOC_VERSION
+            && v["saved_at"].as_u64().is_some_and(|at| now().saturating_sub(at) < FRESH_S)
+    });
     let mut error = String::new();
     if refresh || !fresh {
         if let Err(err) = download(&board) {

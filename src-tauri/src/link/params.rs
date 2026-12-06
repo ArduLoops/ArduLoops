@@ -568,6 +568,8 @@ const STREAM_INTERVALS: &[(f32, f32)] = &[
     (MSG_EKF_STATUS_REPORT, 500_000.0),
     (MSG_SYS_STATUS, 1_000_000.0),
     (MSG_BATTERY_STATUS, 1_000_000.0),
+    // Free heap for the board memory card; 1 s shares the bucket SYS_STATUS already uses.
+    (MSG_MEMINFO, 1_000_000.0),
 ];
 
 /// While a log downloads. ArduPilot sends LOG_DATA only into the room telemetry leaves; on a

@@ -89,6 +89,9 @@ export const ai = {
   rename: (id: string, title: string) =>
     json("/ai/chats/rename", { method: "POST", body: JSON.stringify({ id, title }) }),
   thread: (chat: string) => json<{ messages: Msg[]; proposals: Proposal[] }>(`/ai/messages?chat=${encodeURIComponent(chat)}`),
+  /** Rate a turn. With `chat` and `turn_at` the bridge sends the whole chat along, with no account attached. */
+  feedback: (body: { id: string; rating: "up" | "down"; chat?: string; turn_at?: number; model?: string; }) =>
+    json<{ ok: boolean }>("/ai/feedback", { method: "POST", body: JSON.stringify(body) }),
   live: (chat: string) => json<LiveTurn>(`/ai/live?chat=${encodeURIComponent(chat)}`),
   send: (chat: string, text: string, lang: string, model: string, reasoning: string, log = "", script: LuaQuote | null = null, signal?: AbortSignal, view: SetupView | null = null, images: string[] = []) =>
     json<{ ok: boolean; status?: string; message?: string; proposal?: Proposal | null }>("/ai/send", {

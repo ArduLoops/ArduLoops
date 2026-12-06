@@ -57,27 +57,83 @@ pub struct SitlOpts {
     pub speedup: f64,
     /// "native", "wasm", or empty for the platform default (`sitl_wasm::engines`).
     pub engine: String,
-    /// Physics model, one of `MODELS` for this vehicle; anything else is the vehicle's first.
+    /// Physics `id` from `sitl_catalog`; anything else is the vehicle's first.
     pub model: String,
+    /// Plane options appended to the model name, such as `-catapult`.
+    pub options: Vec<String>,
+    /// The JSON model file: frame keys, motor positions, plane coefficients. None for the built-in physics.
+    pub model_json: Option<serde_json::Value>,
 }
 
-/// Physics models (`-M`) per vehicle, with the `.parm` defaults that match each on a fresh EEPROM. Copter frames are
-/// ArduPilot `SIM_Frame.cpp`; the plane outputs are `Tools/autotest/default_params/plane-*.parm`. Same list as
-/// `src/lib/sitlModels.ts`.
-const MODELS: [(&str, &str, &str); 9] = [
-    ("copter", "+", "FRAME_CLASS 1\nFRAME_TYPE 0\n"),
-    ("copter", "x", "FRAME_CLASS 1\nFRAME_TYPE 1\n"),
-    ("copter", "bfx", "FRAME_CLASS 1\nFRAME_TYPE 12\n"),
-    ("copter", "hexa", "FRAME_CLASS 2\nFRAME_TYPE 0\n"),
-    ("copter", "hexax", "FRAME_CLASS 2\nFRAME_TYPE 1\n"),
-    ("copter", "octa", "FRAME_CLASS 3\nFRAME_TYPE 0\n"),
-    ("plane", "plane", ""),
-    // The plane defaults put a rudder on SERVO4; this physics has none, so the wing clears it.
-    ("plane", "plane-elevon", "SERVO1_FUNCTION 78\nSERVO2_FUNCTION 77\nSERVO1_REVERSED 1\nSERVO2_REVERSED 1\nSERVO4_FUNCTION 0\n"),
-    ("plane", "plane-vtail", "SERVO2_FUNCTION 80\nSERVO4_FUNCTION 79\nSERVO2_REVERSED 1\n"),
-];
+/// A file a run reads from its working directory.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LaunchFile {
+    pub name: String,
+    pub path: String,
+    pub text: String,
+}
+
+/// What a run was started with: the settings, the program and its arguments, and the files it reads. One per start;
+/// a restart after a reboot keeps it.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LaunchInfo {
+    pub gen: u64,
+    /// Unix time in milliseconds.
+    pub started_ms: u64,
+    pub vehicle: String,
+    pub engine: String,
+    pub model: String,
+    pub model_arg: String,
+    pub options: Vec<String>,
+    pub home: String,
+    pub speedup: f64,
+    pub wipe: bool,
+    /// The program; for the WebAssembly build, the binary name it loads.
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    /// The line that starts the same native run in a shell; empty for the WebAssembly build.
+    pub command: String,
+    pub files: Vec<LaunchFile>,
+}
+
+/// One shell line: change to the working directory, then run the program with its arguments.
+pub fn shell_command(program: &str, args: &[String], cwd: &str, windows: bool) -> String {
+    let quote = |a: &str| -> String {
+        if windows {
+            if a.is_empty() || a.contains([' ', '\\', '\'', '"', ';', '&', '(', ')', '$', '`', ',']) {
+                format!("'{}'", a.replace('\'', "''"))
+            } else {
+                a.to_string()
+            }
+        } else if a.is_empty() || !a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=,+@".contains(c)) {
+            format!("'{}'", a.replace('\'', "'\\''"))
+        } else {
+            a.to_string()
+        }
+    };
+    let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
+    if windows {
+        format!("Set-Location {}; & {} {}", quote(cwd), quote(program), args.join(" "))
+    } else {
+        format!("cd {} && {} {}", quote(cwd), quote(program), args.join(" "))
+    }
+}
+
+/// The newest run's launch, for `GET /sitl/launch`; the HTTP server has no handle on the controller.
+static LAST_LAUNCH: Mutex<Option<LaunchInfo>> = Mutex::new(None);
+
+/// What the newest SITL run was started with.
+pub fn last_launch() -> Option<LaunchInfo> {
+    LAST_LAUNCH.lock().ok()?.clone()
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
 
 struct Inner {
+    launch: Option<LaunchInfo>,
     child: Option<Child>,
     pid: Option<u32>,
     gen: u64,
@@ -85,6 +141,10 @@ struct Inner {
     detail: String,
     vehicle: String,
     model: String,
+    /// The `-M` value of this run, with options and the model file.
+    model_arg: String,
+    /// The model file of this run, as written.
+    model_json: String,
     running: bool,
     want_connect: Option<String>,
     cpu_pct: f32,
@@ -111,6 +171,7 @@ impl SitlCtl {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner {
+                launch: None,
                 child: None,
                 pid: None,
                 gen: 0,
@@ -118,6 +179,8 @@ impl SitlCtl {
                 detail: String::new(),
                 vehicle: String::new(),
                 model: String::new(),
+                model_arg: String::new(),
+                model_json: String::new(),
                 running: false,
                 want_connect: None,
                 cpu_pct: 0.0,
@@ -142,7 +205,22 @@ impl SitlCtl {
             s.sitl_lan = g.lan.clone();
             s.sitl_engine = g.engine.clone();
             s.sitl_model = g.model.clone();
+            s.sitl_model_arg = g.model_arg.clone();
+            s.sitl_model_json = g.model_json.clone();
+            s.sitl_launch_at = g.launch.as_ref().map(|l| l.started_ms).unwrap_or(0);
             s.sitl_engines = crate::sitl_wasm::engines();
+        }
+    }
+
+    /// Note what this run starts with, once: a restart of the same run after a reboot keeps the first.
+    fn set_launch(&self, info: LaunchInfo) {
+        if let Ok(mut g) = self.inner.lock() {
+            if g.gen == info.gen && g.launch.as_ref().map(|l| l.gen) != Some(info.gen) {
+                if let Ok(mut last) = LAST_LAUNCH.lock() {
+                    *last = Some(info.clone());
+                }
+                g.launch = Some(info);
+            }
         }
     }
 
@@ -230,7 +308,17 @@ impl SitlCtl {
                 Err(_) => return,
             };
             g.vehicle = norm_vehicle(&opts.vehicle).into();
-            g.model = sim_model(&opts).0.into();
+            g.model = crate::sitl_catalog::model(norm_vehicle(&opts.vehicle), &opts.model).id.clone();
+            match sim_launch(&opts) {
+                Ok(l) => {
+                    g.model_arg = l.model_arg;
+                    g.model_json = l.json.unwrap_or_default();
+                }
+                Err(_) => {
+                    g.model_arg = String::new();
+                    g.model_json = String::new();
+                }
+            }
             g.engine = if crate::sitl_wasm::wanted(&opts.engine) { "wasm" } else { "native" }.into();
             g.phase = "download".into();
             g.detail = String::new();
@@ -240,9 +328,32 @@ impl SitlCtl {
         self.push_latest(&latest);
         let ctl = Arc::clone(self);
         std::thread::spawn(move || {
-            if let Err(err) = run_job(&ctl, gen, opts, &latest) {
-                if ctl.alive(gen) {
-                    ctl.set(gen, "error", &err, false, None);
+            let mut opts = opts;
+            let mut relaunches = 0;
+            let mut restarted: Option<u32> = None;
+            loop {
+                if let Some(pid) = restarted.take() {
+                    ctl.take_over(gen, pid, &latest);
+                    watch_pid(&ctl, gen, &latest);
+                } else if let Err(err) = run_job(&ctl, gen, opts.clone(), &latest) {
+                    if ctl.alive(gen) {
+                        ctl.set(gen, "error", &err, false, None);
+                        ctl.push_latest(&latest);
+                    }
+                    return;
+                }
+                // On reboot SITL starts itself again as a new process. That copy keeps running when it gets SERIAL0's
+                // port; then it is this run. On Windows it can also find the port still held by the old one and exit,
+                // which leaves no simulator: then start the same run again, keeping its EEPROM.
+                if relaunches >= 2 || !ctl.exited_on_reboot(gen) {
+                    return;
+                }
+                relaunches += 1;
+                opts.wipe = false;
+                restarted = restarted_copy(5770, Duration::from_secs(6));
+                if restarted.is_none() {
+                    wait_port_free(5770, Duration::from_secs(10));
+                    ctl.set(gen, "start", "Starting again after the reboot", false, None);
                     ctl.push_latest(&latest);
                 }
             }
@@ -302,6 +413,33 @@ impl SitlCtl {
         }
     }
 
+    /// The copy SITL started of itself on reboot becomes this run's process.
+    fn take_over(&self, gen: u64, pid: u32, latest: &Mutex<Sample>) {
+        if let Ok(mut g) = self.inner.lock() {
+            if g.gen != gen {
+                return;
+            }
+            g.child = None;
+            g.pid = Some(pid);
+            g.stats_pid = Some(pid);
+            g.cpu_mark = None;
+            write_live(pid, &g.vehicle);
+        }
+        log::info!("sitl kept the copy started on reboot pid={pid}");
+        self.set(gen, "run", "", true, None);
+        self.push_latest(latest);
+    }
+
+    /// The native run ended by itself while a reboot this app sent was still waiting for the board.
+    fn exited_on_reboot(&self, gen: u64) -> bool {
+        let ended = self
+            .inner
+            .lock()
+            .map(|g| g.gen == gen && g.engine == "native" && g.phase == "error" && g.detail.starts_with("SITL exited"))
+            .unwrap_or(false);
+        ended && crate::link::reboot_pending()
+    }
+
     fn on_exit(&self, gen: u64) {
         let mut g = match self.inner.lock() {
             Ok(g) => g,
@@ -324,10 +462,66 @@ impl SitlCtl {
         }
     }
 
+    /// Adds the last lines the native run printed to its exit, so the reason is in the status.
+    fn exit_detail(&self, gen: u64, tail: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            if g.gen == gen && g.phase == "error" && g.detail == "SITL exited" && !tail.is_empty() {
+                g.detail = format!("SITL exited: {tail}");
+            }
+        }
+    }
+
     fn push_latest(&self, latest: &Mutex<Sample>) {
         if let Ok(mut g) = latest.lock() {
             self.write_into(&mut g);
         }
+    }
+}
+
+/// The SITL copy that started itself on reboot, once it has held this port for two seconds; None when no copy holds it
+/// within the time. A copy that finds the port taken exits within that time, so it is not kept.
+fn restarted_copy(port: u16, within: Duration) -> Option<u32> {
+    let end = Instant::now() + within;
+    let mut held: Option<(u32, Instant)> = None;
+    while Instant::now() < end {
+        let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+        let pid = if busy { sitl_pids().into_iter().next() } else { None };
+        held = match (pid, held) {
+            (Some(p), Some((q, since))) if p == q => {
+                if since.elapsed() >= Duration::from_secs(2) {
+                    return Some(p);
+                }
+                Some((q, since))
+            }
+            (Some(p), _) => Some((p, Instant::now())),
+            (None, _) => None,
+        };
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    None
+}
+
+/// Running ArduCopter and ArduPlane processes. On Unix a reboot replaces the image in the same process, so there is no
+/// new copy to find.
+fn sitl_pids() -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        win_proc::sitl_pids()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Waits until nothing listens on this local port, or the time is up.
+fn wait_port_free(port: u16, within: Duration) {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -338,14 +532,24 @@ fn run_job(
     latest: &Mutex<Sample>,
 ) -> Result<(), String> {
     let vehicle = norm_vehicle(&opts.vehicle);
-    let (model, defaults) = sim_model(&opts);
+    let launch = sim_launch(&opts)?;
+    let model = launch.model_arg.as_str();
+    let defaults = launch.defaults.as_str();
     if crate::sitl_wasm::wanted(&opts.engine) {
-        return run_wasm_job(ctl, gen, &opts, vehicle, model, latest);
+        return run_wasm_job(ctl, gen, &opts, vehicle, &launch, latest);
     }
     let root = sitl_root()?;
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let run_dir = root.join(vehicle);
     fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+    // The model file sits in the working directory; a run without one leaves no stale file behind.
+    let json_path = run_dir.join(crate::sitl_catalog::MODEL_JSON);
+    match &launch.json {
+        Some(text) => fs::write(&json_path, text).map_err(|e| format!("{}: {e}", crate::sitl_catalog::MODEL_JSON))?,
+        None => {
+            let _ = fs::remove_file(&json_path);
+        }
+    }
 
     let exe = fetch_sitl(ctl, gen, latest, &root, vehicle)?;
     if !ctl.alive(gen) {
@@ -396,12 +600,43 @@ fn run_job(
         cmd.creation_flags(sitl_spawn_flags());
     }
 
+    let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let program = exe.display().to_string();
+    let cwd = run_dir.display().to_string();
+    let mut files = Vec::new();
+    if let Some(text) = &launch.json {
+        files.push(LaunchFile { name: crate::sitl_catalog::MODEL_JSON.into(), path: json_path.display().to_string(), text: text.clone() });
+    }
+    if !defaults.is_empty() {
+        files.push(LaunchFile { name: "model.parm".into(), path: run_dir.join("model.parm").display().to_string(), text: defaults.to_string() });
+    }
+    ctl.set_launch(LaunchInfo {
+        gen,
+        started_ms: unix_ms(),
+        vehicle: vehicle.into(),
+        engine: "native".into(),
+        model: crate::sitl_catalog::model(vehicle, &opts.model).id.clone(),
+        model_arg: model.into(),
+        options: opts.options.clone(),
+        home: home.clone(),
+        speedup,
+        wipe: opts.wipe,
+        command: shell_command(&program, &args, &cwd, cfg!(windows)),
+        program,
+        args,
+        cwd,
+        files,
+    });
+
     log::info!(
         "sitl spawn {} -M{model} -O{home} -s{speedup} --serial0 tcp:5770 --serial1 tcp:5760 --serial2 udpclient:127.0.0.1:14550{}",
         exe.display(),
         if opts.wipe { " --wipe" } else { "" }
     );
 
+    // A run stopped just now can still hold its ports; a new one that finds them taken exits at once.
+    wait_port_free(5770, Duration::from_secs(10));
+    wait_port_free(5760, Duration::from_secs(10));
     let child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
     ctl.attach(gen, child);
     if !ctl.alive(gen) {
@@ -416,7 +651,18 @@ fn run_job(
     ctl.set(gen, "run", "", true, Some(LINK));
     ctl.push_latest(latest);
     watch_pid(ctl, gen, latest);
+    ctl.exit_detail(gen, &log_tail(&run_dir.join("sitl.log")));
+    ctl.push_latest(latest);
     Ok(())
+}
+
+/// The last few lines of a log, joined, at most 300 characters.
+fn log_tail(path: &Path) -> String {
+    let text = fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
+    let start = tail.char_indices().rev().nth(299).map(|(i, _)| i).unwrap_or(0);
+    tail[start..].to_string()
 }
 
 /// WebAssembly SITL in a hidden window. Its parameters are kept in `eeprom-wasm.bin` next to the native run.
@@ -425,10 +671,11 @@ fn run_wasm_job(
     gen: u64,
     opts: &SitlOpts,
     vehicle: &str,
-    model: &str,
+    launch: &crate::sitl_catalog::Launch,
     latest: &Mutex<Sample>,
 ) -> Result<(), String> {
     use crate::sitl_wasm::{Launch, WasmRun};
+    let model = launch.model_arg.as_str();
     ctl.set(gen, "start", "", false, None);
     ctl.push_latest(latest);
     let home = sanitize_home(&opts.home);
@@ -438,11 +685,37 @@ fn run_wasm_job(
     if opts.wipe {
         let _ = fs::remove_file(&eeprom);
     }
+    let args = vec![format!("-M{model}"), format!("-O{home}"), format!("-s{speedup}")];
+    let mut files = Vec::new();
+    if let Some(text) = &launch.json {
+        files.push(LaunchFile { name: crate::sitl_catalog::MODEL_JSON.into(), path: String::new(), text: text.clone() });
+    }
+    if !launch.defaults.is_empty() {
+        files.push(LaunchFile { name: "model.parm".into(), path: String::new(), text: launch.defaults.clone() });
+    }
+    ctl.set_launch(LaunchInfo {
+        gen,
+        started_ms: unix_ms(),
+        vehicle: vehicle.into(),
+        engine: "wasm".into(),
+        model: crate::sitl_catalog::model(vehicle, &opts.model).id.clone(),
+        model_arg: model.into(),
+        options: opts.options.clone(),
+        home: home.clone(),
+        speedup,
+        wipe: opts.wipe,
+        program: binary.into(),
+        args: args.clone(),
+        cwd: eeprom.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+        command: String::new(),
+        files,
+    });
     let run = WasmRun::start(Launch {
         binary,
-        args: vec![format!("-M{model}"), format!("-O{home}"), format!("-s{speedup}")],
+        args,
         eeprom,
-        defaults: sim_model(opts).1.into(),
+        defaults: launch.defaults.clone(),
+        model_json: launch.json.clone().unwrap_or_default(),
     })?;
     let url = run.url.clone();
     {
@@ -898,13 +1171,12 @@ fn sitl_spawn_flags() -> u32 {
     }
 }
 
-/// The `-M` model and its `.parm` defaults (empty for none). Both builds load them with `--defaults`.
-fn sim_model(opts: &SitlOpts) -> (&'static str, &'static str) {
+/// The `-M` value, its `.parm` defaults and the model file. Both builds load the defaults with `--defaults`. An unknown
+/// physics id is the vehicle's first, as the rail stores it; options and a model file are checked as given.
+fn sim_launch(opts: &SitlOpts) -> Result<crate::sitl_catalog::Launch, String> {
     let vehicle = norm_vehicle(&opts.vehicle);
-    let mut own = MODELS.iter().filter(|m| m.0 == vehicle);
-    let first = own.clone().next().copied().unwrap_or(MODELS[0]);
-    let (_, name, defaults) = own.find(|m| m.1 == opts.model).copied().unwrap_or(first);
-    (name, defaults)
+    let id = &crate::sitl_catalog::model(vehicle, &opts.model).id;
+    crate::sitl_catalog::launch(vehicle, id, &opts.options, opts.model_json.as_ref())
 }
 
 fn norm_vehicle(v: &str) -> &'static str {
@@ -1199,6 +1471,18 @@ mod win_proc {
         }
     }
 
+    pub fn sitl_pids() -> Vec<u32> {
+        snapshot()
+            .into_iter()
+            .filter(|(_, _, name)| {
+                let lower = name.to_ascii_lowercase();
+                lower.contains("arducopter") || lower.contains("arduplane")
+            })
+            .map(|(pid, _, _)| pid)
+            .filter(|pid| is_running(*pid))
+            .collect()
+    }
+
     pub fn is_sitl(pid: u32) -> bool {
         snapshot()
             .into_iter()
@@ -1308,6 +1592,32 @@ mod win_proc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_becomes_one_shell_line() {
+        let args: Vec<String> = ["-Mhexax:model.json", "-O-35.36,149.16,584,353", "--defaults", "C:\\sitl\\copter\\model.parm"].iter().map(|s| s.to_string()).collect();
+        let win = super::shell_command("C:\\Program Files\\sitl\\arducopter.exe", &args, "C:\\sitl\\copter", true);
+        assert_eq!(win, "Set-Location 'C:\\sitl\\copter'; & 'C:\\Program Files\\sitl\\arducopter.exe' -Mhexax:model.json '-O-35.36,149.16,584,353' --defaults 'C:\\sitl\\copter\\model.parm'");
+        let unix = super::shell_command("/opt/sitl/arducopter", &args[..2], "/tmp/sitl copter", false);
+        assert_eq!(unix, "cd '/tmp/sitl copter' && /opt/sitl/arducopter -Mhexax:model.json -O-35.36,149.16,584,353");
+    }
+
+    #[test]
+    fn an_exit_reports_the_last_lines_of_the_run_log() {
+        let dir = std::env::temp_dir().join(format!("sitl-tail-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("sitl.log");
+        fs::write(&log, "Starting sketch
+
+bind port 5770 failed
+Exiting
+").unwrap();
+        assert_eq!(log_tail(&log), "Starting sketch | bind port 5770 failed | Exiting");
+        fs::write(&log, "x".repeat(500)).unwrap();
+        assert_eq!(log_tail(&log).len(), 300);
+        assert_eq!(log_tail(&dir.join("missing.log")), "");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn linux_firmware_urls() {

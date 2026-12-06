@@ -72,9 +72,11 @@ export type Sample = {
   rng_m?: number | null;
   /** RANGEFINDER voltage. */
   rng_v?: number | null;
-  /** OPTICAL_FLOW flow_comp_m_x, metres per second. */
+  /** Free heap in bytes, from MEMINFO. */
+  free_mem?: number | null;
+  /** OPTICAL_FLOW flow_comp_m_x. ArduPilot sends the flow rate minus the body rate about X there, rad/s, not m/s. */
   flow_x?: number | null;
-  /** OPTICAL_FLOW flow_comp_m_y, metres per second. */
+  /** OPTICAL_FLOW flow_comp_m_y. ArduPilot sends the flow rate minus the body rate about Y there, rad/s, not m/s. */
   flow_y?: number | null;
   /** OPTICAL_FLOW quality, 0–255. */
   flow_q?: number | null;
@@ -146,6 +148,12 @@ export type Sample = {
   sitl_engine?: string;
   /** SITL physics model: "plane", or a copter frame such as "x". */
   sitl_model?: string;
+  /** The `-M` value of the running SITL: model, options, and `:model.json` with a model file. */
+  sitl_model_arg?: string;
+  /** The model file of the running SITL, as written; empty for none. */
+  sitl_model_json?: string;
+  /** When the current SITL run was started, unix ms; 0 for none. `GET /sitl/launch` has what it started with. */
+  sitl_launch_at?: number;
   /** SITL builds this app can start, the default first. */
   sitl_engines?: string[];
 };
@@ -224,8 +232,12 @@ export type Cmd =
       home: string;
       speedup: number;
       engine?: "native" | "wasm";
-      /** Copter physics model (`-M`). */
+      /** Physics id from `sitlCatalog.json`. */
       model?: string;
+      /** Plane options added to the model name, such as `-catapult`. */
+      options?: string[];
+      /** The JSON model file; null for the built-in physics. */
+      model_json?: Record<string, number | number[]> | null;
     }
   | { op: "sitl_stop" };
 

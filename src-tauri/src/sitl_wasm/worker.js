@@ -13,6 +13,8 @@ const args = params.getAll('arg');
 // Parameter defaults: written into the firmware's file system and loaded with --defaults, as the native build does.
 const defaults = params.get('defaults');
 if (defaults) args.push('--defaults', 'defaults.parm');
+// The JSON model file the -M value names (frame, motors, plane coefficients), written beside the defaults.
+const modelJson = params.get('model_json');
 const ws = new WebSocket(`ws://${self.location.host}/sitl/ws`);
 ws.binaryType = 'arraybuffer';
 
@@ -54,6 +56,7 @@ async function main() {
         eepromPath = module.FS.cwd().replace(/\/$/, '') + '/eeprom.bin';
         if (saved && saved.byteLength > 0) module.FS.writeFile(eepromPath, new Uint8Array(saved));
         if (defaults) module.FS.writeFile('defaults.parm', defaults);
+        if (modelJson) module.FS.writeFile('model.json', modelJson);
       },
     ],
   });

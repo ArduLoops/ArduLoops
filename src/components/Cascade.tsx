@@ -23,29 +23,30 @@ import { FrameGuide } from "./FrameGuide";
 import { t, useT } from "../i18n/i18n";
 import { axisTar, axisView, type Axis } from "../mav/axis";
 import { usePicked } from "../mav/view";
+import { LiveParts, SLOT, livePart, sameParts, type LivePart } from "./LiveNum";
 import type { Sample } from "../mav/types";
 
 /** One figure on the map card. Outer PSC stays as units — we don't have NE pos/vel. */
-function cardLive(node: NodeDef, s: Sample, axis: Axis): string | null {
+function cardLive(node: NodeDef, s: Sample, axis: Axis): LivePart[] | null {
   if (!node.live?.length) return null;
   const v = axisView(s, axis);
   const tar = axisTar(v);
-  if (node.id === "pilot") return t("{v}{unit}", { v: v.cmd.toFixed(1), unit: v.cmdUnit === "°/s" ? t("°/s") : v.cmdUnit });
-  if (node.id === "atc_ang") return `${tar.toFixed(1)}°`;
-  if (node.id === "atc_rat") return t("{v} °/s", { v: v.rate.toFixed(1) });
-  if (node.id === "psc_d_pos" && s.alt != null) return t("{v} m", { v: s.alt.toFixed(1) });
-  if (node.id === "psc_d_vel" && s.climb != null) return t("{v} m/s", { v: s.climb.toFixed(2) });
+  if (node.id === "pilot") return [livePart(t("{v}{unit}", { v: SLOT, unit: v.cmdUnit === "°/s" ? t("°/s") : v.cmdUnit }), v.cmd, 1, 6)];
+  if (node.id === "atc_ang") return [livePart(`${SLOT}°`, tar, 1, 6)];
+  if (node.id === "atc_rat") return [livePart(t("{v} °/s", { v: SLOT }), v.rate, 1, 6)];
+  if (node.id === "psc_d_pos" && s.alt != null) return [livePart(t("{v} m", { v: SLOT }), s.alt, 1, 6)];
+  if (node.id === "psc_d_vel" && s.climb != null) return [livePart(t("{v} m/s", { v: SLOT }), s.climb, 2, 6)];
   if (node.id === "motors") {
-    if (axis === "d") return t("{v}%", { v: v.cmd.toFixed(0) });
-    return `${v.ang.toFixed(1)}°`;
+    if (axis === "d") return [livePart(t("{v}%", { v: SLOT }), v.cmd, 0, 4)];
+    return [livePart(`${SLOT}°`, v.ang, 1, 6)];
   }
   return null;
 }
 
 function CardReadout({ node, axis, on }: { node: NodeDef; axis: Axis; on: boolean }) {
   const tr = useT();
-  const text = usePicked((s) => (on ? cardLive(node, s, axis) : null));
-  return <span className={text ? "p live" : "p"}>{text ?? tr(node.unit)}</span>;
+  const parts = usePicked((s) => (on ? cardLive(node, s, axis) : null), sameParts);
+  return <span className={parts ? "p live" : "p"}>{parts ? <LiveParts parts={parts} /> : tr(node.unit)}</span>;
 }
 
 function rankFill(band: Band): string {

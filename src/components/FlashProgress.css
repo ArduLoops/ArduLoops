@@ -1,0 +1,21 @@
+@layer components {
+  .flash-card { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0; font-size: 13px; }
+  .flash-card p { margin: 0; line-height: 1.45; }
+  .flash-what { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--dim); }
+  .flash-what b { color: var(--ink); font-weight: 600; }
+  .flash-note { color: var(--dim); font-size: 12px; }
+  .flash-stage { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-2); }
+  .flash-pct { color: var(--cyan); font-variant-numeric: tabular-nums; }
+  .flash-bar { position: relative; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
+  .flash-bar i { display: block; height: 100%; border-radius: 3px; background: var(--cyan); transition: width 0.4s ease; }
+  .flash-bar.busy i { width: 30%; animation: flash-slide 1.4s ease-in-out infinite; }
+  .flash-done { color: var(--ok); }
+  .flash-error { color: var(--hot); overflow-wrap: anywhere; }
+  @keyframes flash-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(340%); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .flash-bar.busy i { animation: none; width: 100%; opacity: 0.4; }
+  }
+}

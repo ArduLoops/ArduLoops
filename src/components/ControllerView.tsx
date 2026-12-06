@@ -7,17 +7,18 @@ import { ControllerBoard } from "./ControllerBoard";
 import { FirmwareLibrary } from "./FirmwareLibrary";
 import { HardwareSetup } from "./HardwareSetup";
 import { ParameterLibrary } from "./ParameterLibrary";
+import { VehicleFiles } from "./VehicleFiles";
 import { VehicleLogs } from "./VehicleLogs";
 import { WorkspaceTabs, type WorkspaceId } from "./WorkspaceTabs";
 
-const PANES = ["calibration", "logs", "params", "firmware"] as const;
+const PANES = ["calibration", "logs", "params", "files", "firmware"] as const;
 /** A phone shows the board on the link like a saved board: parameters, logs, chats. */
 const PHONE_PANES = ["params", "logs", "chats"] as const;
 type Pane = (typeof PANES)[number] | (typeof PHONE_PANES)[number];
 
-const TAB_LABEL: Record<Pane, string> = { calibration: "Setup", logs: "Logs", params: "Params", firmware: "Firmware", chats: "Chats" };
+const TAB_LABEL: Record<Pane, string> = { calibration: "Setup", logs: "Logs", params: "Params", files: "Files", firmware: "Firmware", chats: "Chats" };
 /** The pane in the URL (`?pane=`). */
-const PANE_URL: Record<Pane, string> = { calibration: "setup", logs: "logs", params: "params", firmware: "firmware", chats: "chats" };
+const PANE_URL: Record<Pane, string> = { calibration: "setup", logs: "logs", params: "params", files: "files", firmware: "firmware", chats: "chats" };
 
 export function ControllerView({
   ids,
@@ -61,6 +62,11 @@ export function ControllerView({
       {body === "params" ? (
         <div className="controller-pane">
           <ParameterLibrary />
+        </div>
+      ) : null}
+      {body === "files" ? (
+        <div className="controller-pane">
+          <VehicleFiles />
         </div>
       ) : null}
       {body === "firmware" ? (

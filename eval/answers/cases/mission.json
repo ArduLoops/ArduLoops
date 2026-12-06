@@ -1,0 +1,67 @@
+[
+  {
+    "id": "mission-build",
+    "skill": "mission",
+    "lang": "uk",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      },
+      "view": {
+        "view": "mission",
+        "vehicle": "copter",
+        "step": "",
+        "title": "Mission",
+        "draft": [],
+        "warnings": []
+      }
+    },
+    "turns": [
+      "Склади місію: зліт на 20 м, чотири точки квадратом 100 м навколо дому на висоті 30 м, потім повернення додому."
+    ],
+    "approve": true,
+    "expect": {
+      "skills": [
+        "mission"
+      ],
+      "tools": [
+        "mission_edit"
+      ],
+      "mission": {
+        "min_items": 6,
+        "cmds": [
+          22,
+          16,
+          20
+        ]
+      },
+      "max_steps": 12
+    },
+    "reference": "A mission of a takeoff to 20 m, four waypoints forming a 100 m square around home at 30 m, and a return to launch."
+  },
+  {
+    "id": "mission-on-demand",
+    "skill": "mission",
+    "lang": "en",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      }
+    },
+    "turns": [
+      "What mission is stored on the vehicle right now?"
+    ],
+    "expect": {
+      "skills": [
+        "mission"
+      ],
+      "tools": [
+        "mission_read"
+      ],
+      "max_steps": 6
+    },
+    "reference": "It reads the mission from the vehicle and lists its items, or says it is empty."
+  }
+]

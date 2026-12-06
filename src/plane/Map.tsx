@@ -4,6 +4,7 @@ import { edgeRoute, fitScale, preferredLayoutWidth } from "../lib/layout";
 import { t, useT } from "../i18n/i18n";
 import { axisTar, axisView, type Axis } from "../mav/axis";
 import { usePicked } from "../mav/view";
+import { LiveParts, SLOT, livePart, sameParts, type LivePart } from "../components/LiveNum";
 import type { Sample } from "../mav/types";
 import {
   EDGES,
@@ -27,35 +28,35 @@ function nodeAxis(id: string): Axis {
   return "roll";
 }
 
-function stickLive(s: Sample): string {
+function stickLive(s: Sample): LivePart[] {
   const r = axisView(s, "roll").cmd;
   const p = axisView(s, "pitch").cmd;
   const y = axisView(s, "yaw").cmd;
   const thr = ((s.thr_cmd ?? 0) + 100) / 2;
-  return `R${r.toFixed(0)}° · P${p.toFixed(0)}° · T${thr.toFixed(0)} · Y${y.toFixed(0)}`;
+  return [livePart(`R${SLOT}°`, r, 0, 4), livePart(`P${SLOT}°`, p, 0, 4), livePart(`T${SLOT}`, thr, 0, 3), livePart(`Y${SLOT}`, y, 0, 4)];
 }
 
-function cardLive(node: NodeDef, s: Sample): string | null {
+function cardLive(node: NodeDef, s: Sample): LivePart[] | null {
   if (node.id === "pilot") return stickLive(s);
   const v = axisView(s, nodeAxis(node.id));
   const tar = axisTar(v);
-  if (node.id === "rll_ang" || node.id === "ptch_ang") return `${tar.toFixed(1)}°`;
-  if (node.id === "rll_rate") return t("{v} °/s", { v: (s.rate || 0).toFixed(1) });
-  if (node.id === "ptch_rate") return t("{v} °/s", { v: (s.pitch_rate || 0).toFixed(1) });
-  if (node.id === "yaw_damp") return t("{v} °/s", { v: (s.yaw_rate || 0).toFixed(1) });
-  if (node.id === "ahrs") return `${(s.roll || 0).toFixed(1)}°`;
-  if (node.id === "tecs" && s.aspd != null) return t("{v} m/s", { v: s.aspd.toFixed(1) });
-  if (node.id === "throttle" && s.thr_out != null) return t("thr {v}%", { v: s.thr_out.toFixed(0) });
+  if (node.id === "rll_ang" || node.id === "ptch_ang") return [livePart(`${SLOT}°`, tar, 1, 6)];
+  if (node.id === "rll_rate") return [livePart(t("{v} °/s", { v: SLOT }), s.rate || 0, 1, 6)];
+  if (node.id === "ptch_rate") return [livePart(t("{v} °/s", { v: SLOT }), s.pitch_rate || 0, 1, 6)];
+  if (node.id === "yaw_damp") return [livePart(t("{v} °/s", { v: SLOT }), s.yaw_rate || 0, 1, 6)];
+  if (node.id === "ahrs") return [livePart(`${SLOT}°`, s.roll || 0, 1, 6)];
+  if (node.id === "tecs" && s.aspd != null) return [livePart(t("{v} m/s", { v: SLOT }), s.aspd, 1, 5)];
+  if (node.id === "throttle" && s.thr_out != null) return [livePart(t("thr {v}%", { v: SLOT }), s.thr_out, 0, 4)];
   if ((node.id === "aileron" || node.id === "elevator" || node.id === "rudder") && s.aspd != null) {
-    return t("{v} m/s", { v: s.aspd.toFixed(1) });
+    return [livePart(t("{v} m/s", { v: SLOT }), s.aspd, 1, 5)];
   }
   return null;
 }
 
 function CardReadout({ node, on }: { node: NodeDef; on: boolean }) {
   const tr = useT();
-  const text = usePicked((s) => (on ? cardLive(node, s) : null));
-  return <span className={text ? "p live" : "p"}>{text ?? tr(node.unit)}</span>;
+  const parts = usePicked((s) => (on ? cardLive(node, s) : null), sameParts);
+  return <span className={parts ? "p live" : "p"}>{parts ? <LiveParts parts={parts} /> : tr(node.unit)}</span>;
 }
 
 function rankFill(band: Band): string {

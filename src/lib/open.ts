@@ -1,4 +1,5 @@
 import { APP_HTTP } from "../mav/link";
+import { openAppLink } from "./nav";
 
 export function externalPage(href: string): boolean {
   try {
@@ -27,4 +28,25 @@ export function openExternal(url: string) {
   }).catch(() => {
     window.open(url, "_blank", "noopener");
   });
+}
+
+/**
+ * A plain left click on a link: an app link moves this window, a web page opens in the system browser (the desktop
+ * webview opens no new windows of its own). Anything else is left to the browser.
+ */
+export function followLinkClick(ev: MouseEvent): void {
+  if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const node = ev.target;
+  if (!(node instanceof Element)) return;
+  const link = node.closest("a");
+  if (!link) return;
+  const raw = link.getAttribute("href") || "";
+  if (raw && openAppLink(raw)) {
+    ev.preventDefault();
+    return;
+  }
+  const href = link.href || "";
+  if (!externalPage(href)) return;
+  ev.preventDefault();
+  openExternal(href);
 }

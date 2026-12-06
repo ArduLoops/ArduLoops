@@ -15,7 +15,30 @@ macro_rules! doc {
 fn tool_schema() -> Value {
     let mut tools = tool_schema_static();
     mission_kinds_into(&mut tools);
+    sitl_tools_into(&mut tools);
+    if let Some(list) = tools.as_array_mut() {
+        list.push(skill_load_schema());
+    }
     tools
+}
+
+/// `skill_load`: the names come from the embedded skills; the catalog itself is in the root skill.
+fn skill_load_schema() -> Value {
+    let names: Vec<&str> = SKILLS.iter().map(|s| s.name).collect();
+    json!({
+        "name": "skill_load",
+        "description": doc!(
+            "Load skills by name from the Skills list: their tools are declared from the next step.",
+            "The result gives each skill's text and its tool names. A skill already loaded returns `already` true.",
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "names": { "type": "array", "items": { "type": "string", "enum": names }, "description": "Skill names, as the Skills list names them." }
+            },
+            "required": ["names"]
+        }
+    })
 }
 
 /// The commands most missions use. `mission_edit`'s `kind` gives their fields in full; the
@@ -70,6 +93,7 @@ fn tool_schema_static() -> Value {
                 "It also says whether the parameter set on the link is complete.",
                 "It returns `controller_key` and `vehicle_comment`, the local note stored for this vehicle.",
                 "It returns `sitl`, true when this link is a simulator.",
+                "It returns `sensors`: each sensor the board found at boot or a TYPE parameter sets, with its bus and live health.",
             ),
             "parameters": { "type": "object", "properties": {} }
         },
@@ -78,7 +102,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "The setup state of the linked vehicle as the Setup tab shows it: each step with its state and reason, and whether it can arm.",
                 "The states come from the same rules as the Setup list, including PreArm lines matched to steps.",
-                "Without `section` it returns one line per step. With a step id it returns that step with the parameters it reads and their values.",
+                "Without `section` it returns one line per step and the sensor list. With a step id it returns that step with the parameters it reads and their values.",
             ),
             "parameters": {
                 "type": "object",
@@ -86,9 +110,9 @@ fn tool_schema_static() -> Value {
                     // Step ids are defined in ArduLoops `src/components/HardwareSetup.tsx` (COPTER, PLANE). Keep both lists the same.
                     "section": {
                         "type": "string",
-                        "enum": ["overview", "frame", "motors", "airframe", "servos", "level", "compass", "airspeed", "battery", "radio", "modes", "failsafe"],
+                        "enum": ["overview", "hardware", "frame", "motors", "airframe", "servos", "level", "compass", "airspeed", "battery", "radio", "modes", "failsafe"],
                         "description": doc!(
-                            "`overview`, or one step. Copter and plane: `level` (accelerometer), `compass`, `battery`, `radio`, `modes`, `failsafe`.",
+                            "`overview`, `hardware` (the sensor list), or one step. Copter and plane: `level` (accelerometer), `compass`, `battery`, `radio`, `modes`, `failsafe`.",
                             "Copter only: `frame`, `motors` (motors and outputs). Plane only: `airframe` (airframe type), `servos` (outputs).",
                             "A step this vehicle does not have returns the ids it does have.",
                         ),
@@ -157,7 +181,10 @@ fn tool_schema_static() -> Value {
                 "Downloaded DataFlash .bin files on this computer, newest first.",
                 "An `id` from here is the `file` for the local log tools.",
             ),
-            "parameters": { "type": "object", "properties": {} }
+            "parameters": { "type": "object", "properties": {
+                "limit": { "type": "number", "description": "How many rows. Default 20, at most 200." },
+                "query": { "type": "string", "description": "Only rows whose id, board, or original name contains this text." }
+            } }
         },
         {
             "name": "log_inspect",
@@ -290,6 +317,7 @@ fn tool_schema_static() -> Value {
                                 "message": { "type": "string", "description": "A DataFlash message name from `log_schema`, such as `RATE`." },
                                 "field": { "type": "string", "description": "A column of that message. For `track` and `frf`, the actual column." },
                                 "op": { "type": "string", "description": "`min`, `max`, `mean`, `rms`, `count`, `fft`, `track`, or `frf`." },
+                                "instance": { "type": "number", "description": "For a message with one row per sensor (VIBE `IMU`, BARO `I`): that one. Omit it for all of them, pooled and in `by_instance`." },
                                 "start_us": { "type": "number", "description": "TimeUS lower bound, in microseconds. Omit it for no lower bound." },
                                 "end_us": { "type": "number", "description": "TimeUS upper bound, in microseconds. Omit it for no upper bound." }
                             },
@@ -300,6 +328,7 @@ fn tool_schema_static() -> Value {
                     "message": { "type": "string", "description": "One DataFlash message name, if `jobs` is omitted." },
                     "field": { "type": "string", "description": "A column of that message, if `jobs` is omitted. For `track` and `frf`, the actual column." },
                     "op": { "type": "string", "description": "`min`, `max`, `mean`, `rms`, `count`, `fft`, `track`, or `frf`, if `jobs` is omitted." },
+                    "instance": { "type": "number", "description": "One sensor's rows of that message, if `jobs` is omitted." },
                     "start_us": { "type": "number", "description": "TimeUS lower bound, in microseconds, if `jobs` is omitted." },
                     "end_us": { "type": "number", "description": "TimeUS upper bound, in microseconds, if `jobs` is omitted." }
                 },
@@ -421,6 +450,7 @@ fn tool_schema_static() -> Value {
                 "The buttons replace such questions at the end of the reply text.",
                 "For example, after a detailed analysis, an offer can be an interactive HTML report made with `save_document`, when that tool is in this conversation.",
                 "A later call in the same turn replaces the buttons.",
+                "Sent in the same response as the reply text, with no other call, it ends the turn.",
             ),
             "parameters": {
                 "type": "object",
@@ -490,6 +520,7 @@ fn tool_schema_static() -> Value {
                                         "properties": {
                                             "message": { "type": "string", "description": "A DataFlash message name in `file`." },
                                             "field": { "type": "string", "description": "A column of that message." },
+                                            "instance": { "type": "number", "description": "For a message with one row per sensor (VIBE `IMU`, BARO `I`): that one. Omit it for a line per instance." },
                                             "name": { "type": "string", "description": "The legend label. Omit it to use `message.field`." }
                                         },
                                         "required": ["message", "field"]
@@ -620,7 +651,7 @@ fn tool_schema_static() -> Value {
             "name": "live_fields",
             "description": doc!(
                 "Which live `MESSAGE.field` names have arrived on the link.",
-                "`fields` is an object. The key is the id for `live_buffer` and `show_live`.",
+                "`fields` is an object: each key is a message, each entry a field with its MAVLink unit. `MESSAGE.field` is the id for `live_buffer` and `show_live`.",
                 "A field that has not arrived is not listed.",
                 "A `gcs:send_named_float` name arrives as `NAMED_VALUE_FLOAT.NAME`.",
                 "A `gcs:send_named_int` name arrives as `NAMED_VALUE_INT.NAME`.",
@@ -657,6 +688,46 @@ fn tool_schema_static() -> Value {
             }
         },
         {
+            "name": "frame_layout",
+            "description": doc!(
+                "ArduPilot's motor layout of a multicopter frame, and what its mixer does on the real geometry.",
+                "For a built-in FRAME_CLASS and FRAME_TYPE it gives each motor's number, output function, side, spin, motor test letter, and mixer factors, from AP_MotorsMatrix at the stable tag.",
+                "With `motors` it takes real positions: arm lengths or x and y for the built-in motors, or a whole custom frame with spin, as a Lua matrix would have.",
+                "It computes what each command adds on the other axes, the thrust each motor carries at hover, and factors that give each axis alone, with the Lua lines for them.",
+                "It lists the source lines that define the layout and the mix.",
+                "Without a frame it uses the linked vehicle's FRAME_CLASS and FRAME_TYPE.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "frame_class": { "description": "FRAME_CLASS: a number or a name such as `HEXA`. 15 or none with `motors` is a custom layout.", "anyOf": [{ "type": "integer" }, { "type": "string" }] },
+                    "frame_type": { "description": "FRAME_TYPE: a number or a name such as `X` or `H`.", "anyOf": [{ "type": "integer" }, { "type": "string" }] },
+                    "motors": {
+                        "type": "array",
+                        "description": "Real positions, in one unit for all. With a built-in frame each entry changes the motor of that `number`: `arm` keeps its direction, `x` and `y` set the point. Without one, every motor needs a position and `spin`.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "number": { "type": "integer", "description": "ArduPilot motor number, from 1." },
+                                "x": { "type": "number", "description": "Forward of the centre of gravity." },
+                                "y": { "type": "number", "description": "Right of the centre of gravity." },
+                                "arm": { "type": "number", "description": "Distance from the centre." },
+                                "angle": { "type": "number", "description": "Degrees from the nose, clockwise seen from above; with `arm`." },
+                                "spin": { "type": "string", "enum": ["cw", "ccw", "none"], "description": "Propeller spin seen from above." },
+                                "roll": { "type": "number", "description": "A roll factor already in use, for a custom frame." },
+                                "pitch": { "type": "number", "description": "A pitch factor already in use, for a custom frame." },
+                                "yaw": { "type": "number", "description": "A yaw factor already in use, for a custom frame." },
+                                "order": { "type": "integer", "description": "Motor test order." }
+                            }
+                        }
+                    },
+                    "arm_length": { "type": "number", "description": "Distance from the centre for built-in motors not in `motors`, in the same unit." },
+                    "cg": { "type": "array", "items": { "type": "number" }, "description": "Centre of gravity [x, y] from the frame centre, in the same unit." }
+                },
+                "required": []
+            }
+        },
+        {
             "name": "param_doc",
             "description": doc!(
                 "The official description, range, and units for exact parameter names.",
@@ -687,7 +758,7 @@ fn tool_schema_static() -> Value {
             "name": "ardupilot_doc",
             "description": doc!(
                 "Search the official vehicle docs.",
-                "The first result starts at the paragraph that mentions the `query` and is at most 1400 characters.",
+                "The first result starts at the paragraph that mentions the `query` and is at most 4000 characters.",
                 "`offset` continues that same page: pass `next_offset` from the previous result with the same `query`.",
                 "`query` is a few words.",
                 "The result is text.",
@@ -742,9 +813,11 @@ fn tool_schema_static() -> Value {
             "name": "firmware_source_read",
             "description": doc!(
                 "Read a line range from a pinned stable tag.",
-                "Pass `path`, or `paths` for several files, or one `glob` of a single directory such as `libraries/AP_Motors/*.cpp`.",
-                "One call reads at most 8 files.",
-                "`path` is a repository path a previous tool result already named, or a file this glob just listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
+                "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
+                "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files without reading them.",
+                "With `pattern`, the result is the lines of those files, or of up to 12 files the glob matches, that contain it: one `path:line: text` per hit, at most 80.",
+                "One call reads at most 8 files; several files share the 500 lines unless a file gives its own `end_line`.",
+                "`path` is a repository path a previous tool result already named, or a file a glob listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
                 "A guessed filename is not in the tree.",
                 "`start_line` and `end_line` are inclusive.",
                 "When `end_line` is omitted the slice is 500 lines.",
@@ -760,7 +833,8 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "path": { "type": "string", "description": "One repository path a previous result already named, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`." },
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Several of those paths. One call reads at most 8 files." },
-                    "glob": { "type": "string", "description": "One directory pattern, such as `libraries/AP_Motors/*.cpp`." },
+                    "glob": { "type": "string", "description": "One directory pattern, such as `libraries/AP_Motors/*.cpp`. It lists the files." },
+                    "pattern": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`. Searches `path`, `paths`, or the `glob` files." },
                     "start_line": { "type": "number", "description": "First line, inclusive. Defaults to 1." },
                     "end_line": { "type": "number", "description": "Last line, inclusive. Omit it for 500 lines. One call returns at most 500." }
                 }
@@ -779,7 +853,8 @@ fn tool_schema_static() -> Value {
                     "resource": { "type": "string", "description": "`vehicles`, `versions`, `boards`, `features`, or `standard_artifacts`." },
                     "vehicle_id": { "type": "string", "description": "An id from `vehicles`, such as `copter`. Required except for `vehicles`." },
                     "version_id": { "type": "string", "description": "An id from `versions`. Required for `boards`, `features`, and `standard_artifacts`." },
-                    "board_id": { "type": "string", "description": "A board name from `boards`, such as `JHEM_JHEF405`. Required for `features` and `standard_artifacts`." }
+                    "board_id": { "type": "string", "description": "A board name from `boards`, such as `JHEM_JHEF405`. Required for `features` and `standard_artifacts`." },
+                    "category": { "type": "string", "description": "For `features`: one category id, such as `AHRS`, for each feature's description and dependencies." }
                 },
                 "required": ["resource"]
             }
@@ -816,7 +891,9 @@ fn tool_schema_static() -> Value {
         {
             "name": "firmware_library",
             "description": doc!(
-                "Local downloaded firmware images and compatibility with the connected controller.",
+                "Local downloaded firmware images.",
+                "With a controller linked, `artifacts` holds only the images for its board and vehicle; `other_boards` counts the images for other boards, which are left out.",
+                "With no controller linked, `artifacts` holds every image, each with `compatible: false`.",
                 "`running` is the image this app last wrote to the connected controller, and only while the firmware hash on the controller still matches that image.",
                 "`running.features` is that image's customization list.",
                 "The controller does not report features.",
@@ -916,6 +993,7 @@ fn tool_schema_static() -> Value {
                 "`prepare`, `ports`, and `status` always run.",
                 "`start_bootloader` writes the image only when `confirmation` is the exact phrase from `prepare`, the vehicle is linked, and it is disarmed.",
                 "While safe mode is off, `start_bootloader` is stored as a card, this turn stops, and nothing is sent until the user approves it.",
+                "`start_bootloader` returns, directly or through the card, only after the upload ends: `state` is `written_verified` or `failed`, with `error` on failure.",
             ),
             "parameters": {
                 "type": "object",
@@ -932,13 +1010,16 @@ fn tool_schema_static() -> Value {
         {
             "name": "vehicle_logs",
             "description": doc!(
-                "Logs still stored on the vehicle, and which of them already has a local copy of the same size.",
-                "Each row has `id`, `size`, and `time_utc`.",
+                "Logs still stored on the vehicle, newest first, and which of them already has a local copy of the same size.",
+                "Each row has `id`, `size`, and `time`.",
                 "This list does not download bytes.",
             ),
             "parameters": {
                 "type": "object",
-                "properties": { "refresh": { "type": "boolean", "description": "When true, ask the vehicle again. Defaults to true." } }
+                "properties": {
+                    "refresh": { "type": "boolean", "description": "When true, ask the vehicle again. Defaults to true." },
+                    "limit": { "type": "number", "description": "How many of the newest logs to list. Defaults to 30, at most 500." }
+                }
             }
         },
         {
@@ -985,7 +1066,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "diagnostics",
             "description": doc!(
-                "Firmware identity, sensor health, flow, `STATUSTEXT`, command ACKs, and parameter download completeness.",
+                "Firmware identity, sensor health (present, unhealthy, not enabled), battery, EKF flags and variances, link load, `STATUSTEXT` lines (each once, newest first), command ACKs counted per command and result, and parameter download completeness.",
                 "`params.missing` is how many parameter slots have not arrived. It is not a list of names.",
             ),
             "parameters": {
@@ -1244,8 +1325,8 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "wizard": {
                         "type": "string",
-                        "enum": ["accel", "board_orientation", "compass", "compass_orient", "compass_mot", "motors", "radio_ends", "radio_directions", "modes", "failsafe_test", "frame", "arming_checks", "battery_sensor", "battery_voltage", "battery_current", "failsafe", "servos", "airspeed"],
-                        "description": "Which wizard window to open. Copter and plane: `accel`, `board_orientation`, `compass`, `compass_orient`, `radio_ends`, `radio_directions`, `modes`, `failsafe_test`, `battery_sensor`, `battery_voltage`, `battery_current`, `failsafe`, `arming_checks`. Copter only: `compass_mot`, `motors`, `frame`. Plane only: `servos`, `airspeed`."
+                        "enum": ["accel", "board_orientation", "compass", "compass_orient", "compass_mot", "motors", "radio_ends", "radio_directions", "modes", "failsafe_test", "frame", "arming_checks", "battery_sensor", "battery_voltage", "battery_current", "failsafe", "servos", "airspeed", "flow_check"],
+                        "description": "Which wizard window to open. Copter and plane: `accel`, `board_orientation`, `compass`, `compass_orient`, `radio_ends`, `radio_directions`, `modes`, `failsafe_test`, `battery_sensor`, `battery_voltage`, `battery_current`, `failsafe`, `arming_checks`, `flow_check`. Copter only: `compass_mot`, `motors`, `frame`. Plane only: `servos`, `airspeed`."
                     },
                     "title": {
                         "type": "string",
@@ -1351,6 +1432,81 @@ fn tool_schema_static() -> Value {
                 },
                 "required": ["reason"]
             }
+        },
+        {
+            "name": "file_list",
+            "description": doc!(
+                "The entries of one directory on the connected vehicle, over MAVLink file transfer.",
+                "Pass `path`. `/` lists the root: the SD card or flash filesystem when the board has one, and ArduPilot's own filesystems `@SYS`, `@ROMFS`, `@PARAM` and `@MISSION`.",
+                "Each entry has `name`, `kind` (`file` or `dir`) and `bytes`.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "A directory, such as `/`, `@SYS` or `APM/LOGS`." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "file_read",
+            "description": doc!(
+                "One file from the connected vehicle, over MAVLink file transfer.",
+                "Pass `path`, such as `@SYS/threads.txt`, `@SYS/tasks.txt`, `@SYS/memory.txt`, `@SYS/uarts.txt` or `@SYS/persistent.parm`.",
+                "Text comes back as `text`, at most 60000 characters. A binary file comes back as its size and its first 256 bytes in hex.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "A file path from `file_list`." }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "file_write",
+            "description": doc!(
+                "Create a text file on the vehicle or replace one that already exists.",
+                "Pass `path`, the full `body`, and `reason`.",
+                "Nothing is written until the user approves the card in the chat. Safe mode does not skip the card.",
+                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file to write, such as `APM/notes.txt`." },
+                    "body": { "type": "string", "description": "The whole text of the file, at most 1 MB." },
+                    "reason": { "type": "string", "description": "Why this file is written, in a short phrase the user can read on the card." }
+                },
+                "required": ["path", "body", "reason"]
+            }
+        },
+        {
+            "name": "file_delete",
+            "description": doc!(
+                "Delete one file on the vehicle.",
+                "Pass `path` and `reason`.",
+                "Nothing is deleted until the user approves the card in the chat. Safe mode does not skip the card.",
+                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "A file path from `file_list`." },
+                    "reason": { "type": "string", "description": "Why this file is deleted, in a short phrase the user can read on the card." }
+                },
+                "required": ["path", "reason"]
+            }
+        },
+        {
+            "name": "crash_dump",
+            "description": doc!(
+                "The crash dump on the connected board, decoded: the exception, the fault status bits, the registers, and return-address candidates from the stack.",
+                "With the ELF of the running build in the firmware library, each address also has its function and source line.",
+                "It also returns `@SYS/persistent.parm`, the fault record the firmware keeps across the reset.",
+                "`present: false` means the board holds no dump.",
+            ),
+            "parameters": { "type": "object", "properties": {} }
         },
         {
             "name": "mission_read",

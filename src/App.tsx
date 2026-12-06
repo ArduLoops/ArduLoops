@@ -16,8 +16,8 @@ import { CopterApp } from "./copter/App";
 import { ControllerView } from "./components/ControllerView";
 import { usePhone } from "./lib/phone";
 import { useT } from "./i18n/i18n";
-import { externalPage, openExternal } from "./lib/open";
-import { dropRestoredBoard, followDetachedNav, followOsLinks, navigate, navHref, openAppLink, useNavParam } from "./lib/nav";
+import { followLinkClick } from "./lib/open";
+import { dropRestoredBoard, followDetachedNav, followOsLinks, navigate, navHref, useNavParam } from "./lib/nav";
 import { addLog, setLogHandler } from "./log";
 import { send } from "./mav/cmd";
 import { APP_HTTP, formatLink, loadLink, loadLinkHistory, parseLink, rememberLink, saveLink, type LinkKind } from "./mav/link";
@@ -290,25 +290,9 @@ export function App() {
   useEffect(() => followOsLinks(), []);
 
   useEffect(() => {
-    const onClick = (ev: MouseEvent) => {
-      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-      const node = ev.target;
-      if (!(node instanceof Element)) return;
-      const link = node.closest("a");
-      if (!link) return;
-      // An app link (arduloops://open?… or ?frame=…) moves this window; it never opens a browser.
-      const raw = link.getAttribute("href") || "";
-      if (raw && openAppLink(raw)) {
-        ev.preventDefault();
-        return;
-      }
-      const href = link.href || "";
-      if (!externalPage(href)) return;
-      ev.preventDefault();
-      openExternal(href);
-    };
-    document.addEventListener("click", onClick);
-    return () => document.removeEventListener("click", onClick);
+    // An app link (arduloops://open?… or ?frame=…) moves this window; it never opens a browser.
+    document.addEventListener("click", followLinkClick);
+    return () => document.removeEventListener("click", followLinkClick);
   }, []);
 
   useEffect(() => {

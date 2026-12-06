@@ -10,6 +10,8 @@ import { DEFAULT_MODELS, formatCredits, formatTokens, formatUsd, loadCachedModel
 import { IMAGES_PER_MESSAGE, imageFiles, shrinkImage } from "../assistant/images";
 import { Disconnected } from "./Disconnected";
 import { ProfileCard } from "./ProfileForm";
+import { TurnRate } from "./TurnRate";
+import { FlashProgress, flashHeadLabel, useFlashStatus } from "./FlashProgress";
 import { WizardHost, wizardScope, type WizardAsk } from "./WizardHost";
 import type { WizardClose } from "../wizards/close";
 import { ChartStrip, chartsFromTools } from "./FindingCharts";
@@ -175,6 +177,7 @@ function wizardTitle(tr: typeof import("../i18n/i18n").t, name: string): string 
   if (name === "failsafe_test") return tr("Radio failsafe test");
   if (name === "servos") return tr("Servo outputs");
   if (name === "airspeed") return tr("Airspeed");
+  if (name === "flow_check") return tr("Optical flow check");
   return name;
 }
 
@@ -239,6 +242,10 @@ function proposalTitle(tr: typeof import("../i18n/i18n").t, p: Proposal): string
   if (p.kind === "connect") return tr("Connect");
   if (p.kind === "disconnect") return tr("Disconnect");
   if (p.kind === "erase_logs") return tr("Erase on-board logs");
+  if (p.kind === "file") {
+    const op = (() => { try { return (JSON.parse(p.payload || "{}") as { op?: string }).op; } catch { return ""; } })();
+    return op === "delete" ? tr("Delete {name}", { name: p.param }) : tr("Write {name}", { name: p.param });
+  }
   if (p.kind === "flash") return tr("Flash firmware");
   if (p.kind === "comment" || p.kind === "profile") return tr(p.param);
   return p.param;
@@ -310,6 +317,20 @@ function cardOutcome(tr: typeof import("../i18n/i18n").t, items: Proposal[]): st
   if (statuses.size === 1 && statuses.has("rejected_by_user")) return tr("Rejected");
   if (statuses.size === 1 && statuses.has("failed")) return tr("Failed");
   return null;
+}
+
+/** The error stored on a failed card (`payload.error`), so the card says why and not only that it failed. */
+function failedReason(items: Proposal[]): string {
+  for (const item of items) {
+    if (item.status !== "failed") continue;
+    try {
+      const error = (JSON.parse(item.payload || "{}") as { error?: unknown }).error;
+      if (typeof error === "string" && error.trim()) return error.trim();
+    } catch {
+      /* no stored error */
+    }
+  }
+  return "";
 }
 
 function fmt(value: number | null): string {
@@ -407,6 +428,9 @@ function ProposalIcon({ kind }: { kind: string }) {
   if (kind === "wizard") {
     return <svg {...common}><rect x="2.6" y="2.6" width="10.8" height="10.8" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M5 8h6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>;
   }
+  if (kind === "file") {
+    return <svg {...common}><path d="M4 1.8h5.2L12 4.6v9.6H4z M9 1.8v3h3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>;
+  }
   if (kind === "script") {
     return <svg {...common}><path d="M5.2 4.2 2.4 8l2.8 3.8M10.8 4.2 13.6 8l-2.8 3.8M9 3.2 7 12.8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>;
   }
@@ -458,6 +482,10 @@ function ProposalCard({
   const [draft, setDraft] = useState(() => commentText(shown[0]));
   const expandable = kind === "script" || (!wizardNote && !comment && !profile && (shown.length > 1 || shown.some((item) => item.reason.trim().length > 0)));
   const ids = uniqueChanges(pending).map((item) => item.id);
+  const flash = kind === "flash" && shown.length === 1;
+  const flashStatus = useFlashStatus(flash ? shown[0] : undefined);
+  const headLabel = (flash ? flashHeadLabel(t, flashStatus, shown[0]) : null) ?? outcome;
+  const failure = !flash ? failedReason(shown) : "";
   return (
     <article className={`proposal${waiting.length && !pending.length ? " wait" : ""}${outcome ? " done" : ""}${profile ? " profile" : ""}`}>
       <header className="proposal-head">
@@ -483,12 +511,14 @@ function ProposalCard({
                 <button type="button" className="cyan" disabled={busy} onClick={() => onDecision("approve", ids, comment ? draft : undefined)}>{comment ? t("Save comment") : t("Approve")}</button>
               </>
             )
-          ) : waiting.length ? (
+          ) : waiting.length && !flash ? (
             <button type="button" onClick={() => onCancelWait(waiting[0].id)}>{t("Reject")}</button>
-          ) : outcome ? <span className="proposal-status">{outcome}</span> : null}
+          ) : headLabel ? <span className="proposal-status">{headLabel}</span> : null}
         </div>
       </header>
-      {profile ? (
+      {flash ? (
+        <FlashProgress t={t} item={shown[0]} status={flashStatus} />
+      ) : profile ? (
         <ProfileCard
           payload={shown[0]?.payload ?? ""}
           pending={pending.length > 0}
@@ -524,8 +554,11 @@ function ProposalCard({
             </li>
           ))}
         </ul>
-      ) : <p className="proposal-fold">{changeLine(t, shown[0])}{shown.length > 1 ? `  +${shown.length - 1}` : ""}</p>}
-      {expandable ? <button type="button" className="proposal-more" onClick={() => setMore((open) => !open)}>{more ? t("less") : t("more…")}</button> : null}
+      ) : shown.length > 1 || changeLine(t, shown[0]) !== cardTitle(t, shown) ? (
+        <p className="proposal-fold">{changeLine(t, shown[0])}{shown.length > 1 ? `  +${shown.length - 1}` : ""}</p>
+      ) : null}
+      {failure ? <p className="proposal-error">{failure}</p> : null}
+      {expandable && !flash ? <button type="button" className="proposal-more" onClick={() => setMore((open) => !open)}>{more ? t("less") : t("more…")}</button> : null}
     </article>
   );
 }
@@ -1530,6 +1563,8 @@ function ChatPane({
   const liveOnTools = liveTools > lastProposal && liveTools > lastUser;
   let turnKey = TURN_START;
   let turnGroups: number[] = [];
+  let turnAt: number | null = null;
+  let turnReplied = false;
   const renderBlock = (block: ThreadBlock, index: number): ReactNode => block.kind === "tools" ? (
               <ToolGroup key={block.key} t={t} items={block.items} workedMs={block.workedMs} workedUsd={block.workedUsd} note={block.note} flow={index === liveTools ? flow : undefined} thought={keptThoughts[block.key]} live={busy && liveOnTools && index === liveTools ? live : null} cloud={cloud} hosted={block.workedHosted ?? totals.get(turnKey)?.hosted ?? cloud} />
             ) : block.kind === "proposal" ? (
@@ -1836,6 +1871,10 @@ function ChatPane({
               if (block.kind === "msg" && block.msg.role === "user") {
                 turnKey = block.key;
                 turnGroups = [];
+                turnAt = block.msg.at;
+                turnReplied = false;
+              } else {
+                turnReplied = true;
               }
               if (block.kind === "tools" && block.workedMs != null) turnGroups.push(block.workedMs);
               const next = held[index + 1];
@@ -1844,12 +1883,15 @@ function ChatPane({
               // One group already shows the whole turn: the total would only repeat it.
               const total = sum && !(turnGroups.length === 1 && Math.abs(turnGroups[0] - sum.ms) < 1000) ? sum : undefined;
               const shown = renderBlock(block, index);
-              return total && total.ms > 0 ? (
+              const sumLine = total && total.ms > 0 ? <TurnTotal t={t} total={total} /> : null;
+              const rate = ends && turnReplied && turnAt != null;
+              if (!sumLine && !rate) return shown;
+              return (
                 <Fragment key={block.key}>
                   {shown}
-                  <TurnTotal t={t} total={total} />
+                  {rate ? <TurnRate key={`${chatId}:${turnAt}`} t={t} chat={chatId} turnAt={turnAt!} model={`${cloud ? "cloud" : provider}/${model}`}>{sumLine}</TurnRate> : sumLine}
                 </Fragment>
-              ) : shown;
+              );
             })}
             {busy && !live?.reply && !liveOnTools ? (
               <div className="ai-tools-live" role="status">
@@ -2950,6 +2992,28 @@ function DocStrip({ docs }: { docs: SavedDoc[] }) {
   );
 }
 
+/** Copies a document's public address; a tick shows it was copied. */
+function LinkCopyButton({ url }: { url: string }) {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const id = window.setTimeout(() => setDone(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [done]);
+  return (
+    <button
+      type="button"
+      className="ai-icon-btn"
+      aria-label={done ? t("Copied") : t("Copy link")}
+      title={done ? t("Copied") : t("Copy link")}
+      onClick={() => void copyText(url).then((ok) => setDone(ok))}
+    >
+      {done ? <CheckIcon /> : <CopyIcon />}
+    </button>
+  );
+}
+
 export function DocWindow({ doc, onClose, detached = false }: { doc: SavedDoc; onClose: () => void; detached?: boolean }) {
   const t = useT();
   const [loaded, setLoaded] = useState<CloudDoc | null>(null);
@@ -2980,11 +3044,11 @@ export function DocWindow({ doc, onClose, detached = false }: { doc: SavedDoc; o
   const isShared = Boolean(loaded?.shared || shareUrl);
   const browserUrl = shareUrl || doc.url;
 
-  async function onToggleShare() {
+  async function onToggleShare(renew = false) {
     if (!ownerDocId) return;
     setBusy(true);
     try {
-      if (isShared) {
+      if (isShared && !renew) {
         const res = await ai.unshareDoc({ id: ownerDocId, url: doc.url });
         setShareUrl("");
         setLoaded((prev) => prev ? { ...prev, shared: res.shared, views: res.views ?? prev.views } : prev);
@@ -3040,9 +3104,23 @@ export function DocWindow({ doc, onClose, detached = false }: { doc: SavedDoc; o
         ) : null}
       </>}
     >
-      {shareUrl ? (
+      {isShared ? (
         <div className="ai-doc-share-bar">
-          <a href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a>
+          {shareUrl ? (
+            <>
+              <a href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a>
+              <LinkCopyButton url={shareUrl} />
+            </>
+          ) : (
+            <>
+              <span>{t("This link was made before links were kept, so it cannot be shown. A new link replaces it.")}</span>
+              {ownerDocId ? (
+                <button type="button" className="ai-doc-action" disabled={busy || !loaded} onClick={() => void onToggleShare(true)}>
+                  {t("New link")}
+                </button>
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
       <div className="ai-doc-body">
@@ -3111,6 +3189,13 @@ function missionHint(input?: string, output?: string): string {
   return op;
 }
 
+// frame_layout: "HEXA X" from its input or its result.
+function frameBit(value: Record<string, unknown>): string {
+  const frame = value.frame as Record<string, unknown> | undefined;
+  const parts = frame ? [frame.class_name, frame.type_name] : [value.frame_class, value.frame_type];
+  return parts.filter((p) => typeof p === "string" || typeof p === "number").join(" ");
+}
+
 function nameHint(raw?: string): string {
   if (!raw) return "";
   try {
@@ -3124,6 +3209,7 @@ function nameHint(raw?: string): string {
       textBit(value.name),
       pathBit(value) || spanned(textBit(value.glob), value) || textBit(value.prefix) || textBit(value.query) || textBit(value.url) || textBit(value.title),
       textBit(value.slug),
+      frameBit(value),
       chartsBit(value.charts),
       paramBit(value.params) || changeBit(value.changes) || resultNames(value.results),
       textBit(value.mode),

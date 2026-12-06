@@ -41,6 +41,8 @@
   .setup-ov { margin-bottom: 2px; }
   .setup-ov.todo .setup-state, .setup-ov.done .setup-state { color: var(--dim); }
   .setup-ov.done .setup-state { color: var(--ok); }
+  .setup-sens { margin-bottom: 2px; }
+  .setup-sens.todo .setup-state, .setup-sens.done .setup-state { color: var(--dim); }
   /* Setup overview */
   .sov { display: flex; flex-direction: column; gap: 10px; }
   .sov-top { display: flex; align-items: center; gap: 18px; padding: 14px 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line-soft); }

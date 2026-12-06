@@ -1,0 +1,1859 @@
+{
+ "tag": "Copter-4.6.2",
+ "source": "https://raw.githubusercontent.com/ArduPilot/ardupilot/Copter-4.6.2/libraries/AP_Motors/AP_MotorsMatrix.cpp",
+ "class_names": {
+  "0": "UNDEFINED",
+  "1": "QUAD",
+  "2": "HEXA",
+  "3": "OCTA",
+  "4": "OCTAQUAD",
+  "5": "Y6",
+  "6": "HELI",
+  "7": "TRI",
+  "8": "SINGLE",
+  "9": "COAX",
+  "10": "TAILSITTER",
+  "11": "HELI_DUAL",
+  "12": "DODECAHEXA",
+  "13": "HELI_QUAD",
+  "14": "DECA",
+  "15": "SCRIPTING_MATRIX",
+  "16": "6DOF_SCRIPTING",
+  "17": "DYNAMIC_SCRIPTING_MATRIX"
+ },
+ "type_names": {
+  "0": "PLUS",
+  "1": "X",
+  "2": "V",
+  "3": "H",
+  "4": "VTAIL",
+  "5": "ATAIL",
+  "6": "PLUSREV (plus with reversed motor direction)",
+  "10": "Y6B",
+  "11": "Y6F (for FireFlyY6)",
+  "12": "BF_X (X frame, betaflight ordering)",
+  "13": "DJI_X (X frame, DJI ordering)",
+  "14": "CW_X (X frame, clockwise ordering)",
+  "15": "I ((sideways H) octo only)",
+  "16": "NYT_PLUS (plus frame, no differential torque for yaw)",
+  "17": "NYT_X (X frame, no differential torque for yaw)",
+  "18": "BF_X_REV (X frame, betaflight ordering, reversed motors)",
+  "19": "Y4 (Y4 Quadrotor frame)"
+ },
+ "classes": {
+  "1": {
+   "name": "QUAD",
+   "function": "setup_quad_matrix",
+   "line": 575,
+   "types": {
+    "0": {
+     "name": "PLUS",
+     "label": "PLUS",
+     "line": 580,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 90,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": -90,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": 0,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": 180,
+       "yaw": -1,
+       "order": 3
+      }
+     ]
+    },
+    "1": {
+     "name": "X",
+     "label": "X",
+     "line": 591,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 2
+      }
+     ]
+    },
+    "2": {
+     "name": "V",
+     "label": "V",
+     "line": 677,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 0.7981,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": -0.7981,
+       "order": 4
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 2
+      }
+     ]
+    },
+    "3": {
+     "name": "H",
+     "label": "H",
+     "line": 688,
+     "comment": "H frame set-up - same as X but motors spin in opposite directions",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 2
+      }
+     ]
+    },
+    "4": {
+     "name": "VTAIL",
+     "label": "VTAIL",
+     "line": 700,
+     "comment": "",
+     "motors": [
+      {
+       "roll_angle": 60,
+       "pitch_angle": 60,
+       "yaw": 0,
+       "order": 1
+      },
+      {
+       "roll_angle": 0,
+       "pitch_angle": -160,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "roll_angle": -60,
+       "pitch_angle": -60,
+       "yaw": 0,
+       "order": 4
+      },
+      {
+       "roll_angle": 0,
+       "pitch_angle": 160,
+       "yaw": 1,
+       "order": 2
+      }
+     ]
+    },
+    "5": {
+     "name": "ATAIL",
+     "label": "ATAIL",
+     "line": 723,
+     "comment": "",
+     "motors": [
+      {
+       "roll_angle": 60,
+       "pitch_angle": 60,
+       "yaw": 0,
+       "order": 1
+      },
+      {
+       "roll_angle": 0,
+       "pitch_angle": -160,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "roll_angle": -60,
+       "pitch_angle": -60,
+       "yaw": 0,
+       "order": 4
+      },
+      {
+       "roll_angle": 0,
+       "pitch_angle": 160,
+       "yaw": -1,
+       "order": 2
+      }
+     ]
+    },
+    "6": {
+     "name": "PLUSREV",
+     "label": "PLUSREV",
+     "line": 743,
+     "comment": "plus with reversed motor directions",
+     "motors": [
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": -90,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 0,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 180,
+       "yaw": 1,
+       "order": 3
+      }
+     ]
+    },
+    "12": {
+     "name": "BF_X",
+     "label": "BF_X",
+     "line": 626,
+     "comment": "betaflight quad X order see: https://fpvfrenzy.com/betaflight-motor-order/",
+     "motors": [
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 4
+      }
+     ]
+    },
+    "13": {
+     "name": "DJI_X",
+     "label": "DJI_X",
+     "line": 651,
+     "comment": "DJI quad X order see https://forum44.djicdn.com/data/attachment/forum/201711/26/172348bppvtt1ot1nrtp5j.jpg",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 2
+      }
+     ]
+    },
+    "14": {
+     "name": "CW_X",
+     "label": "CW_X",
+     "line": 664,
+     "comment": "\"clockwise X\" motor order. Motors are ordered clockwise from front right matching test order",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 4
+      }
+     ]
+    },
+    "16": {
+     "name": "NYT_PLUS",
+     "label": "NYT_PLUS",
+     "line": 603,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 90,
+       "yaw": 0,
+       "order": 2
+      },
+      {
+       "angle": -90,
+       "yaw": 0,
+       "order": 4
+      },
+      {
+       "angle": 0,
+       "yaw": 0,
+       "order": 1
+      },
+      {
+       "angle": 180,
+       "yaw": 0,
+       "order": 3
+      }
+     ]
+    },
+    "17": {
+     "name": "NYT_X",
+     "label": "NYT_X",
+     "line": 614,
+     "comment": "APM_BUILD_TYPE(APM_BUILD_ArduPlane) || APM_BUILD_TYPE(APM_BUILD_UNKNOWN)",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 0,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": 0,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": 0,
+       "order": 4
+      },
+      {
+       "angle": 135,
+       "yaw": 0,
+       "order": 2
+      }
+     ]
+    },
+    "18": {
+     "name": "BF_X_REV",
+     "label": "X_REV",
+     "line": 639,
+     "comment": "betaflight quad X order, reversed motors",
+     "motors": [
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 4
+      }
+     ]
+    },
+    "19": {
+     "name": "Y4",
+     "label": "Y4",
+     "line": 755,
+     "comment": "Y4 motor definition with right front CCW, left front CW",
+     "motors": [
+      {
+       "roll": -1,
+       "pitch": 1,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "roll": 0,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "roll": 0,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "roll": 1,
+       "pitch": 1,
+       "yaw": -1,
+       "order": 4
+      }
+     ]
+    }
+   }
+  },
+  "2": {
+   "name": "HEXA",
+   "function": "setup_hexa_matrix",
+   "line": 774,
+   "types": {
+    "0": {
+     "name": "PLUS",
+     "label": "PLUS",
+     "line": 779,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 0,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": 180,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": -120,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "angle": 60,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": -60,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "angle": 120,
+       "yaw": -1,
+       "order": 3
+      }
+     ]
+    },
+    "1": {
+     "name": "X",
+     "label": "X",
+     "line": 792,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": -90,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -30,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": 150,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 30,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -150,
+       "yaw": -1,
+       "order": 4
+      }
+     ]
+    },
+    "3": {
+     "name": "H",
+     "label": "H",
+     "line": 805,
+     "comment": "H is same as X except middle motors are closer to center",
+     "motors": [
+      {
+       "roll": -1,
+       "pitch": 0,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "roll": 1,
+       "pitch": 0,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "roll": 1,
+       "pitch": 1,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "roll": -1,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "roll": -1,
+       "pitch": 1,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "roll": 1,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 4
+      }
+     ]
+    },
+    "13": {
+     "name": "DJI_X",
+     "label": "DJI_X",
+     "line": 819,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 30,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -30,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -90,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -150,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 150,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 2
+      }
+     ]
+    },
+    "14": {
+     "name": "CW_X",
+     "label": "CW_X",
+     "line": 832,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 30,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 150,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": -150,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": -90,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -30,
+       "yaw": -1,
+       "order": 6
+      }
+     ]
+    }
+   }
+  },
+  "3": {
+   "name": "OCTA",
+   "function": "setup_octa_matrix",
+   "line": 853,
+   "types": {
+    "0": {
+     "name": "PLUS",
+     "label": "PLUS",
+     "line": 858,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 0,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": 180,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "angle": -90,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 3
+      }
+     ]
+    },
+    "1": {
+     "name": "X",
+     "label": "X",
+     "line": 874,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 22.5,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": -157.5,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "angle": 67.5,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": 157.5,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": -22.5,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "angle": -112.5,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "angle": -67.5,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": 112.5,
+       "yaw": -1,
+       "order": 3
+      }
+     ]
+    },
+    "2": {
+     "name": "V",
+     "label": "V",
+     "line": 889,
+     "comment": "",
+     "motors": [
+      {
+       "roll": 0.83,
+       "pitch": 0.34,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "roll": -0.67,
+       "pitch": -0.32,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "roll": 0.67,
+       "pitch": -0.32,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "roll": -0.5,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "roll": 1,
+       "pitch": 1,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "roll": -0.83,
+       "pitch": 0.34,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "roll": -1,
+       "pitch": 1,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "roll": 0.5,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 5
+      }
+     ]
+    },
+    "3": {
+     "name": "H",
+     "label": "H",
+     "line": 904,
+     "comment": "",
+     "motors": [
+      {
+       "roll": -1,
+       "pitch": 1,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "roll": 1,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "roll": -1,
+       "pitch": 0.333,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "roll": -1,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "roll": 1,
+       "pitch": 1,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "roll": 1,
+       "pitch": -0.333,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "roll": 1,
+       "pitch": 0.333,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "roll": -1,
+       "pitch": -0.333,
+       "yaw": -1,
+       "order": 3
+      }
+     ]
+    },
+    "13": {
+     "name": "DJI_X",
+     "label": "DJI_X",
+     "line": 934,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 22.5,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -22.5,
+       "yaw": -1,
+       "order": 8
+      },
+      {
+       "angle": -67.5,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": -112.5,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -157.5,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 157.5,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 112.5,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 67.5,
+       "yaw": -1,
+       "order": 2
+      }
+     ]
+    },
+    "14": {
+     "name": "CW_X",
+     "label": "CW_X",
+     "line": 949,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 22.5,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 67.5,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 112.5,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 157.5,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": -157.5,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -112.5,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -67.5,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": -22.5,
+       "yaw": -1,
+       "order": 8
+      }
+     ]
+    },
+    "15": {
+     "name": "I",
+     "label": "I",
+     "line": 919,
+     "comment": "",
+     "motors": [
+      {
+       "roll": 0.333,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "roll": -0.333,
+       "pitch": 1,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "roll": 1,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "roll": 0.333,
+       "pitch": 1,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "roll": -0.333,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "roll": -1,
+       "pitch": 1,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "roll": -1,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "roll": 1,
+       "pitch": 1,
+       "yaw": -1,
+       "order": 7
+      }
+     ]
+    }
+   }
+  },
+  "4": {
+   "name": "OCTAQUAD",
+   "function": "setup_octaquad_matrix",
+   "line": 972,
+   "types": {
+    "0": {
+     "name": "PLUS",
+     "label": "PLUS",
+     "line": 977,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 0,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -90,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": 180,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": -90,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "angle": 0,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 90,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": 180,
+       "yaw": -1,
+       "order": 6
+      }
+     ]
+    },
+    "1": {
+     "name": "X",
+     "label": "X",
+     "line": 992,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 6
+      }
+     ]
+    },
+    "2": {
+     "name": "V",
+     "label": "V",
+     "line": 1007,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 0.7981,
+       "order": 1
+      },
+      {
+       "angle": -45,
+       "yaw": -0.7981,
+       "order": 7
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": 0.7981,
+       "order": 8
+      },
+      {
+       "angle": 45,
+       "yaw": -0.7981,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 6
+      }
+     ]
+    },
+    "3": {
+     "name": "H",
+     "label": "H",
+     "line": 1022,
+     "comment": "H frame set-up - same as X but motors spin in opposite directions",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 8
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 6
+      }
+     ]
+    },
+    "12": {
+     "name": "BF_X",
+     "label": "BF_X",
+     "line": 1055,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 8
+      }
+     ]
+    },
+    "14": {
+     "name": "CW_X",
+     "label": "CW_X",
+     "line": 1038,
+     "comment": "BF/X cinelifters using two 4-in-1 ESCs are quite common see: https://fpvfrenzy.com/betaflight-motor-order/",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 8
+      }
+     ]
+    },
+    "18": {
+     "name": "BF_X_REV",
+     "label": "X_REV",
+     "line": 1070,
+     "comment": "betaflight octa quad X order, reversed motors",
+     "motors": [
+      {
+       "angle": 135,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 45,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "angle": -135,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "angle": -45,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 8
+      }
+     ]
+    }
+   }
+  },
+  "5": {
+   "name": "Y6",
+   "function": "setup_y6_matrix",
+   "line": 1145,
+   "types": {
+    "10": {
+     "name": "Y6B",
+     "label": "Y6B",
+     "line": 1150,
+     "comment": "Y6 motor definition with all top motors spinning clockwise, all bottom motors counter clockwise",
+     "motors": [
+      {
+       "roll": -1,
+       "pitch": 0.5,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "roll": -1,
+       "pitch": 0.5,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "roll": 0,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "roll": 0,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "roll": 1,
+       "pitch": 0.5,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "roll": 1,
+       "pitch": 0.5,
+       "yaw": 1,
+       "order": 6
+      }
+     ]
+    },
+    "11": {
+     "name": "Y6F",
+     "label": "Y6F",
+     "line": 1164,
+     "comment": "Y6 motor layout for FireFlyY6",
+     "motors": [
+      {
+       "roll": 0,
+       "pitch": -1,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "roll": -1,
+       "pitch": 0.5,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "roll": 1,
+       "pitch": 0.5,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "roll": 0,
+       "pitch": -1,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "roll": -1,
+       "pitch": 0.5,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "roll": 1,
+       "pitch": 0.5,
+       "yaw": -1,
+       "order": 6
+      }
+     ]
+    },
+    "default": {
+     "name": "default",
+     "label": "default",
+     "line": 1178,
+     "comment": "y6",
+     "motors": [
+      {
+       "roll": -1,
+       "pitch": 0.666,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "roll": 1,
+       "pitch": 0.666,
+       "yaw": -1,
+       "order": 5
+      },
+      {
+       "roll": 1,
+       "pitch": 0.666,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "roll": 0,
+       "pitch": -1.333,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "roll": -1,
+       "pitch": 0.666,
+       "yaw": -1,
+       "order": 1
+      },
+      {
+       "roll": 0,
+       "pitch": -1.333,
+       "yaw": 1,
+       "order": 3
+      }
+     ]
+    }
+   }
+  },
+  "12": {
+   "name": "DODECAHEXA",
+   "function": "setup_dodecahexa_matrix",
+   "line": 1094,
+   "types": {
+    "0": {
+     "name": "PLUS",
+     "label": "PLUS",
+     "line": 1099,
+     "comment": "forward-top forward-bottom forward-right-top forward-right-bottom back-right-top back-right-bottom back-top back-bottom back-left-top back-left-bottom forward-left-top forward-left-bottom",
+     "motors": [
+      {
+       "angle": 0,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 0,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 60,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": 60,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": 120,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 120,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": 180,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": 180,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "angle": -120,
+       "yaw": 1,
+       "order": 9
+      },
+      {
+       "angle": -120,
+       "yaw": -1,
+       "order": 10
+      },
+      {
+       "angle": -60,
+       "yaw": -1,
+       "order": 11
+      },
+      {
+       "angle": -60,
+       "yaw": 1,
+       "order": 12
+      }
+     ]
+    },
+    "1": {
+     "name": "X",
+     "label": "X",
+     "line": 1118,
+     "comment": "forward-right-top forward-right-bottom right-top right-bottom back-right-top back-right-bottom back-left-top back-left-bottom left-top left-bottom forward-left-top forward-left-bottom",
+     "motors": [
+      {
+       "angle": 30,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 30,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 90,
+       "yaw": -1,
+       "order": 3
+      },
+      {
+       "angle": 90,
+       "yaw": 1,
+       "order": 4
+      },
+      {
+       "angle": 150,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 150,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -150,
+       "yaw": -1,
+       "order": 7
+      },
+      {
+       "angle": -150,
+       "yaw": 1,
+       "order": 8
+      },
+      {
+       "angle": -90,
+       "yaw": 1,
+       "order": 9
+      },
+      {
+       "angle": -90,
+       "yaw": -1,
+       "order": 10
+      },
+      {
+       "angle": -30,
+       "yaw": -1,
+       "order": 11
+      },
+      {
+       "angle": -30,
+       "yaw": 1,
+       "order": 12
+      }
+     ]
+    }
+   }
+  },
+  "14": {
+   "name": "DECA",
+   "function": "setup_deca_matrix",
+   "line": 1196,
+   "types": {
+    "0": {
+     "name": "PLUS",
+     "label": "PLUS",
+     "line": 1201,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 0,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 36,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 72,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 108,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 144,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": 180,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -144,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": -108,
+       "yaw": -1,
+       "order": 8
+      },
+      {
+       "angle": -72,
+       "yaw": 1,
+       "order": 9
+      },
+      {
+       "angle": -36,
+       "yaw": -1,
+       "order": 10
+      }
+     ]
+    },
+    "1": {
+     "name": "X",
+     "label": "X/CW_X",
+     "line": 1218,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 18,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 54,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 90,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 126,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 162,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -162,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -126,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": -90,
+       "yaw": -1,
+       "order": 8
+      },
+      {
+       "angle": -54,
+       "yaw": 1,
+       "order": 9
+      },
+      {
+       "angle": -18,
+       "yaw": -1,
+       "order": 10
+      }
+     ]
+    },
+    "14": {
+     "name": "CW_X",
+     "label": "X/CW_X",
+     "line": 1219,
+     "comment": "",
+     "motors": [
+      {
+       "angle": 18,
+       "yaw": 1,
+       "order": 1
+      },
+      {
+       "angle": 54,
+       "yaw": -1,
+       "order": 2
+      },
+      {
+       "angle": 90,
+       "yaw": 1,
+       "order": 3
+      },
+      {
+       "angle": 126,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": 162,
+       "yaw": 1,
+       "order": 5
+      },
+      {
+       "angle": -162,
+       "yaw": -1,
+       "order": 6
+      },
+      {
+       "angle": -126,
+       "yaw": 1,
+       "order": 7
+      },
+      {
+       "angle": -90,
+       "yaw": -1,
+       "order": 8
+      },
+      {
+       "angle": -54,
+       "yaw": 1,
+       "order": 9
+      },
+      {
+       "angle": -18,
+       "yaw": -1,
+       "order": 10
+      }
+     ]
+    }
+   }
+  }
+ },
+ "code": {
+  "matrix": "libraries/AP_Motors/AP_MotorsMatrix.cpp",
+  "add_motor": 536,
+  "add_motor_raw": 502,
+  "normalise_rpy_factors": 1307,
+  "output_armed_stabilizing": 213,
+  "setup_motors": 1244,
+  "luadoc": "libraries/AP_Scripting/docs/docs.lua",
+  "luadoc_motors_matrix": 2077,
+  "examples": {
+   "MotorMatrix_setup.lua": "libraries/AP_Scripting/examples/MotorMatrix_setup.lua",
+   "MotorMatrix_fault_tolerant_hex.lua": "libraries/AP_Scripting/examples/MotorMatrix_fault_tolerant_hex.lua",
+   "Motor_mixer_dynamic_setup.lua": "libraries/AP_Scripting/examples/Motor_mixer_dynamic_setup.lua"
+  },
+  "other_classes": {
+   "HELI": "libraries/AP_Motors/AP_MotorsHeli_Single.cpp",
+   "TRI": "libraries/AP_Motors/AP_MotorsTri.cpp",
+   "SINGLE": "libraries/AP_Motors/AP_MotorsSingle.cpp",
+   "COAX": "libraries/AP_Motors/AP_MotorsCoax.cpp",
+   "TAILSITTER": "libraries/AP_Motors/AP_MotorsTailsitter.cpp",
+   "HELI_DUAL": "libraries/AP_Motors/AP_MotorsHeli_Dual.cpp",
+   "HELI_QUAD": "libraries/AP_Motors/AP_MotorsHeli_Quad.cpp",
+   "SCRIPTING_MATRIX": "libraries/AP_Scripting/examples/MotorMatrix_setup.lua",
+   "6DOF_SCRIPTING": "libraries/AP_Motors/AP_Motors6DOF.cpp",
+   "DYNAMIC_SCRIPTING_MATRIX": "libraries/AP_Motors/AP_MotorsMatrix_Scripting_Dynamic.cpp"
+  }
+ }
+}

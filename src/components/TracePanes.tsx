@@ -8,6 +8,7 @@ import type { Sample } from "../mav/types";
 import { usePicked, useStorePicked, useVehicle, viewBuffer } from "../mav/view";
 import { drawPane } from "../plot";
 import { PaneHead } from "./Studio";
+import { fixed } from "./LiveNum";
 
 function digits(unit: string): number {
   if (unit.includes("%")) return 0;
@@ -17,7 +18,7 @@ function digits(unit: string): number {
 
 function fmt(v: unknown, d: number): string {
   if (typeof v !== "number" || Number.isNaN(v)) return "—";
-  return v.toFixed(d);
+  return fixed(v, d);
 }
 
 function LegVal({ read, d, unit }: { read: (s: Sample) => number | null; d: number; unit?: string }) {

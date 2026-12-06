@@ -79,12 +79,67 @@ fn function_body(version: i64, sql_const: &str) -> String {
     body
 }
 
-/// Embeds ../skills/ROOT.md. Evidence invariants stay separate from each field's contract. The packaged app does not read that folder at runtime. A running bridge picks up a change to this embedded skill only when cargo runs again.
+/// Embeds ../skills/ROOT.md and every other ../skills/*.md as a loadable skill. The packaged app does not read that
+/// folder at runtime. A running bridge picks up a change to these embedded skills only when cargo runs again.
+///
+/// A skill file opens with a front matter block of three lines: `name:`, `when:` and `tools:` (comma separated).
+/// ROOT.md is sent on every turn; its `<!-- skills -->` line becomes the catalog: each skill, when it applies, and
+/// its tool names. A skill body is sent only after that skill is loaded, together with its tools.
 fn embed_skills() {
-    let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../skills/ROOT.md");
-    println!("cargo:rerun-if-changed={}", path.display());
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let code = format!("const SKILL_ROOT: &str = {};\n", rust_raw_string(&text));
+    let dir = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../skills");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .collect();
+    files.sort();
+    let mut skills = Vec::new();
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.file_name().is_some_and(|name| name == "ROOT.md") {
+            continue;
+        }
+        let text = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let text = text.replace("\r\n", "\n");
+        let rest = text.strip_prefix("---\n").unwrap_or_else(|| panic!("{}: front matter missing", path.display()));
+        let (head, body) = rest.split_once("\n---\n").unwrap_or_else(|| panic!("{}: front matter not closed", path.display()));
+        let field = |key: &str| {
+            head.lines()
+                .find_map(|line| line.strip_prefix(&format!("{key}:")))
+                .map(|value| value.trim().to_string())
+                .unwrap_or_else(|| panic!("{}: `{key}:` missing", path.display()))
+        };
+        let name = field("name");
+        let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+        assert_eq!(name, stem, "{}: name must match the file name", path.display());
+        let tools: Vec<String> = field("tools").split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+        skills.push((name, field("when"), tools, body.trim().to_string()));
+    }
+    let root_path = dir.join("ROOT.md");
+    let root = fs::read_to_string(&root_path).unwrap_or_else(|error| panic!("read {}: {error}", root_path.display())).replace("\r\n", "\n");
+    let catalog: String = skills
+        .iter()
+        .map(|(name, when, tools, _)| {
+            let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
+            format!("- `{name}` — {when} Tools: {}.", names.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(root.contains("<!-- skills -->"), "ROOT.md needs a <!-- skills --> line for the skill catalog");
+    let root = root.replace("<!-- skills -->", &catalog);
+    let mut code = format!("const SKILL_ROOT: &str = {};\n", rust_raw_string(&root));
+    code.push_str("const SKILLS: &[SkillDoc] = &[\n");
+    for (name, when, tools, body) in &skills {
+        let list: Vec<String> = tools.iter().map(|t| format!("{t:?}")).collect();
+        code.push_str(&format!(
+            "    SkillDoc {{ name: {name:?}, when: {}, tools: &[{}], body: {} }},\n",
+            rust_raw_string(when),
+            list.join(", "),
+            rust_raw_string(body)
+        ));
+    }
+    code.push_str("];\n");
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("skills.rs");
     fs::write(&dest, code).unwrap_or_else(|error| panic!("write {}: {error}", dest.display()));
 }

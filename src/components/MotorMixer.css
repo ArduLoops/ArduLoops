@@ -1,0 +1,58 @@
+@layer components {
+  .mm {
+    --mm-thr: var(--wool);
+    --mm-roll: var(--cyan);
+    --mm-pitch: var(--amber);
+    --mm-yaw: var(--violet);
+    display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; padding: 4px 8px 8px;
+  }
+  .mm-frame { font-size: 11px; color: var(--dim); }
+  .mm-lead, .mm-note { margin: 0; font-size: 12px; color: var(--dim); line-height: 1.45; }
+  .mm.compact .mm-lead { display: none; }
+  .mm-eq {
+    align-self: flex-start; padding: 4px 8px; border-radius: 6px; background: var(--sunk); border: 1px solid var(--line-soft);
+    font: 12px/1.4 "Cascadia Mono", Consolas, ui-monospace, monospace; color: var(--ink-2);
+  }
+  .mm-eq sub { font-size: 9px; color: var(--faint); }
+
+  .mm-top { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .mm-ins { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 6px; }
+  .mm-cap { font-size: 10.5px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; }
+  .mm-sub { font-size: 11px; color: var(--dim); line-height: 1.4; }
+  .mm-in { display: grid; grid-template-columns: 64px 1fr 48px; align-items: center; gap: 8px; font-size: 12px; }
+  .mm-in-name { color: var(--ink-2); }
+  .mm-in.on .mm-in-name { color: var(--ink); font-weight: 650; }
+  .mm-in b { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+  .mm-track { position: relative; height: 8px; border-radius: 4px; background: var(--sunk); border: 1px solid var(--line-soft); overflow: hidden; }
+  .mm-track.bi::after { content: ""; position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px; background: var(--line-bright); }
+  .mm-track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--mm-thr); }
+  .mm-roll .mm-track i { background: var(--mm-roll); }
+  .mm-pitch .mm-track i { background: var(--mm-pitch); }
+  .mm-yaw .mm-track i { background: var(--mm-yaw); }
+  .mm-in:not(.on) .mm-track i { opacity: 0.7; }
+
+  .mm-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .mm-table th { padding: 3px 6px; font-weight: 500; font-size: 10.5px; color: var(--faint); text-align: left; white-space: nowrap; }
+  .mm-table td { padding: 3px 6px; border-top: 1px solid var(--line-soft); }
+  .mm-table th.mm-k, .mm-table td.mm-k { text-align: right; width: 1%; }
+  .mm-table th.mm-k.on { color: var(--ink); }
+  .mm-table td.mm-k { color: var(--dim); }
+  .mm-table td.mm-k.on.pos, .mm-table td.mm-k.on.neg { color: var(--ink); font-weight: 600; }
+  .mm-table td.mm-k.on { background: var(--card-dim); }
+  .mm-table th.mm-wide { width: 100%; }
+  .mm-table .mm-n { width: 1%; font-weight: 650; color: var(--ink); }
+  .mm-table .mm-out { width: 1%; white-space: nowrap; text-align: right; color: var(--ink); }
+  .mm-table .mm-out em { margin-left: 4px; font-style: normal; font-size: 10px; color: var(--amber); }
+  .mm-table tr.sat .mm-out em { color: var(--hot); }
+
+  /* Thrust build-up: grey throttle, then each axis as a thin lane from where the last one ended; the tick is the thrust. */
+  .mm-build { position: relative; display: block; height: 16px; border-radius: 4px; background: var(--sunk); border: 1px solid var(--line-soft); }
+  .mm-build i { position: absolute; }
+  .mm-build .mm-base { left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--mm-thr) 35%, transparent); border-radius: 3px 0 0 3px; }
+  .mm-build .mm-part { height: 4px; }
+  .mm-build .mm-part.mm-roll { top: 1px; background: var(--mm-roll); }
+  .mm-build .mm-part.mm-pitch { top: 6px; background: var(--mm-pitch); }
+  .mm-build .mm-part.mm-yaw { top: 11px; background: var(--mm-yaw); }
+  .mm-build .mm-part.neg { opacity: 0.55; background-image: repeating-linear-gradient(90deg, transparent 0 2px, var(--sunk) 2px 3px); }
+  .mm-build .mm-mark { top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink); border-radius: 1px; }
+}

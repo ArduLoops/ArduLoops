@@ -70,6 +70,8 @@ pub struct Launch {
     pub eeprom: PathBuf,
     /// Parameter defaults (`.parm` text) the firmware loads with `--defaults`; empty for none.
     pub defaults: String,
+    /// The JSON model file the `-M` value names (`sitl_catalog::MODEL_JSON`); empty for none.
+    pub model_json: String,
 }
 
 #[derive(Default)]
@@ -152,6 +154,10 @@ fn page_query(launch: &Launch) -> String {
     if !launch.defaults.is_empty() {
         q.push_str("&defaults=");
         q.push_str(&percent(&launch.defaults));
+    }
+    if !launch.model_json.is_empty() {
+        q.push_str("&model_json=");
+        q.push_str(&percent(&launch.model_json));
     }
     q
 }
@@ -569,6 +575,7 @@ mod tests {
             args: vec!["-M+".into(), "-O-35.3,149.1,584,353".into()],
             eeprom: PathBuf::new(),
             defaults: "FRAME_TYPE 0\n".into(),
+            model_json: String::new(),
         });
         assert_eq!(q, "binary=arducopter&arg=-M%2B&arg=-O-35.3%2C149.1%2C584%2C353&defaults=FRAME_TYPE%200%0A");
     }

@@ -1,0 +1,32 @@
+[
+  {
+    "id": "live-attitude",
+    "skill": "live",
+    "lang": "en",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      }
+    },
+    "turns": [
+      "How much did roll and pitch vary over the last 10 seconds? Give the min and max of each."
+    ],
+    "expect": {
+      "skills": [
+        "live"
+      ],
+      "tools": [
+        [
+          "live_fields",
+          "live_buffer"
+        ]
+      ],
+      "reply": [
+        "min|Min|minimum"
+      ],
+      "max_steps": 6
+    },
+    "reference": "It reads the live attitude for the last 10 seconds and gives the minimum and maximum of roll and of pitch in degrees."
+  }
+]

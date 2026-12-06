@@ -1,0 +1,27 @@
+[
+  {
+    "id": "scripts-write",
+    "skill": "scripts",
+    "lang": "en",
+    "setup": {
+      "sitl": {
+        "vehicle": "copter",
+        "model": "x"
+      }
+    },
+    "turns": [
+      "Write and install a Lua script that sends the battery voltage as a GCS message every 5 seconds."
+    ],
+    "approve": true,
+    "expect": {
+      "skills": [
+        "scripts"
+      ],
+      "tools": [
+        "script_write"
+      ],
+      "max_steps": 12
+    },
+    "reference": "A Lua script whose update function sends battery:voltage(0) with gcs:send_text and returns itself after 5000 ms, written to the scripts folder, with scripting enabled and restarted, and a check that the message appears."
+  }
+]

@@ -34,8 +34,17 @@ include!("decide.rs");
 // Waiting for connect, reboot, or disconnect.
 include!("link_wait.rs");
 
+// Waiting for a USB flash to finish.
+include!("flash_wait.rs");
+
 // Tool descriptions.
 include!("schema.rs");
+
+// Skills: which tools a chat declares, and loading more.
+include!("skills.rs");
+
+// The simulator this app runs.
+include!("sitl_tools.rs");
 
 // Tool dispatch and the log jobs.
 include!("dispatch.rs");
@@ -57,6 +66,9 @@ include!("images.rs");
 
 // Hosted subscription: session, quota, and the provider proxy.
 include!("hosted.rs");
+
+// Ratings of assistant turns.
+include!("feedback.rs");
 
 // Tests.
 include!("tests.rs");

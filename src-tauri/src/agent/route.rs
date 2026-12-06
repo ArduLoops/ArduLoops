@@ -84,6 +84,11 @@ pub fn route(
         ("POST", "/ai/doc") => fetch_doc(body).map_err(|e| (502, e)),
         ("POST", "/ai/doc/share") => share_doc(body).map_err(|e| (502, e)),
         ("POST", "/ai/doc/unshare") => unshare_doc(body).map_err(|e| (502, e)),
+        // Tool tests (eval/tools): the declared tools, and one tool run as a turn runs it. Debug builds only.
+        ("GET", "/ai/tools") if cfg!(debug_assertions) => Ok(tool_schema()),
+        ("POST", "/ai/tool") if cfg!(debug_assertions) => Ok(test_tool(&c, body, sample, tx)),
+        // Answer tests (eval/answers --judge): one completion with no tools from the model the app uses. Debug builds only.
+        ("POST", "/ai/judge") if cfg!(debug_assertions) => judge_text(&c, body),
         ("GET", "/ai/chats") => Ok(list_chats(&c)),
         ("POST", "/ai/chats") => Ok(create_chat(&c, body)),
         ("POST", "/ai/chats/rename") => rename_chat(&c, body),
@@ -96,6 +101,7 @@ pub fn route(
         ("GET", "/ai/audit") => Ok(audit_list(&c)),
         ("POST", "/ai/revert") => revert_audit(&c, body, sample),
         ("POST", "/ai/note") => note_ui(&c, body),
+        ("POST", "/ai/feedback") => send_feedback(&c, body),
         ("POST", "/ai/setup-status") => publish_setup_status(body),
         ("GET", "/ai/setup-status") => Ok(setup_status(query.get("section").map(String::as_str).unwrap_or(""), sample)),
         ("POST", "/ai/bench") => bench(&c, body),
@@ -383,7 +389,7 @@ fn note_stopped_turns_on(c: &Connection) {
     }
     for chat in chats {
         let last: Option<String> = c.query_row(
-            "SELECT role FROM ai_message WHERE chat_id=?1 AND role NOT IN ('held', 'compact', 'context', 'work', 'attach', 'image', 'quote', 'view', 'doc') ORDER BY id DESC LIMIT 1",
+            "SELECT role FROM ai_message WHERE chat_id=?1 AND role NOT IN ('held', 'compact', 'context', 'work', 'attach', 'image', 'quote', 'view', 'doc', 'skill') ORDER BY id DESC LIMIT 1",
             [&chat],
             |row| row.get(0),
         ).ok();
@@ -529,7 +535,7 @@ fn messages(c: &Connection, chat: &str) -> Result<Value, (u16, String)> {
         return Err((400, "Missing chat".into()));
     }
     let mut out = Vec::new();
-    let mut st = c.prepare("SELECT role, body, created_at FROM ai_message WHERE chat_id=?1 AND role NOT IN ('held', 'compact') ORDER BY id").map_err(|e| (500, e.to_string()))?;
+    let mut st = c.prepare("SELECT role, body, created_at FROM ai_message WHERE chat_id=?1 AND role NOT IN ('held', 'compact', 'skill') ORDER BY id").map_err(|e| (500, e.to_string()))?;
     let iter = st.query_map([chat], |row| {
         Ok(json!({"role": row.get::<_, String>(0)?, "body": row.get::<_, String>(1)?, "at": row.get::<_, i64>(2)?}))
     }).map_err(|e| (500, e.to_string()))?;
@@ -552,7 +558,7 @@ fn messages(c: &Connection, chat: &str) -> Result<Value, (u16, String)> {
             }))
         }).map(|iter| { for item in iter.flatten() { props.push(item); } });
     }
-    Ok(json!({"messages": out, "proposals": props}))
+    Ok(json!({"messages": out, "proposals": props, "skills": chat_skills(c, chat)}))
 }
 
 /// The last log the user attached in this chat.
@@ -683,11 +689,12 @@ fn complete_turn(
     let log_id = earlier.as_deref().unwrap_or(log_id);
     let (provider, model) = turn_model(provider, model, key.is_empty());
     let bench = bench_left(c).is_some() || sample.is_simulator();
-    let system = system_prompt(lang, sample, bench, log_id, earlier.is_some());
+    let skills = turn_skills(c, chat, body, sample, log_id);
+    let system = system_prompt(lang, sample, bench, log_id, earlier.is_some(), &skills);
     let prompt = conversation_prompt(&history, log_id, earlier.is_some());
     let images = turn_images(&body["images"]);
-    let RunOutcome { reply: text, cost, tokens } = converse(&provider, &model, &key, reasoning, &system, lang, &prompt, images, sample, c, tx, chat, log_id);
-    save_work(c, chat, now_ms().saturating_sub(started), cost, tokens, key.is_empty());
+    let RunOutcome { reply: text, cost, tokens, usage } = converse(&provider, &model, &key, reasoning, &system, lang, &prompt, images, sample, c, tx, chat, log_id, skills);
+    save_work(c, chat, now_ms().saturating_sub(started), cost, tokens, usage, key.is_empty());
     schedule_compact(chat, &provider, &model, &key);
     let reply = match text {
         Ok(text) => text,
@@ -718,15 +725,71 @@ fn complete_turn(
             return Ok(json!({"ok": false, "status": kind, "error": kind}));
         }
     };
-    let shown = strip_proposal_tag(&reply);
-    if !shown.is_empty() {
-        c.execute(
-            "INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'assistant', ?2, ?3)",
-            params![chat, shown, now()],
-        ).ok();
+    let mut shown = strip_proposal_tag(&reply);
+    if shown.is_empty() {
+        // A turn that ends with nothing to show still answers: the chat says the model returned no text.
+        log::warn!("assistant reply empty after cleanup: {:?}", reply.chars().take(400).collect::<String>());
+        let kind = provider_failure("empty provider response");
+        audit(c, "assistant", "Provider request failed", kind, "agent");
+        shown = failure_body("empty provider response", kind);
     }
+    c.execute(
+        "INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'assistant', ?2, ?3)",
+        params![chat, shown, now()],
+    ).ok();
     end_live(gen);
     Ok(json!({"ok": true, "message": shown, "status": "ready"}))
+}
+
+/// One tool as the assistant would run it: the same guard (a change on a real vehicle with safe mode off is held as a
+/// card), the same size fitting, and the same chat rows. `chat` is optional; the result says which chat it used.
+/// Grades a reply for the answer tests: `prompt` goes to the app's model with no tools, and its text comes back.
+fn judge_text(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
+    let prompt = body["prompt"].as_str().unwrap_or("").trim();
+    if prompt.is_empty() {
+        return Err((400, "prompt is required".into()));
+    }
+    let (provider, model, key) = active_key(c, body["model"].as_str())?;
+    let (provider, model) = turn_model(provider, model, key.is_empty());
+    let messages = vec![genai::chat::ChatMessage::user(prompt.to_string())];
+    let none = json!([]);
+    let system = "You grade answers. Reply with the JSON object asked for and nothing else.";
+    let turn = if key.is_empty() {
+        let mut slot = None;
+        hosted_turn(&provider, &model, "", system, "en", &messages, &none, "turn", "", &mut slot)
+    } else {
+        provider_turn(&provider, &model, &key, "", system, &messages, &none)
+    }
+    .map_err(|e| (502, e))?;
+    Ok(json!({ "text": turn.text, "usd": turn.cost, "model": format!("{provider}/{model}") }))
+}
+
+fn test_tool(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Value {
+    let name = body["name"].as_str().unwrap_or("").trim();
+    if name.is_empty() {
+        return json!({ "ok": false, "error": "name is required" });
+    }
+    let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
+    let chat = match body["chat"].as_str().filter(|s| !s.is_empty()) {
+        Some(chat) => chat.to_string(),
+        None => create_chat(c, &json!({ "title": "Tool test" }))["id"].as_str().unwrap_or("").to_string(),
+    };
+    let log_id = body["log"].as_str().unwrap_or("");
+    let started = std::time::Instant::now();
+    // `skill_load` is answered by the skill layer, as in a turn.
+    let mut loaded = chat_skills(c, &chat);
+    let result = match skill_call(name, &args, &mut loaded, c, &chat) {
+        Some(value) => value,
+        None => fit_result(name, run_tool_guarded(name, &args, sample, c, tx, &chat, log_id)),
+    };
+    // What the model reads: a chart goes without its point arrays.
+    let model_text = tool_text(&result);
+    json!({
+        "chat": chat,
+        "ms": started.elapsed().as_millis() as u64,
+        "model_bytes": model_text.len(),
+        "result": result,
+    })
 }
 
 fn strip_proposal_tag(text: &str) -> String {

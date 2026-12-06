@@ -1,4 +1,5 @@
 import { Loop } from "../components/Loop";
+import { MotorMixer } from "../components/MotorMixer";
 import type { Axis } from "../mav/axis";
 
 function resolve(sel: string | null, axis: Axis): string {
@@ -32,6 +33,8 @@ export function CopterLoopView({
   axis: Axis;
   compact?: boolean;
 }) {
+  // The Motors card opens the mixer, not a loop: what the motors get, not how a PID makes it.
+  if (sel === "motors") return <MotorMixer axis={axis} compact={compact} />;
   const id = resolve(sel, axis);
   const loopAxis: Axis = id.startsWith("psc_d") ? "d" : id.startsWith("psc_ne") ? (axis === "d" || axis === "yaw" ? "roll" : axis) : axis === "d" ? "roll" : axis;
   return <Loop sel={PID.has(id) ? id : "atc_rat"} axis={loopAxis} compact={compact} />;

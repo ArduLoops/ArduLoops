@@ -1,4 +1,8 @@
 @layer components {
   /* Accelerometer and Compass steps */
   .sst-prearm { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-weight: 500; }
+  .sst-prearm.has-why { flex-wrap: wrap; justify-content: flex-start; gap: 6px 8px; }
+  .sst-prearm.has-why .sst-prearm-line { flex: 1 1 auto; }
+  .sst-prearm-why { flex-basis: 100%; font-family: "Segoe UI", system-ui, sans-serif; font-weight: 400; color: var(--ink-2); font-size: 11.5px; line-height: 1.35; }
+  .sst-prearm .sst-reboot.confirm { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
 }

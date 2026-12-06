@@ -11,6 +11,9 @@ fn decide(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Re
     );
     let (chat, status, param, old, value, reason, kind, payload) = row.map_err(|_| (404, "Proposal not found".into()))?;
     if status == "waiting" {
+        if decision == "reject" && kind == "flash" {
+            return Err((409, "A flash that has started runs to the end".into()));
+        }
         if decision == "reject" {
             c.execute("UPDATE ai_proposal SET status='rejected_by_user' WHERE id=?1 AND status='waiting'", [id]).ok();
             return Ok(json!({ "ok": true, "status": "rejected_by_user" }));
@@ -92,6 +95,17 @@ fn decide(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Re
         let link_status = outcome["status"].as_str().unwrap_or("failed");
         audit_detail(c, &format!("{kind} {param}"), &reason, link_status, "agent", &outcome.to_string());
         return finish_and_continue(c, body, sample, tx, &chat, lang, log_id, link_status);
+    }
+    if kind == "flash" {
+        if !sample.ok {
+            mark_failed(c, id, &payload, "Disconnected");
+            audit_detail(c, &format!("{kind} {param}"), &reason, "failed", "agent", &payload);
+            return finish_and_continue(c, body, sample, tx, &chat, lang, log_id, "failed");
+        }
+        let outcome = await_flash(c, id, &payload);
+        let flash_status = outcome["status"].as_str().unwrap_or("failed").to_string();
+        audit_detail(c, &format!("{kind} {param}"), &reason, &flash_status, "agent", &outcome.to_string());
+        return finish_and_continue(c, body, sample, tx, &chat, lang, log_id, &flash_status);
     }
     if !sample.ok {
         mark_failed(c, id, &payload, "Disconnected");
@@ -742,6 +756,15 @@ fn run_saved(kind: &str, param: &str, value: f64, payload: &str, tx: &Sender<Cmd
             bridge_post("/firmware/flash", &args, 60)
         }
         "mission" => mission_upload(payload),
+        "file" => {
+            let args: Value = serde_json::from_str(payload).unwrap_or_else(|_| json!({}));
+            let path = args["path"].clone();
+            match args["op"].as_str().unwrap_or("") {
+                "write" => bridge_post("/files/write", &json!({ "path": path, "text": args["body"] }), 125),
+                "delete" => bridge_post("/files/remove", &json!({ "path": path }), 25),
+                _ => json!({ "ok": false, "error": "Unknown file action" }),
+            }
+        }
         _ => json!({ "ok": false, "error": "Unknown saved action" }),
     };
     if action_failed(&result) {

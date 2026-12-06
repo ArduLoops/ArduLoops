@@ -1,7 +1,7 @@
 import "./MotorsStep.css";
 import { useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
-import { frameFromParams, motorOfFunction } from "../lib/motorFrames";
+import { frameFromParams, motorOfFunction, scriptedClass } from "../lib/motorFrames";
 import { getSetupSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
 import { MotorDiagram, motorLevels } from "./MotorDiagram";
@@ -38,6 +38,7 @@ export function MotorsStep() {
   const live = useLiveOutputs();
   const [open, setOpen] = useState<MotorScope | null | false>(false);
   const frame = frameFromParams(params);
+  const scripted = scriptedClass(pnum(params, "FRAME_CLASS"));
 
   const motorAt = new Map<number, number>();
   for (let o = 1; o <= OUTPUTS; o += 1) {
@@ -60,18 +61,25 @@ export function MotorsStep() {
   const rpmOn = bdmask != null && motorOuts.length > 0 && (Math.round(bdmask) & motorBits) === motorBits;
   const ready = sample.ok && !!frame;
 
-  const wizRow = (n: number, state: "done" | "warn" | "todo", title: string, detail: string, label: string, scope: MotorScope) => (
+  const wizRow = (n: number, state: "done" | "warn" | "todo", title: string, detail: string, label: string, scope: MotorScope, off = false) => (
     <div className="ms-wstep">
       <StepNum n={n} state={state} />
       <span className="ms-wstep-copy"><b>{t(title)}</b><span>{detail}</span></span>
-      <button type="button" className="frs-btn quiet" disabled={!ready} onClick={() => setOpen(scope)}>{t(label)}</button>
+      <button type="button" className="frs-btn quiet" disabled={!ready || off} onClick={() => setOpen(scope)}>{t(label)}</button>
     </div>
   );
 
   return (
     <div className="frs">
       {!sample.ok ? <div className="frs-note info">{t("Connect a vehicle to read its motors and outputs.")}</div> : null}
-      {sample.ok && !frame ? <div className="frs-note warn">{t("Pick a frame first. This step follows the frame already on the vehicle.")}</div> : null}
+      {sample.ok && !frame && !scripted ? <div className="frs-note warn">{t("Pick a frame first. This step follows the frame already on the vehicle.")}</div> : null}
+      {sample.ok && scripted ? (
+        <div className={`frs-note ${frame ? "info" : "warn"}`}>
+          {frame
+            ? t("Custom frame: a script on the board sets where each motor is and how it spins. The drawing shows the Motor outputs on a circle.")
+            : t("Custom frame: a script on the board sets the mixer. Set Motor 1, Motor 2… on the outputs below.")}
+        </div>
+      ) : null}
       <div className="ms-top">
         {frame ? (
           <div className="ms-art">
@@ -86,23 +94,30 @@ export function MotorsStep() {
               label={(n) => t("Motor {n}", { n })}
               servoLabel={t("Servo")}
             />
-            <span>{t("{frame} · from Frame", { frame: frame.title })}</span>
+            <span>{frame.custom ? t("{frame} · custom frame", { frame: t(frame.title) }) : t("{frame} · from Frame", { frame: frame.title })}</span>
           </div>
         ) : null}
         <div className="ms-cards">
           <div className="ms-card">
             <div className="ms-card-head">
               <b>{t("Motor wizard")}</b>
-              <button type="button" className="frs-btn primary sm" disabled={!ready} onClick={() => setOpen(null)}>{t("Open")}</button>
+              <button type="button" className="frs-btn primary sm" disabled={!ready} onClick={() => setOpen(frame?.custom ? { steps: ["idle"] } : null)}>{t("Open")}</button>
             </div>
-            {wizRow(1, matched === total && total > 0 ? "done" : "warn", "Order", t("{n} of {total} outputs matched", { n: matched, total }), matched === total ? "Redo" : "Match", { steps: ["order"] })}
+            {frame?.custom
+              ? wizRow(1, "done", "Order", t("{n} motors on the outputs · the script sets their order", { n: total }), "Match", { steps: ["order"] }, true)
+              : wizRow(1, matched === total && total > 0 ? "done" : "warn", "Order", t("{n} of {total} outputs matched", { n: matched, total }), matched === total ? "Redo" : "Match", { steps: ["order"] })}
             {wizRow(
               2,
               "todo",
               "Direction",
-              reversedOuts.length ? t("Reversed in the ESC: {list}", { list: reversedOuts.map((o) => `SERVO${o}`).join(", ") }) : t("Spin each motor and compare with the arrows."),
+              reversedOuts.length
+                ? t("Reversed in the ESC: {list}", { list: reversedOuts.map((o) => `SERVO${o}`).join(", ") })
+                : frame?.custom
+                  ? t("The script sets each motor's spin.")
+                  : t("Spin each motor and compare with the arrows."),
               "Check",
               { steps: ["direction"] },
+              !!frame?.custom,
             )}
             {wizRow(
               3,
@@ -145,13 +160,13 @@ export function MotorsStep() {
 
       <h4 className="sov-sect pas-sect">
         <span>{t("Outputs")}</span>
-        <span className="pas-src">{t("motors from the wizard · the rest set here")}</span>
+        <span className="pas-src">{scripted ? t("every output set here") : t("motors from the wizard · the rest set here")}</span>
       </h4>
       <OutputsTable
         vehicle="copter"
         draft={draft}
         live={live}
-        kind={(_, fn) => (motorOfFunction(fn) != null ? "locked" : "row")}
+        kind={(_, fn) => (motorOfFunction(fn) != null && !scripted ? "locked" : "row")}
         locked={(o, fn) => {
           const n = motorOfFunction(fn) as number;
           const spot = frame?.spots.find((s) => s.n === n);
@@ -162,7 +177,11 @@ export function MotorsStep() {
           };
         }}
       />
-      <span className="ms-hint">{t("Motor rows are set by the motor wizard. Other outputs are set here: function, range, reverse.")}</span>
+      <span className="ms-hint">
+        {scripted
+          ? t("Custom frame: every output is set here, Motor n included. The script on the board says where Motor n is.")
+          : t("Motor rows are set by the motor wizard. Other outputs are set here: function, range, reverse.")}
+      </span>
       <details className="ms-fold">
         <summary>{t("PWM, OneShot and other ESCs")}<span>{t("calibration and wire swap")}</span></summary>
         <p>{t("PWM and OneShot ESCs need their throttle range calibrated once, propellers off, following the wiki steps. To reverse a motor on these ESCs, swap any two of its three wires.")}</p>

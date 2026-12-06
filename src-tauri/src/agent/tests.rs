@@ -3,10 +3,141 @@
 
 #[cfg(test)]
 mod link_wait_tests {
-        use super::{admit_chart, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
+        use super::{arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
     use crate::link::Sample;
     use rusqlite::Connection;
     use serde_json::{json, Value};
+
+    #[test]
+    fn an_altitude_target_is_reached_from_the_side_it_starts_on() {
+        // Landing from 10 m to 0.2 m is not reached at 10 m.
+        assert!(!alt_reached(Some(10.0), 10.0, 0.2));
+        assert!(alt_reached(Some(10.0), 0.4, 0.2));
+        // Climbing to 10 m counts from 9.5 m, not at the ground.
+        assert!(!alt_reached(Some(0.0), 0.1, 10.0));
+        assert!(alt_reached(Some(0.0), 9.6, 10.0));
+        assert!(alt_reached(Some(0.0), 12.0, 10.0));
+        // Already there, or no starting altitude: nearness only.
+        assert!(alt_reached(Some(10.1), 10.2, 10.0));
+        assert!(!alt_reached(None, 5.0, 10.0));
+    }
+
+    #[test]
+    fn a_tool_reports_only_the_status_lines_its_action_brought() {
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let before = v(&["Need Position Estimate", "Need Position Estimate", "EKF3 IMU0 is using GPS"]);
+        let now = v(&["Arming motors", "Need Position Estimate", "Need Position Estimate", "EKF3 IMU0 is using GPS"]);
+        assert_eq!(new_lines(&before, &now, 5), v(&["Arming motors"]));
+        assert!(new_lines(&before, &before, 5).is_empty());
+        // Nothing seen before: the newest lines, capped.
+        assert_eq!(new_lines(&[], &now, 2), v(&["Arming motors", "Need Position Estimate"]));
+        // A repeated line is said once.
+        assert_eq!(new_lines(&[], &now, 5), v(&["Arming motors", "Need Position Estimate", "EKF3 IMU0 is using GPS"]));
+    }
+
+    #[test]
+    fn the_board_list_says_shared_ids_once_and_keeps_the_asked_board() {
+        let rows: Vec<Value> = ["CubeOrange", "CubeOrangePlus", "MatekH743"].iter()
+            .map(|b| json!({"id": b, "name": b, "vehicle_id": "copter", "version_id": "v1"}))
+            .collect();
+        let out = catalog_brief(&json!({"resource": "boards", "board_id": "CubeOrange"}), json!({"result": rows}));
+        assert_eq!(out["vehicle_id"], "copter");
+        assert_eq!(out["version_id"], "v1");
+        assert_eq!(out["boards"], json!(["CubeOrange", "CubeOrangePlus"]));
+        assert_eq!(out["exact"], true);
+        assert_eq!(out["total"], 3);
+        let versions = json!({"result": [
+            {"id": "a-1", "name": "4.7.3", "type": "stable", "vehicle_id": "copter", "commit_ref": "d9c5", "remote": {"url": "https://github.com/ardupilot/ardupilot.git"}},
+        ]});
+        let out = catalog_brief(&json!({"resource": "versions"}), versions);
+        assert_eq!(out["result"], json!([{"id": "a-1", "name": "4.7.3", "type": "stable"}]));
+    }
+
+    #[test]
+    fn the_vehicle_log_list_is_newest_first_with_a_readable_time() {
+        let rows: Vec<Value> = (1..=40u64).map(|id| json!({"id": id, "size": 4096 * id, "time_utc": if id == 40 { 0 } else { 1_796_400_000 + id }, "num_logs": 40, "last_log_num": 40})).collect();
+        let out = vehicle_logs_brief(json!({"ok": true, "logs": rows}), 3, &Sample::empty());
+        assert_eq!(out["count"], 40);
+        assert_eq!(out["shown"], 3);
+        let logs = out["logs"].as_array().unwrap();
+        assert_eq!(logs[0]["id"], 40);
+        assert!(logs[0]["time"].is_null());
+        assert_eq!(logs[1], json!({"id": 39, "size": 4096 * 39, "time": "2026-12-04T16:00:39Z"}));
+    }
+
+    #[test]
+    fn a_log_float_keeps_six_significant_digits_and_an_integer_stays() {
+        let mut v = json!({"max": 0.006351059768348932, "mean": 1000.0, "t": 51.733465123, "start_us": 1946721, "big": 1946721.75, "list": [0.123456789]});
+        round_floats(&mut v, 6);
+        assert_eq!(v, json!({"max": 0.00635106, "mean": 1000.0, "t": 51.7335, "start_us": 1946721, "big": 1946721.8, "list": [0.123457]}));
+    }
+
+    #[test]
+    fn a_reply_sent_with_its_buttons_ends_the_turn() {
+        let buttons = vec![("suggest_next".to_string(), json!({}))];
+        assert!(ends_with_buttons("About 13 minutes.", &buttons));
+        assert!(!ends_with_buttons("  ", &buttons), "buttons alone: the reply is still to come");
+        let mixed = vec![("suggest_next".to_string(), json!({})), ("get_param".to_string(), json!({}))];
+        assert!(!ends_with_buttons("Reading it.", &mixed), "another call needs its result read");
+        assert!(!ends_with_buttons("Done.", &[]));
+    }
+
+    #[test]
+    fn every_declared_tool_has_a_case_in_the_tool_test() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/tools/cases.json");
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("eval/tools/cases.json")).expect("cases.json parses");
+        let covered: std::collections::HashSet<&str> = cases.as_array().unwrap().iter().filter_map(|c| c["tool"].as_str()).collect();
+        let tools = tool_schema();
+        let declared: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        let missing: Vec<&&str> = declared.iter().filter(|name| !covered.contains(**name)).collect();
+        assert!(missing.is_empty(), "add a case to eval/tools/cases.json for: {missing:?}");
+        let unknown: Vec<&&str> = covered.iter().filter(|name| !declared.contains(name)).collect();
+        assert!(unknown.is_empty(), "eval/tools/cases.json names tools that are not declared: {unknown:?}");
+    }
+
+    #[test]
+    fn a_number_from_an_f32_is_its_shortest_decimal_a_unix_time_whole_seconds_and_others_stay() {
+        let mut v = json!({"p": 0.13500000536441803, "d": [0.003599999938160181], "lat": 47.3977419, "half": 0.5, "n": 3, "row": {"received_at": 1796412891.4668863, "duration_at": 2.5}});
+        clean_f32(&mut v);
+        assert_eq!(v, json!({"p": 0.135, "d": [0.0036], "lat": 47.3977419, "half": 0.5, "n": 3, "row": {"received_at": 1796412891, "duration_at": 2.5}}));
+    }
+
+    #[test]
+    fn the_feature_catalog_is_ids_by_category_until_one_category_is_asked() {
+        let row = |id: &str, cat: &str, on: bool, deps: Value| json!({"board_id": "CubeOrange", "category": {"description": null, "id": cat, "name": cat}, "default": {"enabled": on, "source": "x"}, "dependencies": deps, "description": format!("Enable {id}"), "id": id, "name": id});
+        let catalog = json!({"result": [row("AHRS_EXT", "AHRS", false, json!([])), row("AHRS_EXT_VN", "AHRS", false, json!(["AHRS_EXT"])), row("GPS_UBLOX", "GPS", true, json!([]))]});
+        let args = json!({"resource": "features", "board_id": "CubeOrange"});
+        let all = catalog_brief(&args, catalog.clone());
+        assert_eq!(all["categories"], json!({"AHRS": ["AHRS_EXT", "AHRS_EXT_VN"], "GPS": ["GPS_UBLOX"]}));
+        assert_eq!(all["default_on"], json!(["GPS_UBLOX"]));
+        assert_eq!(all["count"], 3);
+        let one = catalog_brief(&json!({"resource": "features", "category": "ahrs"}), catalog);
+        assert_eq!(one["features"], json!([
+            {"id": "AHRS_EXT", "description": "Enable AHRS_EXT", "default_on": false},
+            {"id": "AHRS_EXT_VN", "description": "Enable AHRS_EXT_VN", "default_on": false, "needs": ["AHRS_EXT"]},
+        ]));
+    }
+
+    #[test]
+    fn the_downloaded_log_list_keeps_what_the_id_does_not_say() {
+        let listed = json!({"source": "downloaded", "note": "long", "logs": [
+            {"id": "imported/aa_20261202123701_499.bin", "bytes": 10, "source": "downloaded", "onboard_id": 499, "saved_at": "2026-12-04T19:17:02Z", "flight_utc": "2026-12-02T12:37:01Z", "board": null, "sha256_16": "aa", "flight_stamp": "20261202123701", "vehicle": "imported"},
+            {"id": "B1/bb_20261115162926_2.bin", "bytes": 20, "source": "downloaded", "onboard_id": 2, "saved_at": "2026-11-15T16:29:26Z", "flight_utc": null, "board": "DAKEFPVH743", "sha256_16": "bb", "vehicle": "B1"},
+            {"id": "cloud:cc", "bytes": 30, "source": "cloud", "onboard_id": 3, "saved_at": "2026-11-01T00:00:00Z", "flight_utc": null, "board": null, "vehicle": "B2", "original_name": "00000003.BIN"},
+        ]});
+        let out = list_logs_brief(listed.clone(), &json!({"limit": 2}));
+        assert_eq!(out["count"], 3);
+        assert_eq!(out["logs"], json!([
+            {"id": "imported/aa_20261202123701_499.bin", "bytes": 10, "saved_at": "2026-12-04T19:17:02Z", "flight_utc": "2026-12-02T12:37:01Z"},
+            {"id": "B1/bb_20261115162926_2.bin", "bytes": 20, "saved_at": "2026-11-15T16:29:26Z", "board": "DAKEFPVH743"},
+        ]));
+        assert!(!out["note"].as_str().unwrap().contains("cloud:"), "the cloud sentence comes only with a cloud row");
+        let cloud = list_logs_brief(listed, &json!({"query": "dakef"}));
+        assert_eq!(cloud["count"], 1);
+        let cloud = list_logs_brief(json!({"logs": [{"id": "cloud:cc", "bytes": 30, "source": "cloud", "vehicle": "B2", "flight_utc": null}]}), &json!({}));
+        assert_eq!(cloud["logs"][0], json!({"id": "cloud:cc", "bytes": 30, "source": "cloud", "vehicle": "B2"}));
+        assert!(cloud["note"].as_str().unwrap().contains("cloud:"));
+    }
 
     #[test]
     fn tool_arguments_go_back_as_objects() {
@@ -42,11 +173,38 @@ mod link_wait_tests {
     }
 
     #[test]
+    fn a_simulator_refusal_while_the_ekf_settles_is_warming_up() {
+        assert!(arm_warming_up(&["Arm: AHRS: waiting for home".to_string()]));
+        assert!(arm_warming_up(&["PreArm: EKF3 still initialising".to_string()]));
+        assert!(!arm_warming_up(&["PreArm: Throttle too high".to_string()]));
+        assert!(!arm_warming_up(&[]));
+    }
+
+    #[test]
+    fn a_code_block_in_the_reply_keeps_its_fences() {
+        let text = "Script:
+
+```python
+print(1)
+```
+Done.";
+        let (clean, calls) = take_leaked_calls(text);
+        assert!(calls.is_empty());
+        assert_eq!(clean, text);
+        let (clean, calls) = take_leaked_calls("Checking.
+```tool_code
+print(default_api.recent_status(limit=10))
+```");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(clean, "Checking.");
+    }
+
+    #[test]
     fn save_document_is_not_a_client_tool() {
         let tools = tool_schema();
         let list = tools.as_array().expect("schema");
         assert!(!list.iter().any(|tool| tool["name"] == "save_document"));
-        let tools_list = chat_tools();
+        let tools_list = chat_tools(&tool_schema());
         assert!(!tools_list.iter().any(|tool| tool.name.to_string() == "save_document"));
     }
 
@@ -76,10 +234,10 @@ mod link_wait_tests {
         assert!(!desc.contains("A null `mean` means that side had no samples."));
         assert!(!desc.contains("A null `sides` means those samples were not there"));
         assert!(!desc.contains("The entries are not an average."));
-        assert!(SKILL_ROOT.contains("not a ranking of loops"));
-        assert!(SKILL_ROOT.contains("It does not say the controller delayed by that time."));
-        assert!(SKILL_ROOT.contains("The entries are not an average."));
-        assert!(SKILL_ROOT.contains("A null `mean` means that side had no samples."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("not a ranking of loops"));
+        assert!(super::skill_doc("logs").unwrap().body.contains("It does not say the controller delayed by that time."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("The entries are not an average."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("A null `mean` means that side had no samples."));
         assert!(!desc.contains("The result note reads"), "{desc}");
         assert!(!desc.contains("The sentence reports that ratio. It is not a percent."), "{desc}");
         assert!(!desc.contains("not a frequency, not an overshoot, not damping, and not a gain."));
@@ -313,16 +471,15 @@ mod link_wait_tests {
         let catalog = live_fields(&json!({}));
         assert_eq!(catalog["ok"], true);
         assert!(catalog["fields"].is_object());
-        assert!(fields_desc.contains("`fields` is an object."));
+        assert!(fields_desc.contains("`fields` is an object:"));
         assert!(!fields_desc.contains("`l`"));
         assert!(!fields_desc.contains("`u`"));
         assert!(!fields_desc.contains("only_present"));
         let note = catalog["note"].as_str().unwrap();
-        assert!(note.contains("l is a shorter label"));
-        assert!(note.contains("u is the unit"));
-        assert!(note.contains("An empty unit is unknown."));
+        assert!(note.contains("The key is the message"));
+        assert!(note.contains("MAVLink unit"));
         let gap = live_buffer(&json!({ "line": "NOT_A_LINE" }));
-        assert!(gap["note"].as_str().unwrap().contains("An empty unit is unknown."));
+        assert!(gap["note"].as_str().unwrap().contains("MAVLink definition's unit"));
         assert!(gap["note"].as_str().unwrap().contains("missing is not a live field."));
         let live = tools.iter()
             .find(|tool| tool["name"] == "show_live")
@@ -341,19 +498,19 @@ mod link_wait_tests {
         assert!(SKILL_ROOT.contains("It is reported when the user asked for it, the request makes sense for this station, and nothing here does it."));
         assert!(SKILL_ROOT.contains("A part is a tool, a control on the screen, a drawing, or another action."));
         assert!(SKILL_ROOT.contains("When the user asked what is missing and no such part remains, the answer is that nothing needs to be added."));
-        assert!(SKILL_ROOT.contains("The first sentence says how that loop behaved"));
-        assert!(SKILL_ROOT.contains("Read one loop in this order."));
-        assert!(SKILL_ROOT.contains("It does not say the controller delayed by that time."));
-        assert!(SKILL_ROOT.contains("A large `d_share` is the D column following faster changes."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("The first sentence says how that loop behaved"));
+        assert!(super::skill_doc("logs").unwrap().body.contains("Read one loop in this order."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("It does not say the controller delayed by that time."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("A large `d_share` is the D column following faster changes."));
         assert!(SKILL_ROOT.contains("A span is not a scale for an altitude error."));
         assert!(SKILL_ROOT.contains("`firmware_library` returns the same as `controller.profile` and `controller.comment`."));
         assert!(SKILL_ROOT.contains("Do not ask when neither result is in this conversation."));
         assert!(!SKILL_ROOT.contains("SIM_FRM_"));
         assert!(!SKILL_ROOT.contains("Ask for the span, the mass, and the propeller size"));
-        assert!(SKILL_ROOT.contains("A transient is an entry of `holds`"));
-        assert!(SKILL_ROOT.contains("`sides` splits the samples in `active_count` into `beyond` and `short`."));
-        assert!(SKILL_ROOT.contains("The entries are not an average."));
-        assert!(SKILL_ROOT.contains("When `sample_hz` is coarse beside that motion, the measurement does not support a gain change."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("A transient is an entry of `holds`"));
+        assert!(super::skill_doc("logs").unwrap().body.contains("`sides` splits the samples in `active_count` into `beyond` and `short`."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("The entries are not an average."));
+        assert!(super::skill_doc("logs").unwrap().body.contains("When `sample_hz` is coarse beside that motion, the measurement does not support a gain change."));
         assert!(SKILL_ROOT.contains("Do not tell the user to open Mission Planner"));
         assert!(!SKILL_ROOT.contains("`present`"));
         assert!(!SKILL_ROOT.contains("`l` is a shorter"));
@@ -823,7 +980,7 @@ mod link_wait_tests {
 
     #[test]
     fn chat_tools_follow_the_schema() {
-        let tools = chat_tools();
+        let tools = chat_tools(&tool_schema());
         let schema = tool_schema();
         let listed = schema.as_array().expect("schema");
         assert_eq!(tools.len(), listed.len());
@@ -913,12 +1070,12 @@ mod link_wait_tests {
                 .unwrap_or_else(|err| panic!("{provider} {model} compact: {err}"));
             assert!(!text.trim().is_empty(), "{provider} {model} compact");
             let messages = vec![genai::chat::ChatMessage::user("Reply with the single word OK.")];
-            let turn = provider_turn(&provider, &model, &key, "low", "Reply with the single word OK.", &messages)
+            let turn = provider_turn(&provider, &model, &key, "low", "Reply with the single word OK.", &messages, &tool_schema())
                 .unwrap_or_else(|err| panic!("{provider} {model} stream: {err}"));
             assert!(turn.calls.is_empty(), "{provider} {model} stream called a tool");
             assert!(!turn.text.trim().is_empty(), "{provider} {model} stream");
             let ask = vec![genai::chat::ChatMessage::user("Call vehicle_state now.")];
-            let tool_turn = provider_turn(&provider, &model, &key, "low", "Call the vehicle_state tool. Do not answer before that call.", &ask)
+            let tool_turn = provider_turn(&provider, &model, &key, "low", "Call the vehicle_state tool. Do not answer before that call.", &ask, &tool_schema())
                 .unwrap_or_else(|err| panic!("{provider} {model} tools: {err}"));
             assert!(tool_turn.calls.iter().any(|call| call.fn_name == "vehicle_state"), "{provider} {model} did not call vehicle_state");
             let assistant = tool_turn.assistant.expect("tool turn keeps the assistant message");
@@ -928,7 +1085,7 @@ mod link_wait_tests {
             let mut follow = ask;
             follow.push(assistant);
             follow.push(genai::chat::ChatMessage::tool(responses));
-            let next = provider_turn(&provider, &model, &key, "low", "Call the vehicle_state tool. Do not answer before that call.", &follow)
+            let next = provider_turn(&provider, &model, &key, "low", "Call the vehicle_state tool. Do not answer before that call.", &follow, &tool_schema())
                 .unwrap_or_else(|err| panic!("{provider} {model} tool result: {err}"));
             assert!(!next.text.trim().is_empty() || !next.calls.is_empty(), "{provider} {model} tool result");
         }
@@ -957,7 +1114,7 @@ mod link_wait_tests {
             .and_then(|tool| tool["description"].as_str())
             .unwrap_or("");
         assert!(read.contains("Lua editor quote"), "{read}");
-        assert!(SKILL_ROOT.contains("When it is off, set `SCR_ENABLE` to 1 and reboot."));
+        assert!(super::skill_doc("scripts").unwrap().body.contains("nothing runs until `SCR_ENABLE` is 1 and the vehicle reboots"));
         assert!(!write.contains("If scripting is off"), "{write}");
     }
 
@@ -1074,14 +1231,14 @@ mod log_file_tests {
 
 #[cfg(test)]
 mod eval_dump {
-    use super::{conn, fit_result, run_tool, safe_mode_clause, system_prompt, tool_schema, tool_text, SKILL_ROOT};
+    use super::{conn, fit_result, run_tool, safe_mode_clause, system_prompt, tool_schema, tool_text, turn_tools, SKILL_ROOT};
     use crate::link::Sample;
     use serde_json::{json, Value};
     use std::io::BufRead;
 
     /// Tools that only read a local log or the bundled docs. Everything else answers as if no vehicle is linked.
     fn eval_reads(name: &str) -> bool {
-        name == "list_logs" || name.starts_with("log_") || name == "param_doc" || name == "ardupilot_doc"
+        name == "list_logs" || name.starts_with("log_") || name == "param_doc" || name == "ardupilot_doc" || name == "frame_layout"
             || name == "show_chart" || name == "show_spectrum" || name == "show_spectrogram" || name == "show_pid_response" || name == "suggest_next"
     }
 
@@ -1108,10 +1265,14 @@ mod eval_dump {
                         Err(e) => json!({ "error": e.to_string() }),
                     }
                 }
-                "prompt" => json!({
-                    "system": system_prompt(req["lang"].as_str().unwrap_or("en"), &sample, false, req["log_id"].as_str().unwrap_or(""), false),
-                    "tools": tool_schema(),
-                }),
+                "prompt" => {
+                    // This harness runs only log and doc reads, so those two skills are declared from the start.
+                    let skills = vec!["logs".to_string(), "docs".to_string()];
+                    json!({
+                        "system": system_prompt(req["lang"].as_str().unwrap_or("en"), &sample, false, req["log_id"].as_str().unwrap_or(""), false, &skills),
+                        "tools": turn_tools(&skills),
+                    })
+                }
                 "call" => {
                     let name = req["name"].as_str().unwrap_or("");
                     let text = if eval_reads(name) {

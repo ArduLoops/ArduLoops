@@ -4,10 +4,11 @@
     display: flex; flex-direction: column;
     background: none;
     border-radius: 0;
-    padding: 12px 8px 16px 16px;
+    padding: 12px 8px 16px 2px;
   }
   .sim-rail[hidden] { display: none; }
-  .sim-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+  /* The left padding sits inside the scroller, so marks in it are not clipped. */
+  .sim-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-left: 6px; }
   .sim-launch {
     margin: 0 0 12px;
     padding-bottom: 10px;
@@ -105,6 +106,7 @@
   .sim-rail .sim-sec[open] > summary { margin-left: -12px; }
   .sim-sum {
     margin-left: auto;
+    min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     text-transform: none;
     letter-spacing: 0;
     font-weight: 500;
@@ -118,6 +120,12 @@
   .sim-pip {
     margin-left: auto; width: 6px; height: 6px; border-radius: 99px; background: var(--hot);
     box-shadow: 0 0 6px rgba(239, 83, 80, 0.7);
+  }
+  /* In the rail's left padding, before the arrow, so the headings stay aligned. */
+  .sim-rail .sim-sec > summary:has(.sim-pip.changed) { position: relative; }
+  .sim-pip.changed {
+    position: absolute; left: -6px; top: 50%; translate: 0 -50%; margin: 0;
+    width: 5px; height: 5px; background: var(--amber); box-shadow: 0 0 5px rgba(255, 183, 77, 0.6);
   }
   .sim-pip:not(:empty) {
     width: auto; min-width: 14px; height: 14px; padding: 0 4px;
@@ -204,4 +212,8 @@
       box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
     }
   }
+  .sim-all { display: grid; gap: 1px; margin: 4px 0 6px; max-height: 360px; overflow-y: auto; }
+  .sim-all-row { display: grid; grid-template-columns: 1fr 86px; gap: 6px; align-items: center; font-size: 11px; }
+  .sim-all-row > span { color: var(--ink-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .sim-all-row input { width: 100%; min-width: 0; font-size: 11px; padding: 1px 4px; }
 }

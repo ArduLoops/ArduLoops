@@ -604,7 +604,18 @@ fn parm_bytes(bytes: &[u8], names: &[String]) -> Value {
     })
 }
 
+#[cfg(test)]
 pub fn compute(id: &str, message: &str, field: &str, op: &str, start_us: Option<u64>, end_us: Option<u64>) -> Value {
+    compute_in(id, message, field, op, start_us, end_us, None)
+}
+
+/// The column a message numbers its instances by (`IMU` on VIBE, `I` on BARO), from its `#` unit.
+fn instance_column(bytes: &[u8], message: &str) -> Option<String> {
+    column_units(bytes, message).into_iter().find(|(_, unit)| unit == "instance").map(|(name, _)| name)
+}
+
+/// `compute` on one instance of a message that has several; None pools them and adds `by_instance`.
+pub fn compute_in(id: &str, message: &str, field: &str, op: &str, start_us: Option<u64>, end_us: Option<u64>, instance: Option<u64>) -> Value {
     if let Some(error) = missing_message(message) {
         return error;
     }
@@ -643,6 +654,11 @@ pub fn compute(id: &str, message: &str, field: &str, op: &str, start_us: Option<
         return json!({ "ok": false, "error": "message is not in this log" });
     };
     let mut samples: Vec<(u64, f64)> = Vec::new();
+    let mut per_instance: BTreeMap<u64, Vec<(u64, f64)>> = BTreeMap::new();
+    let inst_col = instance_column(&bytes, &wanted);
+    if instance.is_some() && inst_col.is_none() {
+        return json!({ "ok": false, "error": format!("{wanted} has one instance; leave instance out.") });
+    }
     let mut missing_field = true;
     let mut incomplete = false;
     walk(&bytes, &formats, |fmt, _body, values| {
@@ -655,9 +671,16 @@ pub fn compute(id: &str, message: &str, field: &str, op: &str, start_us: Option<
         if start_us.is_some_and(|s| us < s) || end_us.is_some_and(|e| us > e) {
             return;
         }
+        let inst = inst_col.as_deref().and_then(|col| field_u64(fmt, values, col));
+        if instance.is_some() && inst != instance {
+            return;
+        }
         if let Some(n) = values.get(idx).and_then(Value::as_f64) {
             if n.is_finite() {
                 samples.push((us, n));
+                if let Some(i) = inst {
+                    per_instance.entry(i).or_default().push((us, n));
+                }
             }
         }
     }, &mut incomplete);
@@ -672,6 +695,20 @@ pub fn compute(id: &str, message: &str, field: &str, op: &str, start_us: Option<
             let mut out = stats(&samples, op, incomplete);
             let units = column_units(&bytes, &wanted);
             out["unit"] = units.get(field).cloned().map(Value::String).unwrap_or(Value::Null);
+            if let Some(i) = instance {
+                out["instance"] = json!(i);
+            } else if per_instance.len() > 1 {
+                let col = inst_col.clone().unwrap_or_default();
+                let rows: Vec<Value> = per_instance.iter().map(|(i, part)| {
+                    let one = stats(part, op, incomplete);
+                    json!({ "instance": i, "count": one["count"], "value": one["value"], "min": one["min"], "max": one["max"], "mean": one["mean"], "rms": one["rms"] })
+                }).collect();
+                out["instance_field"] = json!(col);
+                out["by_instance"] = json!(rows);
+                if let Some(note) = out["note"].as_str() {
+                    out["note"] = json!(format!("{note} This message has one row per {col}: the top-level figures pool every instance, and by_instance has each one; `instance` asks for one."));
+                }
+            }
             out
         }
         "fft" => fft_peak(&samples, incomplete),
@@ -722,7 +759,9 @@ struct ChartLine {
     name: String,
     axis: usize,
     axis_label: String,
-    samples: Vec<(f64, f64)>,
+    /// The one instance asked for; None draws each instance the message has as its own line.
+    instance: Option<u64>,
+    samples: BTreeMap<Option<u64>, Vec<(f64, f64)>>,
 }
 
 /// Time series for a user chart. x is TimeUS in seconds. Every finite sample in the interval is drawn.
@@ -756,6 +795,12 @@ fn chart_bytes(bytes: &[u8], spec: &Value) -> Value {
     }
     let start_us = spec.get("start_us").and_then(|v| v.as_u64());
     let end_us = spec.get("end_us").and_then(|v| v.as_u64());
+    let mut inst_cols: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for line in &lines {
+        if !inst_cols.contains_key(&line.message) {
+            inst_cols.insert(line.message.clone(), instance_column(bytes, &line.message));
+        }
+    }
     let mut incomplete = false;
     walk(bytes, &formats, |fmt, _, values| {
         let Some(us) = time_us(fmt, values) else { return };
@@ -768,7 +813,11 @@ fn chart_bytes(bytes: &[u8], spec: &Value) -> Value {
                 continue;
             }
             let Some(y) = field_f64(fmt, values, &line.field).filter(|n| n.is_finite()) else { continue };
-            line.samples.push((t, (y * 10_000.0).round() / 10_000.0));
+            let inst = inst_cols.get(&line.message).and_then(|col| col.as_deref()).and_then(|col| field_u64(fmt, values, col));
+            if line.instance.is_some() && inst != line.instance {
+                continue;
+            }
+            line.samples.entry(inst).or_default().push((t, (y * 10_000.0).round() / 10_000.0));
         }
     }, &mut incomplete);
     let title = spec.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -779,18 +828,29 @@ fn chart_bytes(bytes: &[u8], spec: &Value) -> Value {
         let label = lines.iter().find(|line| line.axis == axis).map(|line| line.axis_label.clone()).unwrap_or_default();
         let mut series = Vec::new();
         for line in lines.iter().filter(|line| line.axis == axis) {
-            if line.samples.is_empty() {
-                continue;
+            let split = line.samples.len() > 1;
+            for (inst, samples) in &line.samples {
+                if samples.is_empty() {
+                    continue;
+                }
+                let (x, y): (Vec<f64>, Vec<f64>) = samples.iter().copied().unzip();
+                drawn += 1;
+                let name = match inst {
+                    Some(i) if split => format!("{} #{i}", line.name),
+                    _ => line.name.clone(),
+                };
+                let mut item = json!({
+                    "name": name,
+                    "message": line.message,
+                    "field": line.field,
+                    "x": x,
+                    "y": y,
+                });
+                if let Some(i) = inst.filter(|_| split || line.instance.is_some()) {
+                    item["instance"] = json!(i);
+                }
+                series.push(item);
             }
-            let (x, y): (Vec<f64>, Vec<f64>) = line.samples.iter().copied().unzip();
-            drawn += 1;
-            series.push(json!({
-                "name": line.name,
-                "message": line.message,
-                "field": line.field,
-                "x": x,
-                "y": y,
-            }));
         }
         if !series.is_empty() {
             axes_out.push(json!({ "label": label, "lines": series }));
@@ -804,6 +864,7 @@ fn chart_bytes(bytes: &[u8], spec: &Value) -> Value {
         "The chart is drawn under the reply. ",
         "x is TimeUS in seconds. ",
         "Each line is that field on that message. ",
+        "A message with several instances (VIBE per IMU, BARO per sensor) is one line per instance, named with #n, unless the line asks for one `instance`. ",
         "points is how many samples are drawn. ",
         "That count is every finite sample of that field in the interval. ",
         "y_min and y_max are the smallest and largest value drawn on that line. ",
@@ -863,7 +924,8 @@ fn chart_lines(spec: &Value) -> Result<Vec<ChartLine>, String> {
             let name = series.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{message}.{field}"));
-            lines.push(ChartLine { message, field, name, axis, axis_label: label.clone(), samples: Vec::new() });
+            let instance = series.get("instance").and_then(|v| v.as_u64());
+            lines.push(ChartLine { message, field, name, axis, axis_label: label.clone(), instance, samples: BTreeMap::new() });
         }
     }
     if lines.len() > CHART_LINES {

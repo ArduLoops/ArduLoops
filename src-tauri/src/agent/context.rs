@@ -131,7 +131,7 @@ struct ChatIndex {
 
 fn chat_index(rows: &[MsgRow]) -> ChatIndex {
     let visible: Vec<usize> = rows.iter().enumerate()
-        .filter(|(_, row)| !matches!(row.role.as_str(), "held" | "work" | "compact" | "context"))
+        .filter(|(_, row)| !matches!(row.role.as_str(), "held" | "work" | "compact" | "context" | "skill"))
         .map(|(i, _)| i)
         .collect();
     let user_at: Vec<usize> = visible.iter().copied().filter(|&i| rows[i].role == "user").collect();

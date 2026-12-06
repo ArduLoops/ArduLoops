@@ -516,6 +516,9 @@ fn apply_cmd(
                     .into_iter()
                     .filter(|n| n != "FRAME_CLASS" && n != "FRAME_TYPE"),
             );
+            // Values before the writes: a parameter that only takes effect at boot and changes here needs a reboot.
+            let kind = if st.sample.frame == "plane" { "plane" } else { "copter" };
+            let at_boot = init_reboot_names(&ordered, &params, &st.sample.params, |name| crate::research::reboot_required(kind, name));
             let extra = usize::from(params.contains_key("FRAME_CLASS"));
             let total = (ordered.len() + extra) as u32;
             let mut done = 0u32;
@@ -557,6 +560,14 @@ fn apply_cmd(
             }
             st.sample.init_done = 0;
             st.sample.init_total = 0;
+            // On the simulator a boot-time parameter Init changed is applied by a reboot: until then, a battery type
+            // that differs from the one the firmware started refuses arming. A real board keeps the reboot to the user.
+            if !at_boot.is_empty() && st.sample.is_simulator() && !st.sample.armed {
+                st.sample.texts.insert(0, format!("INFO Init: rebooting SITL to apply {}", at_boot.join(", ")));
+                st.sample.texts.truncate(256);
+                emit_sample(on_sample, latest, st, sitl);
+                reboot_fc(conn, st);
+            }
             emit_sample(on_sample, latest, st, sitl);
         }
         Cmd::Preset { name } => {
@@ -684,6 +695,10 @@ fn apply_cmd(
         Cmd::RebootBootloader => reboot_to_bootloader(conn, st),
         Cmd::Script { job, reply } => {
             let result = run_script_job(conn, st, job, on_sample, latest, sitl);
+            let _ = reply.send(result);
+        }
+        Cmd::Files { job, reply } => {
+            let result = run_file_job(conn, st, job, on_sample, latest, sitl);
             let _ = reply.send(result);
         }
     }
@@ -1149,6 +1164,10 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             Some(("RANGEFINDER", serde_json::json!(v)))
         }
         MavMessage::SYS_STATUS(v) => Some(("SYS_STATUS", serde_json::json!(v))),
+        MavMessage::MEMINFO(v) => {
+            st.sample.free_mem = Some(if v.freemem32 > 0 { v.freemem32 } else { v.freemem as u32 });
+            Some(("MEMINFO", serde_json::json!(v)))
+        }
         MavMessage::EKF_STATUS_REPORT(v) => Some(("EKF_STATUS_REPORT", serde_json::json!(v))),
         MavMessage::COMMAND_ACK(v) => Some((
             "COMMAND_ACK",
@@ -1533,8 +1552,9 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
                 return;
             }
             let before = st.sample.params.get(&name).copied();
-            apply_param(st, &name, param_value as f64, param_index, param_count);
-            note_reboot_param(st, &name, before, param_value as f64);
+            let value = param_f64(param_value);
+            apply_param(st, &name, value, param_index, param_count);
+            note_reboot_param(st, &name, before, value);
         }
         _ => {}
     }
@@ -1553,6 +1573,25 @@ fn need_reboot(st: &mut LinkState, need: RebootNeed) {
     if !st.sample.reboot_needed.iter().any(|have| have.kind == need.kind && have.name == need.name && have.text == need.text) {
         st.sample.reboot_needed.push(need);
     }
+}
+
+/// The parameters an Init write changes that take effect only at boot. A value not read yet counts as a change.
+pub(crate) fn init_reboot_names(
+    names: &[String],
+    params: &std::collections::HashMap<String, f64>,
+    now: &std::collections::HashMap<String, f64>,
+    at_boot: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| at_boot(name))
+        .filter(|name| match (params.get(*name), now.get(*name)) {
+            (Some(next), Some(before)) => (next - before).abs() > 1e-6 * before.abs().max(1.0),
+            (Some(_), None) => true,
+            _ => false,
+        })
+        .cloned()
+        .collect()
 }
 
 /// A changed value of a parameter that ArduPilot's metadata marks RebootRequired. The first value of a
@@ -1578,6 +1617,12 @@ fn note_reboot_text(st: &mut LinkState, msg: &str) {
 }
 
 /// One parameter value from the vehicle, by `PARAM_VALUE` or from the packed file.
+/// A parameter travels as f32: 0.001 arrives as 0.0010000000474974513 when widened. The shortest decimal that
+/// gives back the same f32 is the value the vehicle holds, and it goes back as the same f32 on a write.
+pub(crate) fn param_f64(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(v as f64)
+}
+
 fn apply_param(st: &mut LinkState, name: &str, val: f64, index: u16, count: u16) {
     st.sample.params.insert(name.to_string(), val);
     st.sample.param_received.insert(name.to_string(), wall_time());

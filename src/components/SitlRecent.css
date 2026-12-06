@@ -1,0 +1,47 @@
+@layer components {
+  .sitl-recent { margin: 0 0 8px; }
+  .sitl-recent h5 {
+    margin: 0 0 4px; font-size: 10px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint);
+  }
+  .sitl-recent ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+  /* The whole row is one hover target; its buttons stay flat inside it. */
+  .sitl-recent li {
+    display: flex; align-items: center; min-width: 0; height: 24px;
+    border-radius: 6px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--btn);
+    transition: background 0.12s, box-shadow 0.12s;
+  }
+  .sitl-recent li:hover { background: var(--card-dim); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .sitl-recent li.now { box-shadow: inset 0 0 0 1px var(--cyan); }
+  .sitl-recent li.pinned { background: var(--card-dim); }
+  .sitl-recent li.pinned:hover { background: var(--card); }
+  .sitl-recent button { margin: 0; padding: 0; height: 100%; filter: none; background: none; box-shadow: none; border-radius: 6px; }
+  .sitl-recent button:where(.sitl-recent-go) {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 7px; text-align: left; color: var(--ink);
+  }
+  .sitl-recent button:where(.sitl-recent-go):hover { background: none; color: var(--ink); }
+  .sitl-recent button:where(.sitl-recent-go):disabled { opacity: 0.45; }
+  .sitl-recent button:where(.sitl-recent-go):disabled:hover { background: none; }
+  .sitl-recent-play { flex: none; font-size: 8px; color: var(--ok); opacity: 0.55; transition: opacity 0.12s; }
+  .sitl-recent li:hover .sitl-recent-play { opacity: 1; }
+  .sitl-recent-go b { flex: 1; min-width: 0; font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sitl-recent-tags { flex: none; font-size: 10px; color: var(--amber); white-space: nowrap; }
+  .sitl-recent button:where(.sitl-recent-ico) {
+    flex: none; width: 20px; display: grid; place-items: center; font-size: 13px; line-height: 1; color: var(--faint);
+    opacity: 0; transition: opacity 0.12s, color 0.12s;
+  }
+  .sitl-recent-ico svg { width: 11px; height: 11px; stroke: currentColor; stroke-width: 1.2; stroke-linejoin: round; }
+  .sitl-recent li:hover .sitl-recent-ico,
+  .sitl-recent .sitl-recent-ico:focus-visible,
+  .sitl-recent .sitl-recent-ico.on { opacity: 1; }
+  .sitl-recent .sitl-recent-ico.on { color: var(--cyan); }
+  .sitl-recent button:where(.sitl-recent-ico):hover { color: var(--ink); background: none; }
+  .sitl-recent button:where(.sitl-recent-ico):disabled { opacity: 0; }
+  .sitl-recent li:hover button:where(.sitl-recent-ico):disabled { opacity: 0.3; }
+  @media (hover: none) {
+    .sitl-recent .sitl-recent-ico { opacity: 1; }
+  }
+  .sitl-recent .sitl-recent-more {
+    display: block; width: 100%; height: auto; margin-top: 3px; padding: 2px 4px; font-size: 10.5px; color: var(--dim);
+  }
+  .sitl-recent button:where(.sitl-recent-more):hover { color: var(--ink); background: none; }
+}
