@@ -1,17 +1,17 @@
 /**
  * Bench check of an optical flow sensor against the gyro.
  *
- * ArduPilot sends `OPTICAL_FLOW.flow_comp_m_x/y` as the flow rate minus the body rate (rad/s, despite the name), and
- * the body rate there is the AHRS gyro, the same as `ATTITUDE.rollspeed/pitchspeed`. So the flow rate is
- * `flow_comp + rollspeed` about X and `flow_comp + pitchspeed` about Y.
+ * A sample is one OPTICAL_FLOW message: the flow rate (`fx`, `fy`) from `flow_rate_x/y` and the body rate ArduPilot
+ * paired with it (`bx`, `by`), which is `flow_rate − flow_comp_m` (the bridge's /flow). Both are rad/s.
  *
- * In ArduPilot's convention a pure rotation gives a flow rate of the opposite sign to the body rate: the EKF fuses
- * `flow + body` (AP_NavEKF3_Measurements.cpp) and the flow calibrator's residual is `body + flow * scale - los_pred`
- * (AP_OpticalFlow_Calibrator.cpp). Turned by hand over a textured surface, about a point near the sensor, a sensor
- * with the right orientation and scale reads `flow = -body`. `ratio` here is `-flow / body`, so 1 is right.
+ * In ArduPilot's convention a pure rotation gives a flow rate of the same sign as the body rate: the SITL sensor
+ * reads `flowRate = gyro` when not moving (AP_OpticalFlow_SITL.cpp), and the EKF negates the raw flow before it adds
+ * the body rate (`flowRadXY = -rawFlowRates`, AP_NavEKF3_Measurements.cpp). Turned by hand over a textured surface,
+ * about a point near the sensor, a sensor with the right orientation and scale reads `flow = body`. `ratio` here is
+ * `flow / body`, so 1 is right; a negative ratio on both axes is a sensor turned 180°.
  */
 
-export type FlowSample = { gx: number; gy: number; cx: number; cy: number; q: number };
+export type FlowSample = { bx: number; by: number; fx: number; fy: number; q: number };
 
 /** Body rate below this (rad/s, about 6 deg/s) is not used: it is mostly noise. */
 export const MIN_RATE = 0.1;
@@ -27,11 +27,11 @@ export type AxisResult = {
   n: number;
   /** Peak body rate, rad/s. */
   peak: number;
-  /** Least-squares slope of −flow against the body rate about the same axis. 1 is right; negative is a wrong sign. */
+  /** Least-squares slope of the flow against the body rate about the same axis. 1 is right; negative is a wrong sign. */
   ratio: number | null;
-  /** Correlation of −flow with the body rate about the same axis. */
+  /** Correlation of the flow with the body rate about the same axis. */
   corr: number | null;
-  /** Correlation of −flow with the body rate about the other axis. */
+  /** Correlation of the flow with the body rate about the other axis. */
   cross: number | null;
   verdict: AxisVerdict;
 };
@@ -51,10 +51,9 @@ function fit(xs: number[], ys: number[]): { slope: number; corr: number } | null
 }
 
 function axis(samples: FlowSample[], which: "x" | "y"): AxisResult {
-  const g = (s: FlowSample) => (which === "x" ? s.gx : s.gy);
-  const other = (s: FlowSample) => (which === "x" ? s.gy : s.gx);
-  // Negated: in ArduPilot's convention the flow rate of a pure rotation is the body rate with the opposite sign.
-  const flow = (s: FlowSample) => -(which === "x" ? s.cx + s.gx : s.cy + s.gy);
+  const g = (s: FlowSample) => (which === "x" ? s.bx : s.by);
+  const other = (s: FlowSample) => (which === "x" ? s.by : s.bx);
+  const flow = (s: FlowSample) => (which === "x" ? s.fx : s.fy);
   const used = samples.filter((s) => Math.abs(g(s)) >= MIN_RATE);
   const peak = samples.reduce((m, s) => Math.max(m, Math.abs(g(s))), 0);
   const same = fit(used.map(g), used.map(flow));
@@ -78,7 +77,7 @@ export function analyseFlow(samples: FlowSample[]): { x: AxisResult; y: AxisResu
 }
 
 /**
- * `FLOW_FXSCALER` / `FLOW_FYSCALER` that would bring the measured ratio (−flow / body) to 1. ArduPilot multiplies the sensor rate by
+ * `FLOW_FXSCALER` / `FLOW_FYSCALER` that would bring the measured ratio (flow / body) to 1. ArduPilot multiplies the sensor rate by
  * (1 + scaler / 1000); the range is −800 to +800. Null when the result is outside that range.
  */
 export function suggestedScaler(current: number, ratio: number): number | null {
@@ -87,38 +86,80 @@ export function suggestedScaler(current: number, ratio: number): number | null {
   return next >= -800 && next <= 800 ? next : null;
 }
 
-/**
- * Yaw of the sensor against `FLOW_ORIENT_YAW`, from all samples. ArduPilot rotates the sensor's flow by
- * `FLOW_ORIENT_YAW` (`Vector2f::rotate`), so a sensor actually yawed by `true` reads `-flow = R(cfg - true) · body`.
- * The angle is the least-squares rotation from body rate to −flow; `fit` is 1 when −flow is exactly a rotated body
- * rate. Null until both axes have enough rotation.
- */
-export function yawError(samples: FlowSample[]): { deg: number; fit: number } | null {
-  const used = samples.filter((s) => Math.abs(s.gx) >= MIN_RATE || Math.abs(s.gy) >= MIN_RATE);
-  const ax = used.filter((s) => Math.abs(s.gx) >= MIN_RATE).length;
-  const ay = used.filter((s) => Math.abs(s.gy) >= MIN_RATE).length;
-  if (ax < MIN_SAMPLES || ay < MIN_SAMPLES) return null;
-  let dot = 0, cross = 0, gg = 0, ff = 0;
-  for (const s of used) {
-    const fx = -(s.cx + s.gx);
-    const fy = -(s.cy + s.gy);
-    dot += s.gx * fx + s.gy * fy;
-    cross += s.gx * fy - s.gy * fx;
-    gg += s.gx * s.gx + s.gy * s.gy;
-    ff += fx * fx + fy * fy;
-  }
-  if (gg <= 0 || ff <= 0) return null;
-  return { deg: (Math.atan2(cross, dot) * 180) / Math.PI, fit: Math.hypot(dot, cross) / Math.sqrt(gg * ff) };
+/** Moving samples per block for the yaw spread: about 2 s at 20 Hz. */
+export const YAW_BLOCK = 40;
+
+export type YawError = {
+  /** `FLOW_ORIENT_YAW` minus the sensor's actual yaw, degrees. */
+  deg: number;
+  /** 1 when the flow is exactly a rotated body rate. */
+  fit: number;
+  /** Standard error of `deg` from the spread between blocks, degrees; null with fewer than 3 blocks. */
+  spread: number | null;
+  /** Samples used. */
+  n: number;
+};
+
+/** Degrees wrapped to (−180, 180]. */
+export function wrapDeg(d: number): number {
+  const w = ((((d + 180) % 360) + 360) % 360) - 180;
+  return w === -180 ? 180 : w;
 }
 
 /**
- * `FLOW_ORIENT_YAW` (centidegrees, −17999…18000) that removes a measured yaw error. The error is `cfg − true`, so the
- * new value is `cfg − error`, rounded to whole degrees. Null when the error is under 10° or the fit is poor.
+ * Yaw of the sensor against `FLOW_ORIENT_YAW`, from all moving samples. ArduPilot rotates the sensor's flow by
+ * `FLOW_ORIENT_YAW` (`Vector2f::rotate`), so a sensor actually yawed by `true` reads `flow = R(cfg - true) · body`.
+ * The angle is the least-squares rotation from body rate to flow over every sample, so it settles as more rocking
+ * comes in. `spread` is the standard error of the angles of consecutive blocks of `YAW_BLOCK` samples around it.
+ * Null until both axes have enough rotation.
  */
-export function suggestedYaw(currentCd: number, error: { deg: number; fit: number } | null): number | null {
-  if (!error || error.fit < 0.6 || Math.abs(error.deg) < 10) return null;
-  let next = Math.round((currentCd / 100 - error.deg)) * 100;
+export function yawError(samples: FlowSample[]): YawError | null {
+  const used = samples.filter((s) => Math.abs(s.bx) >= MIN_RATE || Math.abs(s.by) >= MIN_RATE);
+  const ax = used.filter((s) => Math.abs(s.bx) >= MIN_RATE).length;
+  const ay = used.filter((s) => Math.abs(s.by) >= MIN_RATE).length;
+  if (ax < MIN_SAMPLES || ay < MIN_SAMPLES) return null;
+  let dot = 0, cross = 0, gg = 0, ff = 0;
+  const blocks: number[] = [];
+  let bDot = 0, bCross = 0, bN = 0;
+  for (const s of used) {
+    const d = s.bx * s.fx + s.by * s.fy;
+    const c = s.bx * s.fy - s.by * s.fx;
+    dot += d;
+    cross += c;
+    gg += s.bx * s.bx + s.by * s.by;
+    ff += s.fx * s.fx + s.fy * s.fy;
+    bDot += d;
+    bCross += c;
+    if (++bN === YAW_BLOCK) {
+      blocks.push((Math.atan2(bCross, bDot) * 180) / Math.PI);
+      bDot = bCross = bN = 0;
+    }
+  }
+  if (gg <= 0 || ff <= 0) return null;
+  const deg = (Math.atan2(cross, dot) * 180) / Math.PI;
+  let spread: number | null = null;
+  if (blocks.length >= 3) {
+    const sq = blocks.reduce((a, b) => a + wrapDeg(b - deg) ** 2, 0);
+    spread = Math.sqrt(sq / (blocks.length - 1) / blocks.length);
+  }
+  return { deg, fit: Math.hypot(dot, cross) / Math.sqrt(gg * ff), spread, n: used.length };
+}
+
+/** A yaw error at least this big is fixed before the scale is judged: it moves flow from one axis to the other. */
+export const YAW_FIRST_DEG = 10;
+
+/**
+ * `FLOW_ORIENT_YAW` (centidegrees, −17999…18000) for the measured yaw, rounded to whole degrees. Offered for an error
+ * of `YAW_FIRST_DEG` or more, or for a smaller one of at least 1° that is more than twice its standard error. Null
+ * when the fit is poor or the value would not change.
+ */
+export function suggestedYaw(currentCd: number, error: YawError | null): number | null {
+  if (!error || error.fit < 0.6) return null;
+  const off = Math.abs(error.deg);
+  const sure = error.spread != null && off >= 1 && off > 2 * error.spread;
+  if (off < YAW_FIRST_DEG && !sure) return null;
+  let next = Math.round(currentCd / 100 - error.deg) * 100;
   while (next > 18000) next -= 36000;
   while (next <= -18000) next += 36000;
-  return next;
+  return next === Math.round(currentCd) ? null : next;
 }

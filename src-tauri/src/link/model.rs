@@ -93,6 +93,10 @@ struct ActiveLogDownload {
     /// Bytes kept from the start. Zero means the whole file is being downloaded.
     peek_head: usize,
     peek_tail: usize,
+    /// No chunk before this one is still wanted and missing. Chunks are only ever marked received,
+    /// so the search for the next gap starts here instead of at 0; a rescan from 0 on every message
+    /// cost more the further the download got, and on a long log it slowed the download itself.
+    scan_from: std::cell::Cell<usize>,
 }
 
 const LOG_PEEK_HEAD: usize = 96 * 1024;
@@ -745,6 +749,9 @@ struct LinkState {
     /// A blocking exchange (mission download) quieted the streams and held the loop:
     /// the session restores the live rates and does not count the gap as lost ATTITUDE.
     after_quiet: bool,
+    /// A log list was asked for and none of its LOG_ENTRY has come yet. The last list stays until
+    /// then: emptied at the request, it read as "unknown log" to a download asked in that gap.
+    log_list_pending: bool,
     params_cached_at: f64,
     params_cache_full: bool,
     params_cache_key: String,
@@ -800,6 +807,7 @@ impl LinkState {
             target_component: 1,
             active_log_download: None,
             after_quiet: false,
+            log_list_pending: false,
             params_cached_at: 0.0,
             params_cache_full: false,
             params_cache_key: String::new(),

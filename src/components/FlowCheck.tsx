@@ -4,7 +4,7 @@ import { useT } from "../i18n/i18n";
 import { APP_HTTP } from "../mav/link";
 import { getLatest, getSnapshot, subscribe } from "../mav/store";
 import { noteUi, sameParam, writeParam } from "../mav/cmd";
-import { analyseFlow, MIN_PEAK, MIN_SAMPLES, suggestedScaler, suggestedYaw, yawError, type AxisResult, type FlowSample } from "../lib/flowCheck";
+import { analyseFlow, wrapDeg, MIN_PEAK, YAW_FIRST_DEG, MIN_RATE, MIN_SAMPLES, suggestedScaler, suggestedYaw, yawError, type AxisResult, type FlowSample } from "../lib/flowCheck";
 import type { WizardClose } from "../wizards/close";
 
 type Tr = ReturnType<typeof useT>;
@@ -12,9 +12,17 @@ type Point = FlowSample & { at: number };
 
 /** Seconds of history drawn in the live chart. */
 const CHART_S = 6;
-/** Samples kept for the verdict: about a minute at 10 Hz. */
-const KEEP = 600;
+/** Samples kept for the chart: a little more than its window at 20 Hz. */
+const KEEP_CHART = 200;
+/** Moving samples kept for the verdict and the yaw: about 5 minutes of rocking at 20 Hz. Still samples add nothing. */
+const KEEP_MOVING = 6000;
 const DEG = 180 / Math.PI;
+/** Messages in the moving average of each sample: 150 ms at 20 Hz. The same average on flow and body keeps their ratio. */
+const SMOOTH = 3;
+/** The verdict and the yaw are recalculated this often, ms. */
+const SETTLE_MS = 1000;
+/** The chart is drawn this far behind the clock, so the next read's points arrive before the line reaches them. */
+const CHART_LAG_MS = 400;
 
 /** MAV_CMD_SET_MESSAGE_INTERVAL for OPTICAL_FLOW (id 100). Changes only the stream rate on this link; nothing is saved. */
 function flowInterval(us: number) {
@@ -29,11 +37,27 @@ function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** OPTICAL_FLOW samples with the gyro at the same moment, collected while the window is open. */
+type FlowRow = { seq: number; at: number; q: number; fx: number; fy: number; bx: number; by: number };
+
+/**
+ * Every OPTICAL_FLOW message while the window is open, read from the bridge's /flow buffer, so none is lost between
+ * frames of the live stream. Each holds the flow rate and the body rate ArduPilot paired with it, averaged over the
+ * last `SMOOTH` messages in a row. Messages with quality 0 carry no flow, break the average and are kept for the chart
+ * only. `settled` is the moving samples as of the last `SETTLE_MS` tick, for the verdict.
+ */
 function useFlowSamples(running: boolean) {
   const [points, setPoints] = useState<Point[]>([]);
+  const [moving, setMoving] = useState<Point[]>([]);
+  const [settled, setSettled] = useState<Point[]>([]);
   const [lastAt, setLastAt] = useState(0);
-  const stamp = useRef<number | null>(null);
+  const seq = useRef<number | null>(null);
+  const tail = useRef<FlowRow[]>([]);
+  const movingNow = useRef(moving);
+  movingNow.current = moving;
+  useEffect(() => {
+    const id = window.setInterval(() => setSettled(movingNow.current), SETTLE_MS);
+    return () => window.clearInterval(id);
+  }, []);
   useEffect(() => {
     // The live set asks for OPTICAL_FLOW only with the diagnostics at connect: 20 Hz while the check is open,
     // back to the 10 Hz of the diagnostics set after.
@@ -41,43 +65,83 @@ function useFlowSamples(running: boolean) {
     return () => flowInterval(100_000);
   }, []);
   useEffect(() => {
-    const take = () => {
-      const nums = getLatest().live_nums ?? {};
-      const time = num(nums["OPTICAL_FLOW.time_usec"]);
-      if (time == null || time === stamp.current) return;
-      stamp.current = time;
-      const gx = num(nums["ATTITUDE.rollspeed"]);
-      const gy = num(nums["ATTITUDE.pitchspeed"]);
-      const cx = num(nums["OPTICAL_FLOW.flow_comp_m_x"]);
-      const cy = num(nums["OPTICAL_FLOW.flow_comp_m_y"]);
-      if (gx == null || gy == null || cx == null || cy == null) return;
-      const at = Date.now();
-      setLastAt(at);
-      if (!running) return;
-      const q = num(nums["OPTICAL_FLOW.quality"]) ?? 0;
-      setPoints((prev) => [...prev.slice(-(KEEP - 1)), { gx, gy, cx, cy, q, at }]);
+    let stop = false;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const res = await fetch(`${APP_HTTP}/flow?since=${seq.current ?? 0}`);
+        const body = (await res.json()) as { seq: number; rows: FlowRow[] };
+        if (stop) return;
+        // The first read only finds where the buffer is; samples start from the moment the check runs.
+        const rows = seq.current == null ? [] : body.rows;
+        seq.current = body.seq;
+        if (rows.length) {
+          setLastAt(Date.now());
+          if (running) {
+            const fresh = rows.map((r) => smooth(tail.current, r));
+            setPoints((prev) => [...prev, ...fresh].slice(-KEEP_CHART));
+            const live = fresh.filter((p) => p.q > 0 && (Math.abs(p.bx) >= MIN_RATE || Math.abs(p.by) >= MIN_RATE));
+            if (live.length) setMoving((prev) => [...prev, ...live].slice(-KEEP_MOVING));
+          }
+        }
+      } catch {
+        /* the bridge is restarting; the next poll tries again */
+      }
+      if (!stop) timer = window.setTimeout(() => void poll(), 200);
     };
-    return subscribe(take);
+    void poll();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
   }, [running]);
-  return { points, lastAt, clear: () => setPoints([]) };
+  return { points, settled, lastAt, clear: () => { setPoints([]); setMoving([]); setSettled([]); tail.current = []; } };
 }
 
-function Chart({ t, points, which }: { t: Tr; points: Point[]; which: "x" | "y" }) {
-  const now = points.length ? points[points.length - 1].at : Date.now();
-  const shown = points.filter((p) => now - p.at <= CHART_S * 1000);
+/** The message as a sample, averaged with the ones before it in `tail` (updated in place). */
+function smooth(tail: FlowRow[], r: FlowRow): Point {
+  const last = tail[tail.length - 1];
+  if (r.q === 0 || (last && r.seq !== last.seq + 1)) tail.length = 0;
+  if (r.q === 0) return { bx: r.bx, by: r.by, fx: r.fx, fy: r.fy, q: 0, at: r.at };
+  tail.push(r);
+  if (tail.length > SMOOTH) tail.shift();
+  const mean = (pick: (x: FlowRow) => number) => tail.reduce((a, x) => a + pick(x), 0) / tail.length;
+  return { bx: mean((x) => x.bx), by: mean((x) => x.by), fx: mean((x) => x.fx), fy: mean((x) => x.fy), q: r.q, at: r.at };
+}
+
+/** Time for the chart, every animation frame; held while `frozen`. */
+function useFrameClock(frozen: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (frozen) return;
+    let id = 0;
+    const frame = () => {
+      setNow(Date.now());
+      id = window.requestAnimationFrame(frame);
+    };
+    id = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(id);
+  }, [frozen]);
+  return now;
+}
+
+function Chart({ t, points, which, frozen }: { t: Tr; points: Point[]; which: "x" | "y"; frozen: boolean }) {
+  const clock = useFrameClock(frozen);
+  const now = frozen && points.length ? points[points.length - 1].at : clock - CHART_LAG_MS;
+  const shown = points.filter((p) => p.at <= now + 100 && now - p.at <= CHART_S * 1000 + 100);
   const w = 280, h = 70, top = 2.5; // rad/s at the edge
   const x = (at: number) => w - ((now - at) / (CHART_S * 1000)) * w;
   const y = (v: number) => h / 2 - (Math.max(-top, Math.min(top, v)) / top) * (h / 2 - 2);
   const line = (pick: (p: Point) => number) => shown.map((p) => `${x(p.at).toFixed(1)},${y(pick(p)).toFixed(1)}`).join(" ");
-  const body = (p: Point) => (which === "x" ? p.gx : p.gy);
-  // Drawn negated so the two lines lie on each other when orientation and scale are right.
-  const flow = (p: Point) => -(which === "x" ? p.cx + p.gx : p.cy + p.gy);
+  const body = (p: Point) => (which === "x" ? p.bx : p.by);
+  // The two lines lie on each other when orientation and scale are right.
+  const flow = (p: Point) => (which === "x" ? p.fx : p.fy);
   return (
     <figure className="fc-chart">
       <figcaption>
         {which === "x" ? t("About X (roll)") : t("About Y (pitch)")}
         <span className="fc-key body">{t("body rate")}</span>
-        <span className="fc-key flow">{t("flow, sign flipped")}</span>
+        <span className="fc-key flow">{t("flow rate")}</span>
       </figcaption>
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
         <line x1="0" x2={w} y1={h / 2} y2={h / 2} className="fc-zero" />
@@ -270,29 +334,43 @@ function YawRow({ t, points, onApplied }: { t: Tr; points: Point[]; onApplied: (
   const next = suggestedYaw(current, error);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
-  if (next == null || !error) return null;
+  if (!error) return null;
+  if (error.fit < 0.6) return null;
+  const raw = wrapDeg(Math.round((current / 100 - error.deg) * 10) / 10).toFixed(1);
+  const first = Math.abs(error.deg) >= YAW_FIRST_DEG;
+  const spread = error.spread == null ? null : Math.max(0.1, error.spread).toFixed(1);
+  const line = spread == null
+    ? t("Sensor yaw from {n} samples: {deg}°. Keep rocking; the value settles as samples add up.", { n: error.n, deg: raw })
+    : t("Sensor yaw from {n} samples: {deg}° ± {spread}°. Keep rocking; the value settles as samples add up.", { n: error.n, deg: raw, spread });
   return (
-    <div className="fc-axis reversed">
+    <div className={`fc-axis ${next == null ? "ok" : first ? "reversed" : "off_scale"}`}>
       <b>{t("Yaw")}</b>
-      <p>{t("The sensor reads as turned by {deg}° from FLOW_ORIENT_YAW ({now}°). Fix the yaw first; the scale is checked again after it.", { deg: Math.round(-error.deg), now: Math.round(current / 100) })}</p>
-      <div className="fc-apply">
-        <button
-          type="button"
-          className="frs-btn"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            setNote("");
-            const err = await writePairs([["FLOW_ORIENT_YAW", next]]);
-            setBusy(false);
-            if (err) setNote(err);
-            else onApplied(next);
-          }}
-        >
-          {t("Set FLOW_ORIENT_YAW = {deg}°", { deg: next / 100 })}
-        </button>
-        {note ? <span className="fc-warn">{note}</span> : null}
-      </div>
+      <p>{line}</p>
+      {next != null ? (
+        <>
+          <p>{first
+            ? t("FLOW_ORIENT_YAW is {now}°. Fix the yaw first; the scale is checked again after it.", { now: Math.round(current / 100) })
+            : t("FLOW_ORIENT_YAW is {now}°. The difference is small; setting it starts the check again.", { now: Math.round(current / 100) })}</p>
+          <div className="fc-apply">
+            <button
+              type="button"
+              className="frs-btn"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setNote("");
+                const err = await writePairs([["FLOW_ORIENT_YAW", next]]);
+                setBusy(false);
+                if (err) setNote(err);
+                else onApplied(next);
+              }}
+            >
+              {t("Set FLOW_ORIENT_YAW = {deg}°", { deg: next / 100 })}
+            </button>
+            {note ? <span className="fc-warn">{note}</span> : null}
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -308,7 +386,7 @@ export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void
   const sample = useSyncExternalStore(subscribe, getLatest, getLatest);
   const [step, setStep] = useState<"mount" | "check" | "done">("mount");
   const [running, setRunning] = useState(true);
-  const { points, lastAt, clear } = useFlowSamples(running && step === "check");
+  const { points, settled, lastAt, clear } = useFlowSamples(running && step === "check");
   const [applied, setApplied] = useState<Record<string, number>>({});
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -318,8 +396,11 @@ export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void
   const note = (pairs: Record<string, number>) => setApplied((a) => ({ ...a, ...pairs }));
   const type = num(sample.params?.FLOW_TYPE);
   const silent = now - lastAt > 3000;
-  const result = analyseFlow(points);
-  const yawFirst = suggestedYaw(num(getSnapshot().params.FLOW_ORIENT_YAW) ?? 0, yawError(points)) != null;
+  const recent = points.filter((p) => now - p.at <= 2000);
+  const blind = recent.length >= 5 && recent.every((p) => p.q === 0);
+  const result = analyseFlow(settled);
+  const yawNow = yawError(settled);
+  const yawFirst = suggestedYaw(num(getSnapshot().params.FLOW_ORIENT_YAW) ?? 0, yawNow) != null && Math.abs(yawNow?.deg ?? 0) >= YAW_FIRST_DEG;
   const report = (): WizardClose => ({
     outcome: result.x.verdict !== "turn_more" && result.y.verdict !== "turn_more" ? "completed" : "cancelled",
     measures: {
@@ -381,12 +462,13 @@ export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void
       <p className="fc-how">{t("Props off. Hold the vehicle 20–50 cm above a textured, well-lit surface with the sensor looking down. Rock it in roll, then in pitch, about once a second, turning about the sensor and keeping the nose still.")}</p>
       {warnings}
       {type !== 0 && silent ? <p className="fc-warn">{t("No OPTICAL_FLOW from the board. ArduPilot sends it only while the flow sensor is healthy.")}</p> : null}
+      {!silent && blind ? <p className="fc-warn">{t("The sensor reports quality 0: it gives no flow, and these samples are not used. Hold it 20–50 cm above a textured, well-lit surface; if it stays at 0, check the lens and the sensor's connection.")}</p> : null}
       <div className="fc-charts">
-        <Chart t={t} points={points} which="x" />
-        <Chart t={t} points={points} which="y" />
+        <Chart t={t} points={points} which="x" frozen={!running} />
+        <Chart t={t} points={points} which="y" frozen={!running} />
       </div>
       <div className="fc-axes">
-        <YawRow t={t} points={points} onApplied={(v) => { note({ FLOW_ORIENT_YAW: v }); clear(); }} />
+        <YawRow t={t} points={settled} onApplied={(v) => { note({ FLOW_ORIENT_YAW: v }); clear(); }} />
         <AxisRow t={t} label={t("X (roll)")} param="FLOW_FXSCALER" r={result.x} yawFirst={yawFirst} onApplied={(n, v) => note({ [n]: v })} />
         <AxisRow t={t} label={t("Y (pitch)")} param="FLOW_FYSCALER" r={result.y} yawFirst={yawFirst} onApplied={(n, v) => note({ [n]: v })} />
       </div>

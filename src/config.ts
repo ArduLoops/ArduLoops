@@ -19,8 +19,8 @@ export const CLOUD_AUTH_ORIGIN =
 /** Cloud cabinet / account page */
 export const CLOUD_ACCOUNT_URL = `${CLOUD_AUTH_ORIGIN}/account`;
 
-/** Support packs, monthly support, and AI credits in the cabinet */
-export const CLOUD_PLANS_URL = `${CLOUD_AUTH_ORIGIN}/me#plans`;
+/** The support page: support packs, monthly support, and AI credits */
+export const CLOUD_SUPPORT_URL = `${CLOUD_AUTH_ORIGIN}/support`;
 
 /**
  * The Android app is installed from Google Play, which does not allow a link to pay outside Play for

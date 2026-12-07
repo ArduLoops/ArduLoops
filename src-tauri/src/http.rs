@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::link::{mode_custom, remember_brief, Cmd, FileJob, LogBrief, MissionItem, Sample, ScriptJob};
+use crate::link::{mode_custom, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HTTP_ADDR: &str = "127.0.0.1:8767";
@@ -994,6 +994,12 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
             .clamp(5, 3_600);
         return download_log_reply(&mut socket, &latest, &tx, id, timeout_s);
     }
+    if method == "GET" && path == "/flow" {
+        let after = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let (seq, rows) = crate::link::flow::since(after);
+        return reply(&mut socket, 200, "application/json", &serde_json::to_vec(&serde_json::json!({"seq": seq, "rows": rows}))?);
+    }
+
     if method == "GET" && path == "/diagnostics" {
         let g = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
         let body = serde_json::json!({"state": state_view(&g), "telemetry": g.telemetry,
@@ -1260,6 +1266,43 @@ fn logs_reply(
     )
 }
 
+/// The board's list entry for `id`. When the list lacks it (none read since the link came up, or
+/// one read again by the Logs tab right then), the list is asked for once before the id counts as
+/// unknown. Err holds the list the board gave then.
+fn listed_log(latest: &Mutex<Sample>, tx: &Sender<Cmd>, id: u16) -> std::io::Result<Result<OnboardLog, Vec<OnboardLog>>> {
+    let started = now();
+    {
+        let sample = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
+        if let Some(entry) = sample.logs.iter().find(|log| log.id == id) {
+            return Ok(Ok(entry.clone()));
+        }
+    }
+    tx.send(Cmd::LogList).map_err(|_| std::io::Error::other("link stopped"))?;
+    for _ in 0..160 {
+        std::thread::sleep(Duration::from_millis(50));
+        let sample = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
+        let ready = sample.log_list_expected.is_some_and(|expected| expected == 0 || sample.logs.len() >= expected as usize);
+        if ready && sample.log_list_at >= started {
+            break;
+        }
+    }
+    let _ = tx.send(Cmd::LogEnd);
+    let sample = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
+    Ok(sample.logs.iter().find(|log| log.id == id).cloned().ok_or_else(|| sample.logs.clone()))
+}
+
+/// No log `id` on the board, with the list it gave when asked just now, so the caller can pick
+/// from it without asking again.
+fn unknown_log_body(id: u16, listed: &[OnboardLog]) -> serde_json::Value {
+    let error = if listed.is_empty() {
+        format!("The board has no log {id}: its log list just read is empty or did not arrive")
+    } else {
+        let ids: Vec<String> = listed.iter().map(|log| log.id.to_string()).collect();
+        format!("The board has no log {id}; the list just read has logs {}", ids.join(", "))
+    };
+    serde_json::json!({ "error": error, "id": id, "logs": listed, "count": listed.len() })
+}
+
 fn log_brief_reply(
     socket: &mut TcpStream,
     latest: &Mutex<Sample>,
@@ -1289,16 +1332,12 @@ fn log_brief_reply(
                 }))?,
             );
         }
-        let Some(entry) = sample.logs.iter().find(|log| log.id == id).cloned() else {
-            return reply(
-                socket,
-                404,
-                "application/json",
-                &serde_json::to_vec(&serde_json::json!({
-                    "error": "Unknown log ID; refresh the log list first", "id": id
-                }))?,
-            );
+        drop(sample);
+        let entry = match listed_log(latest, tx, id)? {
+            Ok(entry) => entry,
+            Err(listed) => return reply(socket, 404, "application/json", &serde_json::to_vec(&unknown_log_body(id, &listed))?),
         };
+        let sample = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
         if let Some(brief) = sample
             .log_briefs
             .iter()
@@ -1372,16 +1411,17 @@ fn download_log_reply(
                 }))?,
             );
         }
-        if !sample.logs.iter().any(|log| log.id == id) {
+        if sample.log_download.as_ref().is_some_and(|item| !item.complete) {
             return reply(
                 socket,
-                404,
+                409,
                 "application/json",
-                &serde_json::to_vec(&serde_json::json!({
-                    "error": "Unknown log ID; request ardupilot_list_logs first", "id": id
-                }))?,
+                &serde_json::to_vec(&serde_json::json!({ "error": "A log download is already running", "id": id }))?,
             );
         }
+    }
+    if let Err(listed) = listed_log(latest, tx, id)? {
+        return reply(socket, 404, "application/json", &serde_json::to_vec(&unknown_log_body(id, &listed))?);
     }
     tx.send(Cmd::LogDownload { id })
         .map_err(|_| std::io::Error::other("link stopped"))?;

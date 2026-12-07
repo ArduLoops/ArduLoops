@@ -2,9 +2,7 @@
 
 
 fn request_log_list(conn: &dyn MavConnection<MavMessage>, st: &mut LinkState) {
-    st.sample.logs.clear();
-    st.sample.log_list_expected = None;
-    st.sample.log_list_at = wall_time();
+    st.log_list_pending = true;
     send_msg(
         conn,
         &MavMessage::LOG_REQUEST_LIST(LOG_REQUEST_LIST_DATA {
@@ -97,13 +95,25 @@ fn log_chunk_wanted(active: &ActiveLogDownload, chunk: usize) -> bool {
 
 fn first_missing_log_chunk(active: &ActiveLogDownload) -> Option<usize> {
     let chunks = active.size.div_ceil(LOG_BLOCK);
-    (0..chunks).find(|index| log_chunk_wanted(active, *index) && !log_bit_received(&active.received, *index))
+    let mut index = active.scan_from.get();
+    while index < chunks {
+        // A whole word of received chunks at once.
+        if index % 64 == 0 && active.received.get(index / 64) == Some(&u64::MAX) {
+            index += 64;
+            continue;
+        }
+        if log_chunk_wanted(active, index) && !log_bit_received(&active.received, index) {
+            break;
+        }
+        index += 1;
+    }
+    let index = index.min(chunks);
+    active.scan_from.set(index);
+    (index < chunks).then_some(index)
 }
 
 fn log_download_complete(active: &ActiveLogDownload) -> bool {
-    let chunks = active.size.div_ceil(LOG_BLOCK);
-    chunks == 0
-        || (0..chunks).all(|index| !log_chunk_wanted(active, index) || log_bit_received(&active.received, index))
+    first_missing_log_chunk(active).is_none()
 }
 
 /// Gaps closer than this (in chunks) go in one request: a few chunks sent twice cost less than
@@ -133,8 +143,10 @@ fn next_log_request(active: &ActiveLogDownload) -> Option<(usize, usize)> {
 /// chunk did (the board sends in order, so the rest of a range before its last chunk was sent and lost).
 fn requested_range_done(active: &ActiveLogDownload) -> bool {
     let (start, end) = active.requested;
+    // A range starts at the first missing chunk (next_log_request), so it is whole once the first
+    // missing chunk is past its end.
     end > start
-        && (active.tail_seen || (start / LOG_BLOCK..end.div_ceil(LOG_BLOCK)).all(|chunk| log_bit_received(&active.received, chunk)))
+        && (active.tail_seen || first_missing_log_chunk(active).is_none_or(|chunk| chunk >= end.div_ceil(LOG_BLOCK)))
 }
 
 fn write_log_bytes(active: &mut ActiveLogDownload, offset: usize, data: &[u8]) {

@@ -2,16 +2,11 @@ import "./LabDialog.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { type Lang, useT, useLang, setLang } from "../i18n/i18n";
 
-/** The Cloud plan as the Options dialog names it. Big and Biggest support packs also earn the badge. */
-function planLabel(account: { plan?: string; supporter?: boolean }): string {
-  if (account.supporter || account.plan === "supporter") return "Supporter";
-  return "Free";
-}
 import { ai, type AiAccount, type AiStatus } from "../assistant/api";
 import { openExternal } from "../lib/open";
 import { APP_HTTP } from "../mav/link";
 import { PLOT_SPANS, getPlotSpan, setPlotSpan, type PlotSpan } from "../mav/store";
-import { CLOUD_ACCOUNT_URL, CLOUD_PLANS_URL, IS_ANDROID, defaultLoginUrl } from "../config";
+import { CLOUD_ACCOUNT_URL, CLOUD_SUPPORT_URL, IS_ANDROID, defaultLoginUrl } from "../config";
 
 const KEY_PAGES: Record<string, string> = {
   gemini: "https://aistudio.google.com/apikey",
@@ -274,19 +269,20 @@ export function LabDialog({
                       {t("ArduLoops Cloud")}
                     </a>
                   ) : null}
-                  {account?.signed_in ? (
+                  {account?.signed_in && !IS_ANDROID ? (
                     <>
                       {" / "}
                       <a
                         className="cabinet-link"
-                        href={IS_ANDROID ? CLOUD_ACCOUNT_URL : CLOUD_PLANS_URL}
-                        title={IS_ANDROID ? t("Account") : t("Support ArduLoops and AI credits")}
+                        href={CLOUD_SUPPORT_URL}
+                        title={t("Support ArduLoops and AI credits")}
                         onClick={(ev) => {
                           ev.preventDefault();
-                          openExternal(IS_ANDROID ? CLOUD_ACCOUNT_URL : CLOUD_PLANS_URL);
+                          openExternal(CLOUD_SUPPORT_URL);
                         }}
                       >
-                        {account.supporter || account.plan === "supporter" ? "♥ " : ""}{t(planLabel(account))}
+                        {/* Big and Biggest support packs also earn the heart. */}
+                        {account.supporter || account.plan === "supporter" ? "♥ " : ""}{t("Support")}
                       </a>
                     </>
                   ) : null}

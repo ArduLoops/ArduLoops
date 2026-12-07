@@ -430,6 +430,7 @@ fn apply_cmd(
                 tail_seen: false,
                 peek_head,
                 peek_tail,
+                scan_from: std::cell::Cell::new(0),
             });
             request_log_range(conn, st, id, 0, peek_head);
         }
@@ -478,10 +479,12 @@ fn apply_cmd(
                 started: now,
                 last_data: now,
                 last_request: now,
-                requested: (0, 0),
+                // The first request runs to the end; once its last chunk is in, the gaps go out at once.
+                requested: (0, size),
                 tail_seen: false,
                 peek_head: 0,
                 peek_tail: 0,
+                scan_from: std::cell::Cell::new(0),
             });
             update_log_download_report(st, String::new());
             request_log_range(conn, st, id, 0, size);
@@ -1151,6 +1154,7 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             st.sample.flow_x = Some(v.flow_comp_m_x as f64);
             st.sample.flow_y = Some(v.flow_comp_m_y as f64);
             st.sample.flow_q = Some(v.quality as f64);
+            flow::push(v);
             Some(("OPTICAL_FLOW", serde_json::json!(v)))
         }
         MavMessage::OPTICAL_FLOW_RAD(v) => Some(("OPTICAL_FLOW_RAD", serde_json::json!(v))),
@@ -1457,6 +1461,9 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             time_utc,
             size,
         }) => {
+            if std::mem::take(&mut st.log_list_pending) {
+                st.sample.logs.clear();
+            }
             st.sample.log_list_at = wall_time();
             st.sample.log_list_expected = Some(num_logs);
             if num_logs == 0 {

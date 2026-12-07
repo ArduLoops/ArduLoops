@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::sitl::{SitlCtl, SitlOpts};
 
+pub mod flow;
+
 // Sample, commands, modes, and link state.
 include!("model.rs");
 

@@ -898,6 +898,7 @@ mod log_end_tests {
             tail_seen: false,
             peek_head: 0,
             peek_tail: 0,
+            scan_from: std::cell::Cell::new(0),
         });
         st
     }
@@ -951,6 +952,42 @@ mod log_end_tests {
         let active = st.active_log_download.as_ref().unwrap();
         assert!(requested_range_done(active));
         assert_eq!(next_log_request(active), Some((450, 90)));
+    }
+
+    #[test]
+    fn the_last_log_list_stays_until_the_new_one_arrives() {
+        let mut st = LinkState::new();
+        let header = MavHeader { system_id: st.target_system.into(), component_id: st.target_component, sequence: 0 };
+        let entry = |id, num_logs| MavMessage::LOG_ENTRY(LOG_ENTRY_DATA { id, num_logs, last_log_num: num_logs, time_utc: 0, size: 1000 });
+        handle_msg(&mut st, &header, entry(1, 2));
+        handle_msg(&mut st, &header, entry(2, 2));
+        // Asked again: the old rows stay while nothing has come back.
+        st.log_list_pending = true;
+        assert_eq!(st.sample.logs.iter().map(|l| l.id).collect::<Vec<_>>(), vec![1, 2]);
+        // The first entry of the new list replaces them.
+        handle_msg(&mut st, &header, entry(3, 1));
+        assert_eq!(st.sample.logs.iter().map(|l| l.id).collect::<Vec<_>>(), vec![3]);
+        assert!(!st.log_list_pending);
+    }
+
+    #[test]
+    fn the_gap_search_keeps_up_with_a_long_log() {
+        // 15.5 MB: 172k chunks, each checked after every message as the download runs.
+        let chunks = 172_000;
+        let mut st = downloading(90 * chunks);
+        let active = st.active_log_download.as_mut().unwrap();
+        active.requested = (0, 90 * chunks);
+        let started = Instant::now();
+        for chunk in (0..chunks).filter(|c| *c != 100_000) {
+            mark_log_bit(&mut active.received, chunk);
+            assert!(!log_download_complete(active));
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(!requested_range_done(active));
+        assert_eq!(next_log_request(active), Some((90 * 100_000, 90)));
+        mark_log_bit(&mut active.received, 100_000);
+        assert!(requested_range_done(active));
+        assert!(log_download_complete(active));
     }
 
     #[test]
@@ -1223,3 +1260,4 @@ mod init_reboot {
         assert_eq!(init_reboot_names(&names, &next, &HashMap::new(), at_boot), vec!["BATT_MONITOR".to_string(), "SERIAL1_PROTOCOL".to_string()]);
     }
 }
+

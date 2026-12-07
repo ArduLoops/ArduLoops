@@ -66,6 +66,16 @@ mod link_wait_tests {
     }
 
     #[test]
+    fn an_unknown_log_comes_back_with_the_list_read_just_then() {
+        let body = json!({"error": "The board has no log 5; the list just read has logs 7", "id": 5, "count": 1,
+            "logs": [{"id": 7, "size": 6_650_000, "time_utc": 0, "num_logs": 1, "last_log_num": 7}]});
+        let out = vehicle_logs_brief(body, 30, &Sample::empty());
+        assert!(out["error"].as_str().unwrap().contains("no log 5"));
+        assert_eq!(out["logs"], json!([{"id": 7, "size": 6_650_000, "time": null}]));
+        assert_eq!(out["count"], 1);
+    }
+
+    #[test]
     fn a_log_float_keeps_six_significant_digits_and_an_integer_stays() {
         let mut v = json!({"max": 0.006351059768348932, "mean": 1000.0, "t": 51.733465123, "start_us": 1946721, "big": 1946721.75, "list": [0.123456789]});
         round_floats(&mut v, 6);
