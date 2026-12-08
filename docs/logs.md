@@ -12,9 +12,9 @@ Each row shows the date, the time the vehicle was armed and the number of flight
 
 Messages appear in the bar above the table, on one line. The table does not move.
 
-## Share
+## Anonymise
 
-**Share…** writes an anonymised copy of the selected logs as one `.zip` in your Downloads folder. It can move every position so that home is at 0° N 0° E (distances and heights stay), move the date to the first week of 2000, remove the board serial, and clear the status lines. Parameters stay. The original files are not changed.
+**Anonymise…** writes an anonymised copy of the selected logs as one `.zip` in your Downloads folder. It can move every position so that home is at 0° N 0° E (distances and heights stay), move the date to the first week of 2000, remove the board serial, and clear the status lines. Parameters stay. The original files are not changed.
 
 ## Delete and clean up
 
@@ -32,7 +32,7 @@ When you sign in, stars and notes sync to your account. **⋯ → Cloud…** set
 
 A log that is only in the cloud shows **Download** on another computer. The assistant can read such a log; it downloads the log the first time a tool reads it. **Remove from the cloud…** deletes the cloud copy for all devices; the copy on this computer stays.
 
-The cloud keeps the original log, with the position, the date and the board serial. Only you can read it. Use **Share…** to give a log to another person.
+The cloud keeps the original log, with the position, the date and the board serial. Only you can read it. Use **Anonymise…** to give a log to another person.
 
 ## Telemetry log
 

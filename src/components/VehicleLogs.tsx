@@ -615,7 +615,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       // The path stays on screen until the next status: the copy is easy to miss in a busy Downloads folder.
       setStatus({
         tone: "ok",
-        text: t("Shared copy saved: {path}", { path: out.path }),
+        text: t("Anonymised copy saved: {path}", { path: out.path }),
         sticky: true,
         action: { label: t("Show"), run: () => void postJson("/logs/reveal-shared", { path: out.path }).catch(() => {}) },
       });
@@ -972,7 +972,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
           <span className="log-dim">{sizeLabel(selected.reduce((sum, row) => sum + row.size, 0))}</span>
           <span className="log-grow" />
           <button type="button" className="log-act ghost" onClick={() => selected.forEach((row) => setMeta(row, { star: !selected.every((r) => r.star) }))}>★ {selected.every((r) => r.star) ? t("Unstar") : t("Star")}</button>
-          <button type="button" className="log-act ghost" disabled={!selected.some((r) => r.file)} onClick={() => setDialog({ kind: "share", rows: selected.filter((r) => r.file) })}>{t("Share…")}</button>
+          <button type="button" className="log-act ghost" disabled={!selected.some((r) => r.file)} onClick={() => setDialog({ kind: "share", rows: selected.filter((r) => r.file) })}>{t("Anonymise…")}</button>
           <button type="button" className="log-act ai" disabled={!selected.some((r) => r.file || r.cloud?.stored)} onClick={() => ask(selected.find((r) => r.file || r.cloud?.stored)!)}>✦ {t("Ask")}</button>
           <button type="button" className="log-act danger" disabled={!selected.some((r) => r.file || r.cloud?.stored)} onClick={() => setDialog({ kind: "delete", rows: selected })}>{t("Delete…")}</button>
           <button type="button" className="log-act ghost" onClick={() => setSel(new Set())}>{t("Clear")}</button>
@@ -1123,7 +1123,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
               <span>✦ {t("Ask the assistant about these findings")}</span><small>{t(menuRow.file.findings.findings.length === 1 ? "{n} finding" : "{n} findings", { n: menuRow.file.findings.findings.length })}</small>
             </button>
           ) : null}
-          <button type="button" disabled={!menuRow.file} onClick={() => { setMenu(null); setDialog({ kind: "share", rows: [menuRow] }); }}><span>{t("Share…")}</span><small>{t("anonymised copy")}</small></button>
+          <button type="button" disabled={!menuRow.file} onClick={() => { setMenu(null); setDialog({ kind: "share", rows: [menuRow] }); }}><span>{t("Anonymise…")}</span><small>{t("a copy to share")}</small></button>
           <button type="button" onClick={() => { setMenu(null); setEditing({ key: menuRow.key, draft: menuRow.note }); }}>{t("Edit note")}</button>
           <button type="button" onClick={() => { setMenu(null); setMeta(menuRow, { star: !menuRow.star }); }}>★ {menuRow.star ? t("Unstar") : t("Star")}</button>
           <button type="button" disabled={!menuRow.file} onClick={() => { setMenu(null); if (menuRow.file) void reveal(menuRow.file.id); }}>{t("Show in folder")}</button>
@@ -1245,7 +1245,7 @@ function ShareDialog({ rows, onClose, onShare }: { rows: Row[]; onClose: () => v
   const set = (k: keyof typeof opts) => (on: boolean) => setOpts((o) => ({ ...o, [k]: on }));
   const anyNote = rows.some((r) => r.note);
   return (
-    <LogDialog title={rows.length === 1 ? t("Share log {id}", { id: rows[0].num ?? rows[0].name }) : t("Share {n} logs", { n: rows.length })} onClose={onClose} foot={<>
+    <LogDialog title={rows.length === 1 ? t("Anonymise log {id}", { id: rows[0].num ?? rows[0].name }) : t("Anonymise {n} logs", { n: rows.length })} onClose={onClose} foot={<>
       <span className="log-dim log-grow">{t("The originals are not changed. The copy goes to Downloads as one .zip.")}</span>
       <button type="button" className="log-act ghost" onClick={onClose}>{t("Cancel")}</button>
       <button type="button" className="log-act get" onClick={() => onShare(opts)}>{t("Save copy")}</button>
@@ -1319,7 +1319,7 @@ function CloudDialog({ cloud, onClose, onMode }: { cloud: CloudState; onClose: (
         </>
       )}
       <div className="log-sect">{t("Privacy")}</div>
-      <p className="log-dim">{t("The cloud keeps the original log, with position, date and board serial, and only you can read it. Share writes an anonymised copy.")}</p>
+      <p className="log-dim">{t("The cloud keeps the original log, with position, date and board serial, and only you can read it. Anonymise writes a copy to share.")}</p>
     </LogDialog>
   );
 }
