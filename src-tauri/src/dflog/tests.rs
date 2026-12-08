@@ -1988,4 +1988,133 @@ mod tests {
         assert_eq!(texts[0], "ArduCopter V4.8.0-dev (113108bd)", "the firmware line stays");
         assert_eq!(texts[1], "DAKEFPVH743 00000000 00000000 00000000");
     }
+
+    /// A log with GPS home at 50.45 N 30.52 E and one more message of `name` holding `points` (lat, lng)
+    /// pairs. `units` adds FMTU for every type, as current firmware writes it.
+    fn coord_log(name: &str, format: &str, labels: &str, values: &[(i32, i32)], units: Option<&str>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 116, "FMTU", "QBNN", "TimeUS,FmtType,UnitIds,MultIds");
+        push_fmt(&mut buf, 12, "GPS", "QLLHI", "TimeUS,Lat,Lng,GWk,GMS");
+        push_fmt(&mut buf, 40, name, format, labels);
+        let fmtu = |buf: &mut Vec<u8>, type_id: u8, codes: &str| {
+            buf.extend_from_slice(&[HEAD1, HEAD2, 116]);
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            buf.push(type_id);
+            for text in [codes, ""] {
+                let mut ids = [0u8; 16];
+                ids[..text.len()].copy_from_slice(text.as_bytes());
+                buf.extend_from_slice(&ids);
+            }
+        };
+        if let Some(codes) = units {
+            fmtu(&mut buf, 12, "sDU--");
+            fmtu(&mut buf, 40, codes);
+        }
+        gps_row(&mut buf, 900_000, 50.45, 30.52, 2390);
+        buf.extend_from_slice(&[HEAD1, HEAD2, 40]);
+        buf.extend_from_slice(&1_000_000u64.to_le_bytes());
+        for (lat, lng) in values {
+            buf.extend_from_slice(&lat.to_le_bytes());
+            buf.extend_from_slice(&lng.to_le_bytes());
+        }
+        buf
+    }
+
+    fn coords_of(bytes: &[u8], name: &str) -> Vec<f64> {
+        let formats = parse_formats(bytes);
+        let mut out = Vec::new();
+        find_record(bytes, &formats, name, |fmt, values| {
+            for label in fmt.labels.iter().skip(1) {
+                out.push(field_f64(fmt, values, label).unwrap());
+            }
+            true
+        });
+        out
+    }
+
+    #[test]
+    fn share_makes_sea_altitudes_heights_above_home_and_clears_raw_gnss_and_the_serial_parameter() {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 12, "GPS", "QLLe", "TimeUS,Lat,Lng,Alt");
+        push_fmt(&mut buf, 14, "POS", "QLLff", "TimeUS,Lat,Lng,Alt,RelHomeAlt");
+        push_fmt(&mut buf, 15, "GRXS", "QddB", "TimeUS,prMes,cpMes,sv");
+        push_fmt(&mut buf, 16, "PARM", "QNff", "TimeUS,Name,Value,Default");
+        push_fmt(&mut buf, 17, "BARO", "Qff", "TimeUS,Alt,AltAMSL");
+        let deg = |v: f64| (v * 1e7).round() as i32;
+        let head = |buf: &mut Vec<u8>, id: u8| {
+            buf.extend_from_slice(&[HEAD1, HEAD2, id]);
+            buf.extend_from_slice(&1_000_000u64.to_le_bytes());
+        };
+        head(&mut buf, 12);
+        for v in [deg(50.45), deg(30.52), 18_250] {
+            buf.extend_from_slice(&v.to_le_bytes()); // GPS: 182.5 m above sea level
+        }
+        head(&mut buf, 14);
+        buf.extend_from_slice(&deg(50.45).to_le_bytes());
+        buf.extend_from_slice(&deg(30.52).to_le_bytes());
+        buf.extend_from_slice(&192.5f32.to_le_bytes());
+        buf.extend_from_slice(&10.0f32.to_le_bytes());
+        head(&mut buf, 15);
+        buf.extend_from_slice(&2.1e7f64.to_le_bytes());
+        buf.extend_from_slice(&1.1e8f64.to_le_bytes());
+        buf.push(7);
+        for (name, value) in [("BRD_SERIAL_NUM", 123456.0f32), ("ATC_RAT_RLL_P", 0.135)] {
+            head(&mut buf, 16);
+            let mut text = [0u8; 16];
+            text[..name.len()].copy_from_slice(name.as_bytes());
+            buf.extend_from_slice(&text);
+            buf.extend_from_slice(&value.to_le_bytes());
+            buf.extend_from_slice(&0f32.to_le_bytes());
+        }
+        // A barometer not settled yet: near 0 above sea level, which minus home would give home's altitude away.
+        head(&mut buf, 17);
+        buf.extend_from_slice(&3.0f32.to_le_bytes());
+        buf.extend_from_slice(&0.2f32.to_le_bytes());
+        anonymise(&mut buf, &ShareOptions { location: true, board: true, ..Default::default() });
+        let formats = parse_formats(&buf);
+        let (mut gps, mut pos, mut raw, mut params, mut baro) = (None, None, None, Vec::new(), None);
+        let mut incomplete = false;
+        walk(&buf, &formats, |fmt, _, values| match fmt.name.as_str() {
+            "GPS" => gps = field_f64(fmt, values, "Alt"),
+            "POS" => pos = Some((field_f64(fmt, values, "Alt").unwrap(), field_f64(fmt, values, "RelHomeAlt").unwrap())),
+            "GRXS" => raw = Some((field_f64(fmt, values, "prMes").unwrap(), field_u64(fmt, values, "sv").unwrap())),
+            "PARM" => params.push((field_str(fmt, values, "Name").unwrap(), field_f64(fmt, values, "Value").unwrap())),
+            "BARO" => baro = field_f64(fmt, values, "AltAMSL"),
+            _ => {}
+        }, &mut incomplete);
+        assert_eq!(gps, Some(0.0), "home is at height 0");
+        let (alt, rel) = pos.unwrap();
+        assert!((alt - 10.0).abs() < 1e-3, "10 m above home: {alt}");
+        assert_eq!(rel, 10.0, "a height above home stays");
+        assert_eq!(raw, Some((0.0, 0)), "raw GNSS keeps only its time");
+        assert_eq!(params[0], ("BRD_SERIAL_NUM".to_string(), 0.0));
+        assert!((params[1].1 - 0.135).abs() < 1e-6, "other parameters stay");
+        assert_eq!(baro, Some(3.0), "the barometer's sea altitude becomes its height above where it was zeroed");
+    }
+
+    #[test]
+    fn share_moves_every_coordinate_field_the_fmtu_units_name() {
+        let east = |lng: f64| (lng - 30.52) * 50.45f64.to_radians().cos();
+        let deg = |v: f64| (v * 1e7).round() as i32;
+        // Object avoidance: destination and avoidance point, names other than Lat/Lng.
+        let mut log = coord_log("OADJ", "QLLLL", "TimeUS,DLat,DLng,OALat,OALng", &[(deg(50.46), deg(30.53)), (deg(50.44), deg(30.51))], Some("sDUDU"));
+        anonymise(&mut log, &ShareOptions { location: true, ..Default::default() });
+        let got = coords_of(&log, "OADJ");
+        let want = [0.01, east(30.53), -0.01, east(30.51)];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "OADJ {got:?} != {want:?}");
+        }
+        // Replay: the position in an unsigned 'I' field.
+        let mut replay = coord_log("RSLL", "QII", "TimeUS,Lat,Lng", &[(deg(50.451), deg(30.521))], Some("sDU"));
+        anonymise(&mut replay, &ShareOptions { location: true, ..Default::default() });
+        // The parser gives an 'I' field unscaled: degrees * 1e7.
+        let got: Vec<f64> = coords_of(&replay, "RSLL").iter().map(|v| v / 1e7).collect();
+        assert!((got[0] - 0.001).abs() < 1e-6 && (got[1] - east(30.521)).abs() < 1e-6, "RSLL {got:?}");
+        // No FMTU (older firmware): the names decide; a zero (no target) stays zero.
+        let mut old = coord_log("NTUN", "QLL", "TimeUS,TLat,TLng", &[(deg(50.452), 0)], None);
+        anonymise(&mut old, &ShareOptions { location: true, ..Default::default() });
+        let got = coords_of(&old, "NTUN");
+        assert!((got[0] - 0.002).abs() < 1e-6, "NTUN {got:?}");
+        assert_eq!(got[1], 0.0, "an unset coordinate stays zero");
+    }
 }

@@ -8,13 +8,15 @@ import { APP_HTTP } from "../mav/link";
 import { downloadParamBackup } from "../mav/paramBackup";
 import { parseParamFile } from "../mav/paramFile";
 import { getLinkBits, getParamsSnapshot, getSnapshot, subscribe } from "../mav/store";
+import { toggleParamStar, useParamStars } from "../lib/paramStars";
 
 type ParamDoc = { human?: string; doc?: string; min?: string; max?: string; range?: string; units?: string };
 
-type Category = "all" | "flight" | "navigation" | "sensors" | "radio" | "power" | "outputs" | "safety" | "system" | "other";
+type Category = "all" | "star" | "flight" | "navigation" | "sensors" | "radio" | "power" | "outputs" | "safety" | "system" | "other";
 
 const CATEGORIES: { id: Category; label: string }[] = [
   { id: "all", label: "All" },
+  { id: "star", label: "★ Favorites" },
   { id: "flight", label: "Flight control" },
   { id: "navigation", label: "Navigation" },
   { id: "sensors", label: "Sensors" },
@@ -38,6 +40,23 @@ function categoryOf(name: string): Category {
   return "other";
 }
 
+/**
+ * The search box: terms split by "," or "|" match if any one does. A term with * or ? is a pattern found
+ * anywhere in the parameter name, so it works while it is typed (servo*_func finds SERVO1_FUNCTION); any
+ * other term is text in the name, its title or its description.
+ */
+function parseParamQuery(query: string): (string | RegExp)[] {
+  return query
+    .split(/[,|]/)
+    .map((term) => term.trim().toLowerCase())
+    .filter(Boolean)
+    .map((term) => {
+      if (!/[*?]/.test(term)) return term;
+      const body = term.replace(/[.+^${}()[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+      return new RegExp(body, "i");
+    });
+}
+
 function numberLabel(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(8)));
 }
@@ -47,6 +66,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
   const link = useSyncExternalStore(subscribe, getLinkBits, getLinkBits);
   const params = useSyncExternalStore(subscribe, getParamsSnapshot, getParamsSnapshot);
   const [category, setCategory] = useState<Category>("all");
+  const stars = useParamStars();
   const [query, setQuery] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<Record<string, string>>({});
@@ -89,19 +109,29 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
     [focus, params],
   );
   const counts = useMemo(() => {
-    const next: Record<Category, number> = { all: entries.length, flight: 0, navigation: 0, sensors: 0, radio: 0, power: 0, outputs: 0, safety: 0, system: 0, other: 0 };
-    entries.forEach(([name]) => { next[categoryOf(name)] += 1; });
-    return next;
-  }, [entries]);
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return entries.filter(([name]) => {
-      if (category !== "all" && categoryOf(name) !== category) return false;
-      if (!needle) return true;
-      const doc = docs[name];
-      return name.toLowerCase().includes(needle) || (doc?.human ?? "").toLowerCase().includes(needle) || (doc?.doc ?? "").toLowerCase().includes(needle);
+    const next: Record<Category, number> = { all: entries.length, star: 0, flight: 0, navigation: 0, sensors: 0, radio: 0, power: 0, outputs: 0, safety: 0, system: 0, other: 0 };
+    entries.forEach(([name]) => {
+      next[categoryOf(name)] += 1;
+      if (stars.has(name)) next.star += 1;
     });
-  }, [category, docs, entries, query]);
+    return next;
+  }, [entries, stars]);
+  const visible = useMemo(() => {
+    const terms = parseParamQuery(query);
+    return entries.filter(([name]) => {
+      if (category === "star" ? !stars.has(name) : category !== "all" && categoryOf(name) !== category) return false;
+      if (!terms.length) return true;
+      const doc = docs[name];
+      const lower = name.toLowerCase();
+      return terms.some((term) =>
+        term instanceof RegExp
+          ? term.test(name)
+          : lower.includes(term) || (doc?.human ?? "").toLowerCase().includes(term) || (doc?.doc ?? "").toLowerCase().includes(term),
+      );
+    });
+  }, [category, docs, entries, query, stars]);
+  // A category or a search shows the whole list, which scrolls; "All" with no search shows what fits the list.
+  const whole = category !== "all" || !!query.trim();
 
   useEffect(() => {
     const el = listRef.current;
@@ -120,7 +150,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
 
   useLayoutEffect(() => {
     const el = listRef.current;
-    if (!el || !visible.length) return;
+    if (whole || !el || !visible.length) return;
     const box = el.getBoundingClientRect();
     const rows = el.querySelectorAll<HTMLElement>(".param-line");
     if (!rows.length) return;
@@ -141,7 +171,18 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
     if (extra < 1 || fit >= visible.length) return;
     const next = Math.min(visible.length, fit + extra);
     if (next !== limit && next !== blocked.current) setLimit(next);
-  }, [category, docs, limit, listH, query, visible.length]);
+  }, [category, docs, limit, listH, query, visible.length, whole]);
+
+  // A draft the board now reports goes away, so the field follows the board again.
+  useEffect(() => {
+    setDrafts((all) => {
+      const done = Object.keys(all).filter((name) => Number.isFinite(params[name]) && all[name] === numberLabel(params[name]));
+      if (!done.length) return all;
+      const next = { ...all };
+      for (const name of done) delete next[name];
+      return next;
+    });
+  }, [params]);
 
   function refresh() {
     send({ op: "params_list" });
@@ -239,7 +280,9 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
       return;
     }
     if (!sameParam(current, value)) noteUi([{ kind: "param", name, value, from: current }]);
+    // Sent: the draft stays until the board reports the value (the effect above drops it then).
     setDrafts((all) => ({ ...all, [name]: numberLabel(value) }));
+    setStatus((all) => ({ ...all, [name]: "" }));
     addLog(`${name} = ${numberLabel(value)}`, "cmd");
   }
 
@@ -249,7 +292,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
           <div className="table-tools">
             <label className="work-find-wrap">
               <span className="sr-only">{tr("Search parameters")}</span>
-              <input className="work-find" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tr("Search parameters")} autoComplete="off" spellCheck={false} />
+              <input className="work-find" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tr("Search parameters")} title={tr("Text, or a name pattern with * and ?. Several with commas: SERVO*_FUNCTION, SERIAL?_PROTOCOL")} autoComplete="off" spellCheck={false} />
             </label>
             <span className="work-count" title={tr("Parameters received: {count}", { count: entries.length })}>{visible.length}</span>
             <button type="button" className={focus ? "firmware-refresh" : "firmware-refresh param-act"} onClick={refresh} disabled={!link.ok || busy}>{tr("Refresh")}</button>
@@ -284,16 +327,19 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
           {!focus && job ? <p className="param-job" role="status">{job}</p> : null}
           <div className="work-list" ref={listRef}>
             {!entries.length ? <p className="work-empty">{tr(focus ? "No parameters in this group yet." : "No cached parameters yet.")}</p> : null}
-            {entries.length && !visible.length ? <p className="work-empty">{tr("No parameters match this filter.")}</p> : null}
-            {visible.slice(0, limit).map(([name, value]) => {
+            {entries.length && category === "star" && !counts.star ? <p className="work-empty">{tr("No favorite parameters yet. Press ★ next to a parameter to keep it here.")}</p> : null}
+            {entries.length && !visible.length && !(category === "star" && !counts.star) ? <p className="work-empty">{tr("No parameters match this filter.")}</p> : null}
+            {(whole ? visible : visible.slice(0, limit)).map(([name, value]) => {
               const pending = drafts[name];
               const shown = pending ?? numberLabel(value);
               const dirty = shown !== numberLabel(value);
               const doc = docs[name];
               const bounds = doc?.min && doc?.max ? `${doc.min}–${doc.max}` : (doc?.range || "");
               const about = [doc?.human, bounds, doc?.units].filter(Boolean).join(" · ");
+              const starred = stars.has(name);
               return (
                 <form className="work-row param-line" key={name} onSubmit={(event) => { event.preventDefault(); save(name, value); }}>
+                  <button type="button" className={starred ? "param-star on" : "param-star"} onClick={() => toggleParamStar(name)} aria-pressed={starred} aria-label={`${tr(starred ? "Unstar" : "Star")} ${name}`} title={tr(starred ? "Unstar" : "Star")}>★</button>
                   <label htmlFor={`param-${name}`} title={doc?.doc || name}><code>{name}</code>{about ? <small>{about}</small> : null}</label>
                   <input id={`param-${name}`} value={shown} onChange={(event) => {
                     const next = event.target.value;
@@ -306,7 +352,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
               );
             })}
           </div>
-          {visible.length > limit ? <p className="work-more">{tr("And {count} more", { count: visible.length - limit })}</p> : null}
+          {!whole && visible.length > limit ? <p className="work-more">{tr("And {count} more", { count: visible.length - limit })}</p> : null}
         </div>
         {focus ? null : <nav className="side-nav" aria-label={tr("Parameter categories")}>
           {CATEGORIES.map((item) => (

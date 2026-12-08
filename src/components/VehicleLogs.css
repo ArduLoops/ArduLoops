@@ -119,7 +119,7 @@
     .log-seg button:not(.on):not(.f-all):not(.f-star) { display: none; }
     .log-more { display: inline-block; }
     .log-search { flex: 0 1 34px; }
-    .log-scope { display: none; }
+    .log-scope { min-width: 0; max-width: 9.5em; flex: 0 1 auto; }
   }
   /* Phone: each log is a two-line card. Line 1: star, number, date, action. Line 2: armed time, flags,
      size and firmware, where the log is. No column header: the rows do not line up as columns. */

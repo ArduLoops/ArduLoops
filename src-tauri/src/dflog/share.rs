@@ -24,9 +24,104 @@ fn field_offset(format: &str, index: usize) -> Option<(usize, char)> {
     None
 }
 
+/// Coordinate field names for a log without FMTU (older firmware): ArduPilot's names, as in its log docs.
+const LAT_NAMES: &[&str] = &["Lat", "HLat", "DLat", "OALat", "DLt", "OLt", "TLat", "ELat", "OLat", "CLat", "TrLat", "WpLat", "RLat", "TP_Lat"];
+const LNG_NAMES: &[&str] = &["Lng", "Lon", "HLon", "HLng", "DLng", "OALng", "DLg", "OLg", "TLng", "ELng", "OLng", "CLng", "TrLng", "WpLng", "RLng", "TP_Lng"];
+
+/// Altitudes above sea level, which tell the place as well: (message, field, raw units per metre).
+/// They become heights above home. Heights above home or terrain are not in this list and stay.
+/// BARO.AltAMSL is not here: before the barometer settles it is near 0, so home's altitude would show.
+const SEA_ALTITUDES: &[(&str, &str, f64)] = &[
+    ("GPS", "Alt", 100.0),
+    ("ORGN", "Alt", 100.0),
+    ("POS", "Alt", 1.0),
+    ("AHR2", "Alt", 1.0),
+    ("SIM", "Alt", 1.0),
+    ("TERR", "TerrH", 1.0),
+    ("CAM", "Alt", 100.0),
+    ("CAM", "GPSAlt", 100.0),
+    ("TRIG", "Alt", 100.0),
+    ("TRIG", "GPSAlt", 100.0),
+    ("DSTL", "Alt", 100.0),
+    ("RFRN", "HAlt", 100.0),
+    ("RSO2", "Alt", 100.0),
+    ("RSO3", "Alt", 100.0),
+    ("ADSB", "Alt", 1000.0),
+];
+
+/// Raw GNSS measurements: a position can be computed again from them, so only their time stays.
+const RAW_GNSS: &[&str] = &["GRAW", "GRXH", "GRXS"];
+
+/// A number field as written, before the parser's scale (int32 for e, i, I and L).
+fn read_raw(body: &[u8], at: usize, kind: char) -> Option<f64> {
+    Some(match kind {
+        'e' | 'i' | 'I' | 'L' => i32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?) as f64,
+        'f' => f32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?) as f64,
+        _ => return None,
+    })
+}
+
+fn write_raw(body: &mut [u8], at: usize, kind: char, value: f64) {
+    let Some(slot) = body.get_mut(at..at + 4) else { return };
+    match kind {
+        'e' | 'i' | 'I' | 'L' => slot.copy_from_slice(&(value.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_le_bytes()),
+        'f' => slot.copy_from_slice(&(value as f32).to_le_bytes()),
+        _ => {}
+    }
+}
+
+/// Unit ids per format type from FMTU: one character per field, D for latitude and U for longitude.
+fn unit_ids(bytes: &[u8], formats: &BTreeMap<u8, Fmt>) -> BTreeMap<u8, String> {
+    let mut units = BTreeMap::new();
+    let mut incomplete = false;
+    walk(bytes, formats, |fmt, _, values| {
+        if fmt.name != "FMTU" {
+            return;
+        }
+        if let (Some(kind), Some(ids)) = (field_u64(fmt, values, "FmtType"), field_str(fmt, values, "UnitIds")) {
+            units.insert(kind as u8, ids);
+        }
+    }, &mut incomplete);
+    units
+}
+
+/// The latitude and longitude fields of each format type: (byte offset, field kind, is latitude).
+/// FMTU units decide; a type without them falls back to the field names.
+fn coordinate_fields(formats: &BTreeMap<u8, Fmt>, units: &BTreeMap<u8, String>) -> BTreeMap<u8, Vec<(usize, char, bool)>> {
+    let mut out = BTreeMap::new();
+    for (kind, fmt) in formats {
+        if matches!(fmt.name.as_str(), "FMT" | "FMTU" | "UNIT" | "MULT") {
+            continue;
+        }
+        let mut fields = Vec::new();
+        for (i, label) in fmt.labels.iter().enumerate() {
+            let lat = match units.get(kind) {
+                Some(ids) => match ids.as_bytes().get(i) {
+                    Some(b'D') => Some(true),
+                    Some(b'U') => Some(false),
+                    _ => None,
+                },
+                None if LAT_NAMES.contains(&label.as_str()) => Some(true),
+                None if LNG_NAMES.contains(&label.as_str()) => Some(false),
+                None => None,
+            };
+            if let (Some(lat), Some((at, kind))) = (lat, field_offset(&fmt.format, i)) {
+                if matches!(kind, 'L' | 'i' | 'I' | 'f' | 'd') {
+                    fields.push((at, kind, lat));
+                }
+            }
+        }
+        if !fields.is_empty() {
+            out.insert(*kind, fields);
+        }
+    }
+    out
+}
+
 fn read_degrees(body: &[u8], at: usize, kind: char) -> Option<f64> {
     Some(match kind {
-        'L' | 'i' => i32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?) as f64 / 1e7,
+        // 'I' (the replay messages) holds the same signed degrees * 1e7 in an unsigned field.
+        'L' | 'i' | 'I' => i32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?) as f64 / 1e7,
         'f' => f32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?) as f64,
         'd' => f64::from_le_bytes(body.get(at..at + 8)?.try_into().ok()?),
         _ => return None,
@@ -35,7 +130,7 @@ fn read_degrees(body: &[u8], at: usize, kind: char) -> Option<f64> {
 
 fn write_degrees(body: &mut [u8], at: usize, kind: char, value: f64) {
     match kind {
-        'L' | 'i' => {
+        'L' | 'i' | 'I' => {
             if let Some(slot) = body.get_mut(at..at + 4) {
                 slot.copy_from_slice(&((value * 1e7).round() as i32).to_le_bytes());
             }
@@ -104,6 +199,7 @@ fn anonymise(bytes: &mut [u8], opts: &ShareOptions) {
     let formats = parse_formats(bytes);
     // Home: the first non-zero GPS position, else the EKF origin, else any position.
     let mut home: Option<(f64, f64)> = None;
+    let mut home_alt: Option<f64> = None;
     let mut first_week: Option<u64> = None;
     for name in ["GPS", "ORGN", "POS"] {
         if home.is_some() {
@@ -115,6 +211,7 @@ fn anonymise(bytes: &mut [u8], opts: &ShareOptions) {
                 return false;
             }
             home = Some((lat, lng));
+            home_alt = field_f64(fmt, values, "Alt");
             true
         });
     }
@@ -127,21 +224,58 @@ fn anonymise(bytes: &mut [u8], opts: &ShareOptions) {
         false
     });
     let serial = if opts.board { serial_words(bytes, &formats) } else { Vec::new() };
+    let coords = if opts.location { coordinate_fields(&formats, &unit_ids(bytes, &formats)) } else { BTreeMap::new() };
     let spans = record_spans(bytes, &formats);
     for (start, kind) in spans {
         let Some(fmt) = formats.get(&kind) else { continue };
         let body = &mut bytes[start + 3..start + fmt.length];
         let label = |name: &str| fmt.labels.iter().position(|l| l == name);
-        if opts.location {
-            if let (Some((home_lat, home_lng)), Some(lat_i), Some(lng_i)) = (home, label("Lat"), label("Lng").or_else(|| label("Lon"))) {
-                if let (Some((lat_at, lat_kind)), Some((lng_at, lng_kind))) = (field_offset(&fmt.format, lat_i), field_offset(&fmt.format, lng_i)) {
-                    if let (Some(lat), Some(lng)) = (read_degrees(body, lat_at, lat_kind), read_degrees(body, lng_at, lng_kind)) {
-                        if lat != 0.0 || lng != 0.0 {
-                            // Metres east and north of home, laid out again at 0° N 0° E, so distances stay.
-                            let east = (lng - home_lng) * home_lat.to_radians().cos();
-                            write_degrees(body, lat_at, lat_kind, lat - home_lat);
-                            write_degrees(body, lng_at, lng_kind, east);
-                        }
+        if let (Some((home_lat, home_lng)), Some(fields)) = (home, coords.get(&kind)) {
+            // Each field on its own: metres north and east of home, laid out again at 0° N 0° E, so distances stay.
+            // A zero is an unset position (no fix, no target) and stays zero.
+            for &(at, field_kind, lat) in fields {
+                let Some(value) = read_degrees(body, at, field_kind) else { continue };
+                if value == 0.0 {
+                    continue;
+                }
+                let moved = if lat { value - home_lat } else { (value - home_lng) * home_lat.to_radians().cos() };
+                write_degrees(body, at, field_kind, moved);
+            }
+        }
+        if let (true, Some(home_alt)) = (opts.location, home_alt) {
+            // A mission item's altitude is above sea level only in the global frame (MAV_FRAME_GLOBAL or _INT).
+            let global = !matches!(fmt.name.as_str(), "CMD" | "MISE")
+                || label("Frame").and_then(|i| field_offset(&fmt.format, i)).is_some_and(|(at, _)| matches!(body.get(at), Some(0) | Some(5)));
+            let fields = SEA_ALTITUDES.iter().filter(|(name, _, _)| *name == fmt.name).map(|&(_, field, scale)| (field, scale))
+                .chain(matches!(fmt.name.as_str(), "CMD" | "MISE").then_some(("Alt", 1.0)));
+            for (field, per_metre) in fields {
+                let Some((at, kind)) = label(field).and_then(|i| field_offset(&fmt.format, i)) else { continue };
+                let Some(raw) = read_raw(body, at, kind) else { continue };
+                if raw == 0.0 || !global {
+                    continue;
+                }
+                write_raw(body, at, kind, raw - home_alt * per_metre);
+            }
+        }
+        if opts.location && fmt.name == "BARO" {
+            // The barometer's sea-level altitude becomes its height above where it was zeroed.
+            if let (Some((alt_at, 'f')), Some((amsl_at, 'f'))) = (label("Alt").and_then(|i| field_offset(&fmt.format, i)), label("AltAMSL").and_then(|i| field_offset(&fmt.format, i))) {
+                let alt: [u8; 4] = body[alt_at..alt_at + 4].try_into().unwrap_or_default();
+                body[amsl_at..amsl_at + 4].copy_from_slice(&alt);
+            }
+        }
+        if opts.location && RAW_GNSS.contains(&fmt.name.as_str()) {
+            if let Some((at, _)) = field_offset(&fmt.format, 1) {
+                body[at..].fill(0);
+            }
+        }
+        if opts.board && fmt.name == "PARM" {
+            // A serial number the owner set on the board: the same identity as the one in the startup line.
+            if let (Some(name_i), Some(value_i)) = (label("Name"), label("Value")) {
+                if let (Some((name_at, name_kind)), Some((value_at, 'f'))) = (field_offset(&fmt.format, name_i), field_offset(&fmt.format, value_i)) {
+                    let size = field_size(name_kind).unwrap_or(0);
+                    if cstr(&body[name_at..name_at + size]) == "BRD_SERIAL_NUM" {
+                        body[value_at..value_at + 4].copy_from_slice(&0f32.to_le_bytes());
                     }
                 }
             }

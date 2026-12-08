@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { useT } from "../i18n/i18n";
 import { argsText, askAboutLog, FindingsWindow, FLAG_LABEL, HOT, spanText, toolLabel, type Finding, type Findings, type Flag } from "./LogFindings";
 import { pokeCloud, resumeUploads, uploadLog, useCloudSync, useCloudUploads } from "../lib/cloudSync";
-import { fetchBoardSync, setBoardSync, type BoardSync } from "../lib/boards";
+import { boardTitle, fetchBoards, fetchBoardSync, setBoardSync, type BoardSync } from "../lib/boards";
+import { splitNote } from "../lib/vehicleHeader";
 import { BoardSyncSection } from "./BoardCloud";
 import { AUTO_STARTED, autoDownloadOn, cancelDownload, enqueueDownloads, setAutoDownload, useAutoDownload, useLogQueue } from "../lib/logQueue";
 import { APP_HTTP } from "../mav/link";
@@ -72,7 +73,7 @@ type Pop = null | { kind: "flags" | "changes"; key: string; x: number; y: number
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "All" },
-  { id: "star", label: "★ Starred" },
+  { id: "star", label: "★ Favorites" },
   { id: "board", label: "On board" },
   { id: "pc", label: "Saved" },
   { id: "cloud", label: "Cloud" },
@@ -294,7 +295,10 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   const [briefs, setBriefs] = useState<Record<number, LogBrief>>({});
   const [reading, setReading] = useState(0);
   const [filter, setFilter] = useState<Filter>("all");
-  const [scope, setScope] = useState<"this" | "all">("this");
+  // Which board's logs show: the one picked, else the board on the link (or opened from the database), else every board.
+  const [pick, setPick] = useState<string | null>(null);
+  const shownBoard = pick ?? (key || "all");
+  const [boardNames, setBoardNames] = useState<Map<string, string>>(new Map());
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "log", down: true });
   const [search, setSearch] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -308,6 +312,17 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   const [fetching, setFetching] = useState("");
   const [autoOn, setAutoOn] = useState(false);
   const textsAtErase = useRef<string[]>([]);
+  const ofShown = (vehicle: string) => shownBoard === "all" || vehicle === shownBoard;
+
+  // Board names for the board picker: the name in the database, else the board type.
+  useEffect(() => {
+    if (!active) return;
+    let stop = false;
+    fetchBoards()
+      .then((boards) => { if (!stop) setBoardNames(new Map(boards.map((b) => [b.key, boardTitle(b, (c) => splitNote(c).title)]))); })
+      .catch(() => {});
+    return () => { stop = true; };
+  }, [active]);
   const textsAtList = useRef<string[]>([]);
   const pendingMeta = useRef(new Map<string, { star?: boolean; note?: string }>());
   const statusTimer = useRef(0);
@@ -409,7 +424,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   const scanned = useRef(new Set<string>());
   useEffect(() => {
     if (!active) return;
-    const todo = local.filter((file) => !file.scan && !scanned.current.has(file.id) && (scope === "all" || file.vehicle === board));
+    const todo = local.filter((file) => !file.scan && !scanned.current.has(file.id) && ofShown(file.vehicle));
     if (!todo.length) return;
     let stop = false;
     void (async () => {
@@ -429,7 +444,8 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
     return () => {
       stop = true;
     };
-  }, [active, local, scope, board, loadLocal]);
+    // ofShown reads shownBoard, which is in the list.
+  }, [active, local, shownBoard, loadLocal]);
 
   // The bridge runs the local log tools on each stored log in the background: read the list again while any run.
   const findingsPending = local.some((file) => file.findings_pending);
@@ -596,9 +612,11 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
     setStatus({ tone: "", text: t("Writing the shared copy…"), sticky: true });
     try {
       const out = await postJson<{ path: string }>("/logs/share", { ids, ...opts });
+      // The path stays on screen until the next status: the copy is easy to miss in a busy Downloads folder.
       setStatus({
         tone: "ok",
-        text: t("Shared copy saved"),
+        text: t("Shared copy saved: {path}", { path: out.path }),
+        sticky: true,
         action: { label: t("Show"), run: () => void postJson("/logs/reveal-shared", { path: out.path }).catch(() => {}) },
       });
     } catch (reason) {
@@ -677,7 +695,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       name: file.original_name || fileName(file.id),
       at: dateOf(file.scan?.start_utc) ?? dateOf(file.flight_utc) ?? stampDate(file.flight_stamp) ?? dateOf(file.saved_at),
     });
-    const boardRows: Row[] = [...logs].sort((a, b) => b.id - a.id).map((log) => {
+    const boardRows: Row[] = (ofShown(key) ? [...logs] : []).sort((a, b) => b.id - a.id).map((log) => {
       const brief = briefs[log.id]?.size === log.size ? briefs[log.id] : undefined;
       // A log the board keeps writing to has older, shorter copies with the same head: the fullest one counts.
       const file = local.filter((f) => sameLog(f, key, log, brief)).sort((a, b) => b.bytes - a.bytes)[0];
@@ -702,14 +720,14 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       return file ? { ...base, ...fromFile(file), key: `b${log.id}`, at: base.at ?? fromFile(file).at ?? null } as Row : base;
     });
     const fileRows: Row[] = local
-      .filter((file) => !usedFiles.has(file.id) && (scope === "all" || file.vehicle === board))
+      .filter((file) => !usedFiles.has(file.id) && ofShown(file.vehicle))
       .map((file) => {
         const cloudCopy = file.hash ? cloudBy.get(file.hash) : undefined;
         if (cloudCopy) usedCloud.add(cloudCopy.hash);
         return { key: `f${file.id}`, num: file.onboard_id ?? null, cloud: cloudCopy, ...fromFile(file) } as Row;
       });
     const cloudRows: Row[] = cloud.logs
-      .filter((c) => c.stored && !usedCloud.has(c.hash) && !local.some((f) => f.hash === c.hash) && (scope === "all" || c.board === board))
+      .filter((c) => c.stored && !usedCloud.has(c.hash) && !local.some((f) => f.hash === c.hash) && ofShown(c.board))
       .map((c) => ({
         key: `c${c.hash}`,
         cloud: c,
@@ -725,7 +743,28 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       }));
     const rest = [...fileRows, ...cloudRows].sort((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
     return [...boardRows, ...rest];
-  }, [logs, local, cloud.logs, briefs, key, board, scope]);
+    // ofShown reads shownBoard, which is in the list.
+  }, [logs, local, cloud.logs, briefs, key, shownBoard]);
+
+  // The board picker: every board with logs on this computer or in the cloud, and the board on the link.
+  const boardChoices = useMemo(() => {
+    const counts = new Map<string, number>();
+    const add = (vehicle: string) => counts.set(vehicle, (counts.get(vehicle) ?? 0) + 1);
+    local.forEach((file) => add(file.vehicle));
+    cloud.logs.forEach((c) => { if (c.stored && !local.some((f) => f.hash === c.hash)) add(c.board); });
+    if (key && !counts.has(key)) counts.set(key, 0);
+    if (pick && pick !== "all" && !counts.has(pick)) counts.set(pick, 0);
+    const label = (vehicle: string) => vehicle === "imported" ? t("Imported")
+      : sitlDir(vehicle) ? `SITL${vehicle.includes("-") ? ` · ${vehicle.slice(vehicle.indexOf("-") + 1)}` : ""}`
+      : boardNames.get(vehicle) || shortUid(vehicle);
+    // The board on the link first, then real boards by name, then SITL and imported logs.
+    const rank = (vehicle: string) => vehicle === key ? 0 : vehicle === "imported" ? 3 : sitlDir(vehicle) ? 2 : 1;
+    const list = [...counts].map(([vehicle, n]) => ({ vehicle, n, label: label(vehicle) }))
+      .sort((a, b) => rank(a.vehicle) - rank(b.vehicle) || a.label.localeCompare(b.label));
+    let total = 0;
+    counts.forEach((n) => { total += n; });
+    return { list, total };
+  }, [local, cloud.logs, key, pick, boardNames, t]);
 
   const queuedIds = new Set(queue.waiting.map((w) => w.id));
   const missing = rows.filter((row) => row.log && !row.file);
@@ -825,7 +864,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
 
   const gap = opened ? t("This board is not on the link. These are its logs on this computer.")
     : !link.ok
-    ? (board ? t("No board on the link. Copies of {board}, the last board seen.", { board: shortUid(board) }) : t("No board on the link."))
+    ? (shownBoard === "all" ? t("No board on the link. These are the logs of every board on this computer.") : t("No board on the link. These are the copies of the picked board."))
     : link.armed ? t("Armed. Downloads and erase wait until the vehicle is disarmed.") : "";
 
   const emptyText = needle ? t("No log matches this search.")
@@ -954,10 +993,14 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
             <span aria-hidden="true">⌕</span>
             <input type="search" value={search} placeholder={t("Search number, note, firmware")} aria-label={t("Search logs")} onChange={(ev) => setSearch(ev.target.value)} />
           </label>
-          <select className="log-scope" aria-label={t("Controllers")} value={scope} onChange={(ev) => setScope(ev.target.value as "this" | "all")}>
-            <option value="this">{t("This controller")}</option>
-            <option value="all">{t("All controllers")}</option>
-          </select>
+          {opened ? null : (
+            <select className="log-scope" aria-label={t("Which board")} value={shownBoard} onChange={(ev) => setPick(ev.target.value)}>
+              <option value="all">{t("All boards")} · {boardChoices.total}</option>
+              {boardChoices.list.map(({ vehicle, n, label }) => (
+                <option key={vehicle} value={vehicle}>{vehicle === key ? t("{name} · on the link", { name: label }) : label} · {n}</option>
+              ))}
+            </select>
+          )}
           <span className={`log-status ${shown?.tone ?? ""}`} role="status">
             <span>
               {shown?.tone === "amber" && erasing ? <i className="log-spin" aria-hidden="true"><b /></i> : null}
@@ -998,7 +1041,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
           {indexBroken ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board cannot find where its last log ends, so this list is wrong. Reboot the flight controller: it scans its log storage again at boot.")}</span></div> : null}
           {gap ? <div className="log-gap">{ICON.board}<span>{gap}</span></div> : null}
           {visible.length === 0 ? <p className="log-empty">{loading && !logs.length ? t("Refreshing…") : emptyText}</p> : visible.map((row) => {
-            const other = !!row.board && row.board !== board && scope === "all";
+            const other = shownBoard === "all" && !!row.board && row.board !== key;
             const boardRow = !!row.log;
             const fading = erasing && boardRow;
             const armed = armedText(row, t, false);
@@ -1209,9 +1252,9 @@ function ShareDialog({ rows, onClose, onShare }: { rows: Row[]; onClose: () => v
     </>}>
       <div className="log-files">{rows.map((r) => <span key={r.key}>{t("Log {id}", { id: r.num ?? r.name })}{r.at ? ` · ${WHEN.format(r.at)}` : ""} · {sizeLabel(r.size)}</span>)}</div>
       <div className="log-sect">{t("Remove or change")}</div>
-      <Opt on={opts.location} onChange={set("location")} title={t("Location")} sub={t("Move every position so home is at 0° N 0° E. Distances, heights and the track's shape stay.")} />
+      <Opt on={opts.location} onChange={set("location")} title={t("Location")} sub={t("Move every position so home is at 0° N 0° E, and count altitudes from home. Clear raw GNSS data. Distances, heights and the track's shape stay.")} />
       <Opt on={opts.date} onChange={set("date")} title={t("Date and time")} sub={t("Start in the first week of 2000. Durations stay.")} />
-      <Opt on={opts.board} onChange={set("board")} title={t("Board id")} sub={t("The board serial in the startup messages, and the file name.")} />
+      <Opt on={opts.board} onChange={set("board")} title={t("Board id")} sub={t("The board serial in the startup messages, in BRD_SERIAL_NUM, and the file name.")} />
       <Opt on={opts.messages} onChange={set("messages")} title={t("Messages")} sub={t("Clear every status line except firmware and frame.")} />
       <div className="log-sect">{t("Keep")}</div>
       <Opt on title={t("Parameters")} sub={t("Whoever helps you needs them. They hold no position.")} disabled onChange={() => {}} />
