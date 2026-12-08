@@ -1,6 +1,6 @@
 [package]
 name = "arduloops"
-version = "2.13.0"
+version = "2.14.0"
 description = "ArduLoops"
 authors = ["IAMPM"]
 edition = "2021"
