@@ -27,10 +27,12 @@ The links line is the same in every release. GitHub links the organisation, not 
 
 The summary is one or two short sentences. Each bullet is one feature. The description uses ASD-STE100: short sentences, one idea each, simple verbs, no marketing, no extra detail.
 
-# Telegram post
+# Release post
 
-`release/telegram/post.md` and `release/telegram/post.jpg` are the post for the Telegram group. The release job sends them after the installers are on the release (`.github/workflows/telegram.yml`). Update both in the same commit as `.release-notes.md`.
+`release/news/` holds the post about the version for pilots, in every UI language. The app shows it once after an update in the "What's new" window (`src/components/WhatsNew.tsx`); the release job sends the Ukrainian one to the Telegram group after the installers are on the release (`.github/workflows/telegram.yml`). Update all its files in the same commit as `.release-notes.md`.
 
-- `post.md`: the heading `### Що нового в <version>` (the post stops if the version is not the tag), one short sentence, and 3–6 points `- **<назва>** — <опис>` from the release notes. Plain Ukrainian for pilots.
-- Keep only what a pilot gains: what they can now do or see. Leave out internal fixes, signing, build, bridge, protocol and parser details, and technical terms that the UI does not show (owner, 2026-11-24). Such changes stay in `.release-notes.md`. Use the Ukrainian UI labels from `src/i18n/uk.ts`; «борт», not «плата». The download link is added when it is sent.
-- `post.jpg`: made in the video pipeline like a YouTube thumbnail (`node telegram.mjs --ui <capture>` in `demo/`), with real app captures.
+- `news.md` and `news.jpg` are English. A language's own files are named by the translation of `"news.md"` and `"news.jpg"` in `src/i18n/<lang>.ts`: `news.uk.md` and `news.uk.jpg`. The app picks them with `t()`; `scripts/news.mjs` reads the same entries for the scripts.
+- Text: the heading with the version (`### What's new in <version>`, `### Що нового в <version>`), one short sentence, and 3–6 points `- **<name>** — <description>` from the release notes. Every language has the same points in the same order. Use the UI labels: the English keys and their Ukrainian entries in `src/i18n/uk.ts`; «борт», not «плата».
+- Keep only what a pilot gains: what they can now do or see. Leave out internal fixes, signing, build, bridge, protocol and parser details, and technical terms that the UI does not show (owner, 2026-11-24). Such changes stay in `.release-notes.md`. The download link is added to the Telegram post when it is sent.
+- Pictures: made in the video pipeline like a YouTube thumbnail (`node telegram.mjs --lang <lang> --ui <capture>` in `demo/`), with real app captures in that language.
+- `node scripts/news.mjs --tag <version>` checks that every language has its text and picture for the version. The release job runs it before the installers are built, and the Telegram post runs it before it sends. A translation for another version is not shown in the app: the English post is. A new install shows no "What's new".

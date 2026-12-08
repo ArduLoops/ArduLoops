@@ -25,6 +25,10 @@ jobs:
       release-id: ${{ steps.ensure.outputs.id }}
     steps:
       - uses: actions/checkout@v4
+      # The post in release/news/ goes into the build ("What's new") and to Telegram: stop before any
+      # installer is built if a language is missing or is for another version.
+      - name: Check release post
+        run: node scripts/news.mjs --tag "${{ github.event.inputs.tag || github.ref_name }}"
       - name: Ensure GitHub release
         id: ensure
         env:

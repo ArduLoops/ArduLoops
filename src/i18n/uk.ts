@@ -3914,4 +3914,7 @@ export const uk: Record<string, string> = {
   "Report feedback: good answer": "Надіслати відгук: добра відповідь",
   "Report feedback: bad answer": "Надіслати відгук: погана відповідь",
   "Feedback sent. Thank you.": "Відгук надіслано. Дякуємо.",
+  // Release post files (release/news/, scripts/news.mjs): the English file name is the key.
+  "news.md": "news.uk.md",
+  "news.jpg": "news.uk.jpg",
 };

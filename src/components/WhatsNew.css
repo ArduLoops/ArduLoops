@@ -1,0 +1,21 @@
+@layer components {
+  /* "What's new" after an update (WhatsNew.tsx), a FloatWindow with the release post. */
+  .float-win.whats-new {
+    width: min(860px, calc(100vw - 16px));
+    height: min(560px, calc(100dvh - max(var(--status-top, 0px), 16px) - 24px));
+    left: max(8px, calc(50% - 430px));
+    top: max(var(--status-top, 0px), 48px);
+  }
+  .whats-new-body { flex: 1; min-height: 0; display: flex; gap: 20px; padding: 4px 20px 20px; overflow: auto; }
+  .whats-new-pic { flex: 0 0 auto; height: 100%; max-height: 480px; aspect-ratio: 4 / 5; object-fit: cover; border-radius: 10px; background: var(--sunk); }
+  .whats-new-text { flex: 1; min-width: 0; color: var(--ink-2); line-height: 1.5; }
+  .whats-new-text p { margin: 0 0 12px; color: var(--ink); }
+  .whats-new-text ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+  .whats-new-text b { color: var(--ink); }
+
+  @media (max-width: 768px) {
+    .float-win.whats-new { height: calc(100dvh - max(var(--status-top, 0px), 16px) - 24px - env(safe-area-inset-bottom, 0px)); top: max(var(--status-top, 0px), 16px); }
+    .whats-new-body { flex-direction: column; gap: 14px; padding: 4px 14px 14px; }
+    .whats-new-pic { height: auto; width: auto; max-width: 100%; max-height: 42dvh; align-self: center; }
+  }
+}

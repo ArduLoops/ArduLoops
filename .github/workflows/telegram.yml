@@ -1,6 +1,7 @@
 name: Telegram post
 
-# Sends release/telegram/post.jpg with post.md as the caption to the community Telegram group.
+# Sends the Ukrainian release post (release/news/news.uk.jpg with news.uk.md as the caption, files found
+# by scripts/news.mjs) to the community Telegram group.
 # release.yml calls it after the desktop installers are on the release. Run it by hand to retry a post.
 # Secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID. Without them the job only prints the caption.
 # One post per version: the script creates refs/telegram/<tag> before it sends, and a re-run of

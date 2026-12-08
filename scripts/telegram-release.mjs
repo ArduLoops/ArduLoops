@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Sends the release post to the Telegram group: release/telegram/post.jpg with post.md as
-// the caption (see .cursor/rules/release-notes.mdc).
+// Sends the release post to the Telegram group in Ukrainian: the uk picture from release/news/ with
+// the uk text as the caption. scripts/news.mjs finds the files (see .cursor/rules/release-notes.mdc).
 //
 //   node scripts/telegram-release.mjs [--tag 2.7.0] [--dry-run] [--force]
 //
@@ -8,9 +8,10 @@
 // the caption as Telegram will get it. With GITHUB_TOKEN it sends one post per version (see below).
 
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkNews, newsFiles } from "./news.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CAPTION_MAX = 1024; // visible characters in a photo caption
@@ -35,14 +36,11 @@ const latestTag = () => {
 const tag = (arg("tag") || latestTag()).replace(/^v/, "");
 if (!tag) fail("no --tag and no git tag");
 
-const dir = join(root, "release", "telegram");
-const textPath = join(dir, "post.md");
-const imagePath = join(dir, "post.jpg");
-if (!existsSync(textPath)) fail("release/telegram/post.md is missing");
-if (!existsSync(imagePath)) fail("release/telegram/post.jpg is missing");
+// Every language must be ready, not only the Telegram one: the app shows the same post after an update.
+const problems = checkNews(tag);
+if (problems.length) fail(problems.join("; "));
+const { md: textPath, jpg: imagePath } = newsFiles("uk");
 const md = readFileSync(textPath, "utf8").replace(/\r\n/g, "\n").trim();
-const version = md.match(/^#+ .*?(\d+\.\d+\.\d+)/m)?.[1];
-if (version !== tag) fail(`release/telegram/post.md is for ${version ?? "no version"}, not ${tag}`);
 
 // Markdown -> Telegram HTML: headings and **bold** to <b>, [text](url) to <a>, "- " to "• ".
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -72,7 +70,7 @@ if (visible(full) > CAPTION_MAX) {
   // Too long for a caption: the photo gets the heading and the links, the text comes as a reply.
   caption = `${body.split("\n")[0]}\n\n${links}`;
   followUp = body;
-  if (visible(followUp) > MESSAGE_MAX) fail("release/telegram/post.md is longer than one Telegram message");
+  if (visible(followUp) > MESSAGE_MAX) fail("the uk post is longer than one Telegram message");
 }
 
 console.log(caption);
