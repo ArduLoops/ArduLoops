@@ -518,7 +518,9 @@ pub fn open_window(url: &str) -> Result<(), String> {
 fn open_in_browser(url: &str) -> Result<(), String> {
     // `ARDULOOPS_SITL_OPEN=none`: only log the page address (tests open it themselves).
     if std::env::var("ARDULOOPS_SITL_OPEN").as_deref() == Ok("none") {
+        // The headless bridge has no logger: print it too, so a test can read it from the output.
         log::info!("sitl wasm page (not opened): {url}");
+        eprintln!("sitl wasm page (not opened): {url}");
         return Ok(());
     }
     // Not `cmd /C start`: cmd splits the URL at `&` and expands `%…%`.

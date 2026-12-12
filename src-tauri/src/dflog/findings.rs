@@ -3,7 +3,7 @@
 // cache answers the assistant's calls of these tools with the same arguments.
 
 /// Bump when a tool's result or the findings change shape, so cached results are computed again.
-const FINDINGS_VERSION: u64 = 4;
+const FINDINGS_VERSION: u64 = 5;
 
 /// One writer at a time for .findings/.
 static FINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
