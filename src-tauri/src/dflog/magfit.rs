@@ -476,6 +476,10 @@ pub fn magfit_bytes(
 
     walk_only(bytes, &formats, &["BAT", "RATE", "CTUN"], |fmt, _, values| {
         if fmt.name == "BAT" {
+            // Motor compensation uses the current of the primary battery, instance 0
+            if field_u64(fmt, values, "Inst").is_some_and(|inst| inst != 0) {
+                return;
+            }
             if let (Some(us), Some(curr)) = (time_us(fmt, values), field_f64(fmt, values, "Curr")) {
                 if curr > max_curr {
                     max_curr = curr;
@@ -1104,6 +1108,15 @@ pub fn magfit_bytes(
         }));
     }
 
+    // Chart lines of this compass only, when its samples are told apart by the I field
+    let mag_has_instance = formats.values().any(|fmt| fmt.name == target_msg_name && fmt.labels.iter().any(|l| l == "I"));
+    let mag_line = |field: &str| {
+        let mut line = json!({ "message": target_msg_name.clone(), "field": field, "name": field });
+        if mag_has_instance {
+            line["instance"] = json!(target_instance);
+        }
+        line
+    };
     let suggested_chart = if max_curr_us > 0 && max_curr > 5.0 {
         json!({
             "title": format!("Compass {} Field Under Peak Current ({:.1} A)", compass_idx, max_curr),
@@ -1113,15 +1126,15 @@ pub fn magfit_bytes(
                 {
                     "label": "mGauss",
                     "lines": [
-                        { "message": target_msg_name.clone(), "field": "MagX", "name": "MagX" },
-                        { "message": target_msg_name.clone(), "field": "MagY", "name": "MagY" },
-                        { "message": target_msg_name.clone(), "field": "MagZ", "name": "MagZ" }
+                        mag_line("MagX"),
+                        mag_line("MagY"),
+                        mag_line("MagZ")
                     ]
                 },
                 {
                     "label": "Amps",
                     "lines": [
-                        { "message": "BAT", "field": "Curr", "name": "Current (A)" }
+                        { "message": "BAT", "field": "Curr", "name": "Current (A)", "instance": 0 }
                     ]
                 }
             ]
@@ -1136,9 +1149,9 @@ pub fn magfit_bytes(
                 {
                     "label": "mGauss",
                     "lines": [
-                        { "message": target_msg_name.clone(), "field": "MagX", "name": "MagX" },
-                        { "message": target_msg_name.clone(), "field": "MagY", "name": "MagY" },
-                        { "message": target_msg_name.clone(), "field": "MagZ", "name": "MagZ" }
+                        mag_line("MagX"),
+                        mag_line("MagY"),
+                        mag_line("MagZ")
                     ]
                 },
                 {

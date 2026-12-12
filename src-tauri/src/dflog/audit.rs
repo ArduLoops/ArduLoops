@@ -426,15 +426,19 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         armed_time_total_us += last_disarmed_us.max(last_armed_start_us).saturating_sub(last_armed_start_us);
     }
 
-    // Identify servo functions
+    // Identify servo functions; outputs 17 to 32 exist only with SERVO_32_ENABLE
     let mut servo_motors = Vec::new();
-    for i in 1..=16 {
+    let num_outputs = if parms.get("SERVO_32_ENABLE").is_some_and(|v| *v > 0.0) { 32 } else { 16 };
+    for i in 1..=num_outputs {
         let key = format!("SERVO{}_FUNCTION", i);
         if let Some(&fn_val) = parms.get(&key) {
-            let f = fn_val as u32;
-            if (33..=40).contains(&f) {
-                servo_motors.push(json!({ "channel": i, "motor": f - 32 }));
-            }
+            let motor = match fn_val as i64 {
+                f @ 33..=40 => f - 32,
+                f @ 82..=85 => f - 73,
+                f @ 160..=167 => f - 147,
+                _ => continue,
+            };
+            servo_motors.push(json!({ "channel": i, "motor": motor }));
         }
     }
 

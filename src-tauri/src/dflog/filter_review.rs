@@ -121,7 +121,8 @@ pub fn filter_review_bytes(
     let mut throttles = Vec::new();
     let mut rpms = Vec::new();
     let mut motor_rpm: BTreeMap<u64, Vec<(u64, f64)>> = BTreeMap::new();
-    let mut tracked: Vec<(u64, f64)> = Vec::new();
+    // FTNS per notch: I is the notch number from 0
+    let mut tracked_by: BTreeMap<u64, Vec<(u64, f64)>> = BTreeMap::new();
     let mut rate_gyr = Vec::new();
     let mut first_tho_us = 0u64;
     let mut last_tho_us = 0u64;
@@ -133,7 +134,7 @@ pub fn filter_review_bytes(
         // Parameters are written at the start of the log, before any interval.
         if fmt.name == "PARM" {
             if let (Some(name), Some(val)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
-                if name.starts_with("INS_HNTCH_") || name.starts_with("INS_HNTC2_") || name.starts_with("INS_GYRO_FILTER") {
+                if name.starts_with("INS_HNTC") || name.starts_with("INS_GYRO_FILTER") {
                     parms.insert(name, val);
                 }
             }
@@ -176,7 +177,7 @@ pub fn filter_review_bytes(
         } else if fmt.name == "FTNS" {
             if let Some(nf) = field_f64(fmt, values, "NF") {
                 if nf > 0.0 {
-                    tracked.push((us, nf));
+                    tracked_by.entry(field_u64(fmt, values, "I").unwrap_or(0)).or_default().push((us, nf));
                 }
             }
         } else if fmt.name == "RATE" {
@@ -290,25 +291,34 @@ pub fn filter_review_bytes(
         values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         Some(values[values.len() / 2])
     };
+    let tracked = tracked_by.get(&0).cloned().unwrap_or_default();
     let tracked_hz = median(&mut tracked.iter().map(|(_, hz)| *hz).collect());
 
     let get = |name: &str, default: f64| parms.get(name).copied().unwrap_or(default);
-    let cur = NotchPlan {
-        enable: get("INS_HNTCH_ENABLE", 0.0) >= 0.5,
-        mode: get("INS_HNTCH_MODE", 0.0).round() as u32,
-        freq: get("INS_HNTCH_FREQ", 0.0),
-        bw: get("INS_HNTCH_BW", 0.0),
-        att: get("INS_HNTCH_ATT", 40.0),
-        hmncs: get("INS_HNTCH_HMNCS", 1.0).round().max(0.0) as u32,
-        opts: get("INS_HNTCH_OPTS", 0.0).round().max(0.0) as u32,
-        lpf: get("INS_GYRO_FILTER", 20.0),
-    };
+    let lpf = get("INS_GYRO_FILTER", 20.0);
+    let cur = notch_plan(&parms, NOTCH_PREFIXES[0], lpf);
+    // The second to fourth notches stay as they are on the vehicle: the proposal changes the first only.
+    let others: Vec<(&str, NotchPlan, Vec<(u64, f64)>)> = NOTCH_PREFIXES.iter().enumerate().skip(1)
+        .map(|(i, prefix)| (*prefix, notch_plan(&parms, prefix, lpf), tracked_by.get(&(i as u64)).cloned().unwrap_or_default()))
+        .filter(|(_, plan, _)| plan.enable)
+        .collect();
 
-    // Where the notch sits in flight: a dynamic notch follows the motors (FTNS), a static one sits at FREQ.
-    let base_hz = if cur.enable && cur.mode != 0 { tracked_hz.or(Some(detected_peak_hz)).unwrap_or(cur.freq) } else { cur.freq };
     let motor_hz: Vec<f64> = motor_rpm.values().filter_map(|rows| median(&mut rows.iter().map(|(_, rpm)| *rpm).collect())).map(|rpm| rpm / 60.0).collect();
-    // The batches the simulation runs on: each pre-filter batch with the notch where it was then.
-    let batches = BatchSet::new(&scan, views.first(), &spectrum, sample_hz, &tracked, &motor_rpm);
+    // Where the notch sits in flight, as AP_Vehicle::update_dynamic_notch puts it.
+    let base_hz = notch_base(&cur, tracked_hz, detected_peak_hz, &motor_hz);
+    // The other notches where they sat over the log, for the delay and the harmonics they cover.
+    let other_centres: Vec<(f64, f64, f64)> = others.iter().flat_map(|(_, plan, rows)| {
+        let at = median(&mut rows.iter().map(|(_, hz)| *hz).collect());
+        let base = notch_base(plan, at, detected_peak_hz, &motor_hz);
+        notch_centres(plan, base, &motor_hz).into_iter().map(|(centre, bw)| (centre, bw, plan.att))
+    }).collect();
+    let other_delay_ms = {
+        let phase: f64 = other_centres.iter().map(|(centre, bw, att)| notch_response_att(*centre, *bw, *att, sample_hz, 30.0).1).sum();
+        (-phase / (2.0 * std::f64::consts::PI * 30.0) * 1000.0).max(0.0)
+    };
+    // The batches the simulation runs on: each pre-filter batch with the notches where they were then.
+    let other_tracks: Vec<(NotchPlan, Vec<(u64, f64)>)> = others.iter().map(|(_, plan, rows)| (plan.clone(), rows.clone())).collect();
+    let batches = BatchSet::new(&scan, views.first(), &spectrum, sample_hz, &tracked, &motor_rpm, &other_tracks);
     let spread_hz = if motor_hz.len() >= 2 {
         motor_hz.iter().copied().fold(f64::MIN, f64::max) - motor_hz.iter().copied().fold(f64::MAX, f64::min)
     } else {
@@ -330,7 +340,8 @@ pub fn filter_review_bytes(
         // which grows with the harmonic as in ArduPilot.
         let centre = base_hz * n as f64;
         let reach = (cur.bw * n as f64 * 0.5).max(resolution * 2.0);
-        let covered = cur.enable && cur.hmncs & (1 << (n - 1)) != 0 && (centre - hz).abs() <= reach;
+        let covered = (cur.enable && cur.hmncs & (1 << (n - 1)) != 0 && (centre - hz).abs() <= reach)
+            || other_centres.iter().any(|(c, bw, _)| (c - hz).abs() <= (bw * 0.5).max(resolution * 2.0));
         harmonics.push(json!({ "n": n, "hz": (hz * 10.0).round() / 10.0, "level_db": (level * 10.0).round() / 10.0, "notched": covered }));
     }
 
@@ -356,12 +367,17 @@ pub fn filter_review_bytes(
     if retune_ref {
         base.freq = detected_peak_hz.round();
         base.bw = (base.freq * 0.5).round().max(20.0);
+        base.reference = ((hover_tho * 100.0).round() / 100.0).max(0.1);
+    } else if base.mode != 0 && base.reference <= 0.0 {
+        // REF 0 stops a tracking notch at FREQ. A throttle notch needs the hover throttle, an RPM or
+        // ESC notch 1.
+        base.reference = if base.mode == 1 { ((hover_tho * 100.0).round() / 100.0).max(0.1) } else { 1.0 };
     }
     let rec_base = if retune_ref { detected_peak_hz } else if base.mode != 0 { tracked_hz.unwrap_or(detected_peak_hz) } else { base.freq };
     let cur_centres = notch_centres(&cur, base_hz, &motor_hz);
     let cur_left = batches.after_notches(&cur, base_hz, &motor_hz);
     let cur_noise = batches.residual(&cur_left, cur.lpf);
-    let cur_delay = plan_result(&cur, &cur_centres, sample_hz, &spectrum).phase_delay_at_30hz_ms;
+    let cur_delay = plan_result(&cur, &cur_centres, sample_hz, &spectrum).phase_delay_at_30hz_ms + other_delay_ms;
     let extra: Vec<u32> = harmonics.iter()
         .filter_map(|row| Some((row["n"].as_u64()? as u32, row["level_db"].as_f64()?)))
         .filter(|(n, level)| *level >= HARMONIC_LOUD_DB && base.hmncs & (1 << (n - 1)) == 0)
@@ -396,7 +412,7 @@ pub fn filter_review_bytes(
             if batches.residual(&left, plan.lpf) > cur_noise * 1.0001 {
                 continue;
             }
-            let delay = plan_result(&plan, &centres, sample_hz, &spectrum).phase_delay_at_30hz_ms;
+            let delay = plan_result(&plan, &centres, sample_hz, &spectrum).phase_delay_at_30hz_ms + other_delay_ms;
             let better = match &best {
                 None => true,
                 Some((kept, kept_delay)) => delay < kept_delay - 0.05
@@ -416,34 +432,31 @@ pub fn filter_review_bytes(
     let rec_left = batches.after_notches(&rec, rec_base, &motor_hz);
     let cur_sim = FilterSimResult {
         noise_attenuation_db: batches.attenuation_db(&cur_left, cur.lpf),
-        phase_delay_at_30hz_ms: cur_delay,
+        phase_delay_at_30hz_ms: (cur_delay * 10.0).round() / 10.0,
     };
     let rec_sim = FilterSimResult {
         noise_attenuation_db: batches.attenuation_db(&rec_left, rec.lpf),
-        phase_delay_at_30hz_ms: plan_result(&rec, &rec_centres, sample_hz, &spectrum).phase_delay_at_30hz_ms,
+        phase_delay_at_30hz_ms: ((plan_result(&rec, &rec_centres, sample_hz, &spectrum).phase_delay_at_30hz_ms + other_delay_ms) * 10.0).round() / 10.0,
     };
 
     let mut proposed = serde_json::Map::new();
-    let mut put = |name: &str, now: f64, next: f64| {
-        if (now - next).abs() > 1e-6 {
+    let mut put = |name: &str, now: f64, next: f64, always: bool| {
+        if always || (now - next).abs() > 1e-6 {
             proposed.insert(name.to_string(), json!(next));
         }
     };
-    put("INS_HNTCH_ENABLE", if cur.enable { 1.0 } else { 0.0 }, 1.0);
-    put("INS_HNTCH_MODE", cur.mode as f64, rec.mode as f64);
-    put("INS_HNTCH_FREQ", cur.freq, rec.freq);
-    put("INS_HNTCH_BW", cur.bw, rec.bw);
-    put("INS_HNTCH_HMNCS", cur.hmncs as f64, rec.hmncs as f64);
-    put("INS_HNTCH_OPTS", cur.opts as f64, rec.opts as f64);
-    put("INS_GYRO_FILTER", cur.lpf, rec.lpf);
-    let cur_ref = get("INS_HNTCH_REF", 0.0);
-    if retune_ref {
-        put("INS_HNTCH_REF", cur_ref, (hover_tho * 100.0).round() / 100.0);
-    } else if rec.mode != 0 && cur_ref <= 0.0 {
-        // REF 0 stops a tracking notch at FREQ (AP_Vehicle::update_dynamic_notch), while the
-        // simulation above lets it follow the motors. A throttle notch needs the hover throttle, an
-        // RPM or ESC notch 1.
-        put("INS_HNTCH_REF", cur_ref, if rec.mode == 1 { ((hover_tho * 100.0).round() / 100.0).max(0.1) } else { 1.0 });
+    // A disabled notch hides its other parameters (AP_PARAM_FLAG_ENABLE), so the log has only the
+    // defaults: turning it on, every value is written.
+    let all = !cur.enable;
+    put("INS_HNTCH_ENABLE", if cur.enable { 1.0 } else { 0.0 }, 1.0, false);
+    put("INS_HNTCH_MODE", cur.mode as f64, rec.mode as f64, all);
+    put("INS_HNTCH_FREQ", cur.freq, rec.freq, all);
+    put("INS_HNTCH_BW", cur.bw, rec.bw, all);
+    put("INS_HNTCH_HMNCS", cur.hmncs as f64, rec.hmncs as f64, all);
+    put("INS_HNTCH_OPTS", cur.opts as f64, rec.opts as f64, all);
+    put("INS_GYRO_FILTER", cur.lpf, rec.lpf, false);
+    if rec.mode != 0 {
+        put("INS_HNTCH_REF", cur.reference, rec.reference, all);
     }
     let needs_update = !proposed.is_empty();
 
@@ -487,8 +500,18 @@ pub fn filter_review_bytes(
             "INS_HNTCH_ATT": cur.att,
             "INS_HNTCH_HMNCS": cur.hmncs,
             "INS_HNTCH_OPTS": cur.opts,
+            "INS_HNTCH_REF": cur.reference,
             "INS_GYRO_FILTER": cur.lpf
         },
+        "other_notches": others.iter().map(|(prefix, plan, rows)| json!({
+            "prefix": prefix,
+            "mode": plan.mode,
+            "freq": plan.freq,
+            "bw": plan.bw,
+            "hmncs": plan.hmncs,
+            "ref": plan.reference,
+            "tracked_hz": median(&mut rows.iter().map(|(_, hz)| *hz).collect()).map(|hz| (hz * 10.0).round() / 10.0),
+        })).collect::<Vec<_>>(),
         "proposed_params": Value::Object(proposed),
         "simulation": {
             "current_attenuation_db": cur_sim.noise_attenuation_db,
@@ -499,7 +522,8 @@ pub fn filter_review_bytes(
         "measured_post_filter": measured,
         "needs_update": needs_update,
         "note": concat!(
-            "harmonics: each multiple of the motor line in the pre-filter spectrum, level_db against the fundamental, and notched when INS_HNTCH_HMNCS covers it; a harmonic that is not notched reaches the controller through the gyro low-pass only. ",
+            "harmonics: each multiple of the motor line in the pre-filter spectrum, level_db against the fundamental, and notched when a harmonic of an enabled notch sits on it; a harmonic that is not notched reaches the controller through the gyro low-pass only. ",
+            "other_notches lists the enabled second to fourth notches (INS_HNTC2_ to INS_HNTC4_). They are in every simulation as they are on the vehicle; proposed_params changes the first notch only. ",
             "motor_hz is each motor's median ESC RPM / 60; motor_spread_hz is the gap between the fastest and slowest. One notch at their average leaves the edges of the peak; Multi-Source (INS_HNTCH_OPTS bit 1) puts one notch on each motor and needs the ESC RPM source. ",
             "proposed_params lists only values that change. Of the settings that leave no more simulated noise after all filters than the current ones, it is the one with the least delay at 30 Hz: it may notch harmonics louder than -30 dB, turn on Multi-Source, and raise INS_GYRO_FILTER. Empty means the current settings already are that. ",
             "attenuation_db is the noise above 20 Hz removed by all filters together, simulated batch by batch with the notch where it tracked at that moment, as WebTools FilterReview does; phase_delay_ms is their delay at 30 Hz, the lag the rate loop sees. ",
@@ -525,7 +549,40 @@ struct NotchPlan {
     att: f64,
     hmncs: u32,
     opts: u32,
+    /// INS_HNTCH_REF: 0 holds a tracking notch at FREQ.
+    reference: f64,
     lpf: f64,
+}
+
+/// The four harmonic notches of ArduPilot, in the order of their FTNS instance.
+const NOTCH_PREFIXES: [&str; 4] = ["INS_HNTCH_", "INS_HNTC2_", "INS_HNTC3_", "INS_HNTC4_"];
+
+/// The notch parameters with ArduPilot's defaults (HarmonicNotchFilterParams).
+fn notch_plan(parms: &BTreeMap<String, f64>, prefix: &str, lpf: f64) -> NotchPlan {
+    let get = |name: &str, default: f64| parms.get(&format!("{prefix}{name}")).copied().unwrap_or(default);
+    NotchPlan {
+        enable: get("ENABLE", 0.0) >= 0.5,
+        mode: get("MODE", 0.0).round() as u32,
+        freq: get("FREQ", 80.0),
+        bw: get("BW", 40.0),
+        att: get("ATT", 40.0),
+        hmncs: get("HMNCS", 3.0).round().max(0.0) as u32,
+        opts: get("OPTS", 0.0).round().max(0.0) as u32,
+        reference: get("REF", 0.0),
+        lpf,
+    }
+}
+
+/// Where a notch sits, as AP_Vehicle::update_dynamic_notch puts it: FREQ when static or REF is 0,
+/// the motors' average ESC frequency times REF with ESC tracking, else the tracked frequency.
+fn notch_base(plan: &NotchPlan, tracked: Option<f64>, fallback_hz: f64, motors: &[f64]) -> f64 {
+    if plan.mode == 0 || plan.reference <= 0.0 {
+        plan.freq
+    } else if plan.mode == 3 && !motors.is_empty() {
+        motors.iter().sum::<f64>() / motors.len() as f64 * plan.reference
+    } else {
+        tracked.unwrap_or(fallback_hz)
+    }
 }
 
 /// The notch centres and widths in flight: each enabled harmonic of the base (or of each motor with
@@ -595,6 +652,9 @@ struct BatchSet {
     hz: Vec<f64>,
     /// Per batch: power per bin, the tracked notch base (Hz), and each motor's frequency (Hz).
     rows: Vec<(Vec<f64>, Option<f64>, Vec<f64>)>,
+    /// The other notches on the vehicle, and per batch where each was tracked.
+    others: Vec<NotchPlan>,
+    other_rows: Vec<Vec<Option<f64>>>,
 }
 
 impl BatchSet {
@@ -605,7 +665,14 @@ impl BatchSet {
         rate: f64,
         tracked: &[(u64, f64)],
         motor_rpm: &BTreeMap<u64, Vec<(u64, f64)>>,
+        others: &[(NotchPlan, Vec<(u64, f64)>)],
     ) -> Self {
+        let others_sorted: Vec<Vec<(u64, f64)>> = others.iter().map(|(_, rows)| {
+            let mut rows = rows.clone();
+            rows.sort_by_key(|row| row.0);
+            rows
+        }).collect();
+        let plans: Vec<NotchPlan> = others.iter().map(|(plan, _)| plan.clone()).collect();
         let mut tracked = tracked.to_vec();
         tracked.sort_by_key(|row| row.0);
         let motors: Vec<Vec<(u64, f64)>> = motor_rpm.values().map(|rows| {
@@ -617,17 +684,26 @@ impl BatchSet {
         if let Some(group) = group.filter(|group| !group.power.is_empty()) {
             let bins = group.power[0].1.len();
             let hz = (0..bins).map(|i| group.rate * i as f64 / group.fft_n as f64).collect();
-            let rows = group.power.iter().filter(|(_, p)| p.len() == bins).map(|(t, p)| {
+            let kept: Vec<&(u64, Vec<f64>)> = group.power.iter().filter(|(_, p)| p.len() == bins).collect();
+            let rows = kept.iter().map(|(t, p)| {
                 let at = nearest(&tracked, *t, 500_000);
                 let each = motors.iter().filter_map(|rows| nearest(rows, *t, 500_000).map(|rpm| rpm / 60.0)).collect();
                 (p.clone(), at, each)
             }).collect();
-            return BatchSet { rate: group.rate, hz, rows };
+            let other_rows = kept.iter().map(|(t, _)| others_sorted.iter().map(|rows| nearest(rows, *t, 500_000)).collect()).collect();
+            return BatchSet { rate: group.rate, hz, rows, others: plans, other_rows };
         }
+        let other_rows = vec![others_sorted.iter().map(|rows| {
+            let mut hz: Vec<f64> = rows.iter().map(|(_, hz)| *hz).collect();
+            hz.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            hz.get(hz.len() / 2).copied()
+        }).collect()];
         BatchSet {
             rate,
             hz: spectrum.iter().map(|(f, _)| *f).collect(),
             rows: vec![(spectrum.iter().map(|(_, a)| a * a).collect(), None, Vec::new())],
+            others: plans,
+            other_rows,
         }
     }
 
@@ -635,26 +711,24 @@ impl BatchSet {
     /// where it was then: the tracked frequency, or each motor's with Multi-Source.
     fn after_notches(&self, plan: &NotchPlan, fallback_hz: f64, fallback_motors: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; self.hz.len()];
-        for (power, tracked, motors) in &self.rows {
+        for ((power, tracked, motors), other_at) in self.rows.iter().zip(&self.other_rows) {
             let motors = if motors.is_empty() { fallback_motors } else { motors.as_slice() };
             // An ESC notch follows the motors' average RPM. Without this, a log flown with the notch
             // off (no FTNS) pinned a proposed single notch to one frequency while the line moved with
             // throttle, and Multi-Source, which follows each motor, won with more delay.
-            let base = if plan.mode == 3 && !motors.is_empty() {
-                motors.iter().sum::<f64>() / motors.len() as f64
-            } else if plan.mode != 0 {
-                tracked.unwrap_or(fallback_hz)
-            } else {
-                plan.freq
-            };
-            let centres = notch_centres(plan, base, motors);
+            let base = notch_base(plan, *tracked, fallback_hz, motors);
+            let mut centres: Vec<(f64, f64, f64)> = notch_centres(plan, base, motors).into_iter().map(|(c, bw)| (c, bw, plan.att)).collect();
+            for (other, at) in self.others.iter().zip(other_at) {
+                let base = notch_base(other, *at, fallback_hz, motors);
+                centres.extend(notch_centres(other, base, motors).into_iter().map(|(c, bw)| (c, bw, other.att)));
+            }
             for (i, f) in self.hz.iter().enumerate() {
                 if *f < 20.0 {
                     continue;
                 }
                 let mut gain = 1.0;
-                for (centre, bw) in &centres {
-                    gain *= notch_response_att(*centre, *bw, plan.att, self.rate, *f).0;
+                for (centre, bw, att) in &centres {
+                    gain *= notch_response_att(*centre, *bw, *att, self.rate, *f).0;
                 }
                 out[i] += power[i] * gain * gain;
             }
@@ -703,4 +777,46 @@ pub fn filter_review(
         Err(e) => return json!({ "ok": false, "error": e }),
     };
     filter_review_bytes(&bytes, axis, start_us, end_us)
+}
+
+#[cfg(test)]
+mod filter_review_notch_tests {
+    use super::*;
+
+    fn plan(mode: u32, reference: f64) -> NotchPlan {
+        NotchPlan { enable: true, mode, freq: 80.0, bw: 40.0, att: 40.0, hmncs: 1, opts: 0, reference, lpf: 0.0 }
+    }
+
+    #[test]
+    fn a_notch_sits_where_ardupilot_puts_it() {
+        let motors = [100.0, 110.0];
+        // Static, or any tracking with REF 0: FREQ.
+        assert_eq!(notch_base(&plan(0, 1.0), Some(120.0), 90.0, &motors), 80.0);
+        assert_eq!(notch_base(&plan(3, 0.0), Some(120.0), 90.0, &motors), 80.0);
+        assert_eq!(notch_base(&plan(1, 0.0), Some(120.0), 90.0, &motors), 80.0);
+        // ESC: the motors' average times REF.
+        assert_eq!(notch_base(&plan(3, 1.0), None, 90.0, &motors), 105.0);
+        assert_eq!(notch_base(&plan(3, 0.5), None, 90.0, &motors), 52.5);
+        // Throttle and the rest: the tracked frequency, else the fallback.
+        assert_eq!(notch_base(&plan(1, 0.3), Some(120.0), 90.0, &motors), 120.0);
+        assert_eq!(notch_base(&plan(1, 0.3), None, 90.0, &motors), 90.0);
+    }
+
+    #[test]
+    fn a_second_notch_on_the_vehicle_is_in_the_simulation() {
+        // Lines at 100 and 170 Hz. The first notch is on 100 Hz; a static second notch on 170 Hz
+        // leaves less noise than the first alone.
+        let spectrum: Vec<(f64, f64)> = (20..500).map(|f| {
+            let f = f as f64;
+            (f, if (f - 100.0).abs() < 3.0 || (f - 170.0).abs() < 3.0 { 10.0 } else { 0.01 })
+        }).collect();
+        let scan = GyroScan { groups: BTreeMap::new(), throttle: Vec::new(), rpm: Vec::new(), notch: Vec::new(), parms: BTreeMap::new() };
+        let first = NotchPlan { freq: 100.0, ..plan(0, 0.0) };
+        let second = NotchPlan { freq: 170.0, bw: 60.0, ..plan(0, 0.0) };
+        let alone = BatchSet::new(&scan, None, &spectrum, 1000.0, &[], &BTreeMap::new(), &[]);
+        let both = BatchSet::new(&scan, None, &spectrum, 1000.0, &[], &BTreeMap::new(), &[(second, Vec::new())]);
+        let left_alone = alone.residual(&alone.after_notches(&first, 100.0, &[]), 0.0);
+        let left_both = both.residual(&both.after_notches(&first, 100.0, &[]), 0.0);
+        assert!(left_both < left_alone * 0.6, "{left_both} {left_alone}");
+    }
 }

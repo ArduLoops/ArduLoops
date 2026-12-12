@@ -1387,7 +1387,8 @@ mod tests {
         let proposed = &res["proposed_params"];
         assert_eq!(proposed["INS_HNTCH_ENABLE"], json!(1.0), "{proposed}");
         assert_eq!(proposed["INS_HNTCH_HMNCS"], json!(3.0), "{proposed}");
-        assert!(proposed.get("INS_HNTCH_OPTS").is_none(), "{proposed}");
+        // Turning the notch on writes every value; Multi-Source (OPTS bit 1) stays off.
+        assert_eq!(proposed["INS_HNTCH_OPTS"].as_f64().map(|v| v as u32 & 2), Some(0), "{proposed}");
         // An ESC notch tracks only with REF 1; REF 0 (the default) leaves it at FREQ.
         assert_eq!(proposed["INS_HNTCH_MODE"], json!(3.0), "{proposed}");
         assert_eq!(proposed["INS_HNTCH_REF"], json!(1.0), "{proposed}");
@@ -1568,7 +1569,7 @@ mod tests {
             let amp = if [100.0, 200.0, 300.0].iter().any(|h| (f - h).abs() < 4.0) { 10.0 } else { 0.01 };
             (f, amp)
         }).collect();
-        let plan = |hmncs: u32, lpf: f64| NotchPlan { enable: true, mode: 3, freq: 80.0, bw: 40.0, att: 40.0, hmncs, opts: 0, lpf };
+        let plan = |hmncs: u32, lpf: f64| NotchPlan { enable: true, mode: 3, freq: 80.0, bw: 40.0, att: 40.0, hmncs, opts: 0, reference: 1.0, lpf };
         let two = plan(3, 40.0);
         let three = plan(7, 40.0);
         let two_centres = notch_centres(&two, 100.0, &[]);
