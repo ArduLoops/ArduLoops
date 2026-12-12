@@ -182,6 +182,51 @@ mod tests {
         assert!((hz - 10.0).abs() < 1.0, "{out}");
     }
 
+    /// One gyro batch at 1 kHz whose X axis holds the given (Hz, amplitude) lines.
+    fn gyro_batch_log(lines: &[(f64, f64)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 248, "ISBH", "QHBBHHQf", "TimeUS,N,type,instance,mul,smp_cnt,SampleUS,smp_rate");
+        push_fmt(&mut buf, 249, "ISBD", "QHHaaa", "TimeUS,N,seqno,x,y,z");
+        let mul = 100.0;
+        let mut head = Vec::new();
+        head.extend_from_slice(&0u64.to_le_bytes());
+        head.extend_from_slice(&1u16.to_le_bytes());
+        head.push(1);
+        head.push(0);
+        head.extend_from_slice(&100u16.to_le_bytes());
+        head.extend_from_slice(&256u16.to_le_bytes());
+        head.extend_from_slice(&0u64.to_le_bytes());
+        head.extend_from_slice(&1000.0f32.to_le_bytes());
+        buf.extend_from_slice(&[HEAD1, HEAD2, 248]);
+        buf.extend_from_slice(&head);
+        for seq in 0..8u16 {
+            let mut body = Vec::new();
+            body.extend_from_slice(&0u64.to_le_bytes());
+            body.extend_from_slice(&1u16.to_le_bytes());
+            body.extend_from_slice(&seq.to_le_bytes());
+            for axis in 0..3 {
+                for k in 0..32u16 {
+                    let t = (seq as f64 * 32.0 + k as f64) / 1000.0;
+                    let sample: f64 = if axis == 0 { lines.iter().map(|(hz, amp)| amp * (2.0 * std::f64::consts::PI * hz * t).sin()).sum() } else { 0.0 };
+                    body.extend_from_slice(&((sample * mul).round() as i16).to_le_bytes());
+                }
+            }
+            buf.extend_from_slice(&[HEAD1, HEAD2, 249]);
+            buf.extend_from_slice(&body);
+        }
+        buf
+    }
+
+    #[test]
+    fn gyro_batch_fundamental_is_the_motor_line_under_a_louder_harmonic() {
+        // The second harmonic 6 dB louder than the motor line: the line is still the fundamental.
+        let out = gyro_batch_fft_bytes(&gyro_batch_log(&[(80.0, 0.2), (160.0, 0.4)]));
+        assert!((out["peak_hz"].as_f64().unwrap() - 80.0).abs() < 2.0, "{out}");
+        // A lone line with nothing at half its frequency stays where it is.
+        let out = gyro_batch_fft_bytes(&gyro_batch_log(&[(160.0, 0.4)]));
+        assert!((out["peak_hz"].as_f64().unwrap() - 160.0).abs() < 2.0, "{out}");
+    }
+
     #[test]
     fn gyro_batch_peak_ignores_aircraft_motion() {
         let mut buf = Vec::new();
@@ -1296,7 +1341,7 @@ mod tests {
         let bytes = sitl_log(&which);
         let res = match which.as_str() {
             "motors" => motor_balance_bytes(&bytes, None, None),
-            "notch" => filter_review_bytes(&bytes, None, None, None),
+            "notch" | "notch_off" => filter_review_bytes(&bytes, None, None, None),
             "magfit" => magfit_bytes(&bytes, 1, "iron", "none", true, None, None, None, None),
             "pid" | "plane_pid" | "sysid" => json!(["roll", "pitch", "yaw"].map(|a| pid_review_bytes(&bytes, Some(a), None, None))),
             "healthy" => json!({
@@ -1329,6 +1374,27 @@ mod tests {
         let diff = |i: usize| motors[i]["diff_pct"].as_f64().unwrap();
         assert!(diff(0) > 1.5, "{res}");
         assert!((1..4).all(|i| diff(i) < 0.0), "{res}");
+    }
+
+    #[test]
+    fn sitl_filter_review_proposes_a_notch_that_takes_delay_off() {
+        // Motor noise near 85 Hz and its second harmonic, the notch off, the gyro low-pass at 20 Hz.
+        // The ESC notch follows the motors' average in each batch: with all motors alike it needs no
+        // Multi-Source, and the proposal leaves no more noise with less delay than the low-pass alone.
+        // It also sets REF, or the notch would not follow the motors at all.
+        let res = filter_review_bytes(&sitl_log("notch_off"), None, None, None);
+        assert_eq!(res["ok"], json!(true), "{res}");
+        let proposed = &res["proposed_params"];
+        assert_eq!(proposed["INS_HNTCH_ENABLE"], json!(1.0), "{proposed}");
+        assert_eq!(proposed["INS_HNTCH_HMNCS"], json!(3.0), "{proposed}");
+        assert!(proposed.get("INS_HNTCH_OPTS").is_none(), "{proposed}");
+        // An ESC notch tracks only with REF 1; REF 0 (the default) leaves it at FREQ.
+        assert_eq!(proposed["INS_HNTCH_MODE"], json!(3.0), "{proposed}");
+        assert_eq!(proposed["INS_HNTCH_REF"], json!(1.0), "{proposed}");
+        assert!(proposed["INS_GYRO_FILTER"].as_f64().unwrap() > 20.0, "{proposed}");
+        let sim = &res["simulation"];
+        assert!(sim["proposed_phase_delay_ms"].as_f64().unwrap() < sim["current_phase_delay_ms"].as_f64().unwrap(), "{sim}");
+        assert!(sim["proposed_attenuation_db"].as_f64().unwrap() >= sim["current_attenuation_db"].as_f64().unwrap() - 0.1, "{sim}");
     }
 
     #[test]

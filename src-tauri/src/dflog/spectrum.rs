@@ -451,6 +451,29 @@ fn gyro_group_view(group: &GyroGroup) -> Value {
             fund_i = i;
         }
     }
+    // The loudest line can be a harmonic: a quad's second harmonic is often as loud as the motor line
+    // or louder. A line at a third or half of it, no more than 12 dB lower, is the motor line; taken
+    // as the fundamental, the louder harmonic moved the notch off the motor line.
+    let bin_hz = group.rate / group.fft_n as f64;
+    for k in [3.0, 2.0] {
+        let hz = bin_hz * fund_i as f64 / k;
+        if hz < 30.0 {
+            continue;
+        }
+        let centre = (hz / bin_hz).round() as usize;
+        let half = ((hz * 0.04 / bin_hz).round() as usize).max(2);
+        let from = centre.saturating_sub(half).max(min_bin);
+        let to = (centre + half).min(bins.saturating_sub(1));
+        if from > to {
+            continue;
+        }
+        let i = (from..=to).max_by(|&a, &b| envelope[a].partial_cmp(&envelope[b]).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(centre);
+        if envelope[i] >= fund * 10f64.powf(-12.0 / 20.0) {
+            fund_i = i;
+            fund = envelope[i];
+            break;
+        }
+    }
     let fund_hz = group.rate * fund_i as f64 / group.fft_n as f64;
     let mut axes = Vec::new();
     for (axis, name) in group.spec.iter().zip(["GyrX", "GyrY", "GyrZ"]) {

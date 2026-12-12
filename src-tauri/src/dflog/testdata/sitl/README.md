@@ -9,6 +9,7 @@ with `sitl`.
 |---|---|---|---|
 | `healthy.bin` | Quad X | None: a throttle notch on the motor line, failsafes set. A rule that fires here is wrong | `log_audit`, `log_filter_review`, `log_motor_balance` |
 | `notch.bin` | Quad X | Motor noise near 155 Hz; throttle notch at 60 Hz, REF 0.3; gyro batch before and after the filters | `log_filter_review` |
+| `notch_off.bin` | Quad X | Motor noise near 85 Hz and an equally loud second harmonic (`SIM_VIB_MOT_MAX` 150, `SIM_VIB_MOT_HMNC` 3, `SIM_GYR1_RND` 20); notch off, gyro low-pass 20 Hz; a 3 m AltHold hover with small roll doublets, no wind. Flown in the app's own SITL, not by the script, and trimmed with its `trim()`: a recording by the script did not show the fault (the proposal used to pick Multi-Source with more delay) | `log_filter_review` |
 | `vibration.bin` | Quad X | Accelerometer vibration near 95 Hz on both IMUs | `log_audit` |
 | `ekf_lane.bin` | Quad X | Accelerometer bias on IMU 1 in Loiter: EKF3 lane switch | `log_audit` |
 | `gps_loss.bin` | Quad X | GPS off in Loiter: EKF failsafe, Land without position | `log_audit` |
@@ -23,7 +24,7 @@ SITL limits that the tests take into account:
 
 - SITL on Windows drops stretches of records above about 200 Hz, and faster than real time. The PID logs are written at 100 Hz, in real time.
 - SITL levels a vehicle that hits the ground, so ArduPilot's crash check does not fire in `crash.bin`.
-- The ESC-RPM notch (`INS_HNTCH_MODE` 3) stays at `INS_HNTCH_FREQ` in this SITL, so `healthy.bin` uses a throttle notch.
+- An ESC-RPM notch (`INS_HNTCH_MODE` 3) follows the motors only with `INS_HNTCH_REF` 1; with the default 0 it stays at `INS_HNTCH_FREQ`. SITL's ESC RPM also sits a few per cent off its simulated vibration line, so a narrow notch on it misses the line's centre; `healthy.bin` uses a throttle notch.
 
 To record them again: `python scripts/sitl-test-logs.py [scenario ...]`. A new recording is a
 different flight, so check the test bounds after it.

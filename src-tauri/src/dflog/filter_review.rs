@@ -436,8 +436,14 @@ pub fn filter_review_bytes(
     put("INS_HNTCH_HMNCS", cur.hmncs as f64, rec.hmncs as f64);
     put("INS_HNTCH_OPTS", cur.opts as f64, rec.opts as f64);
     put("INS_GYRO_FILTER", cur.lpf, rec.lpf);
+    let cur_ref = get("INS_HNTCH_REF", 0.0);
     if retune_ref {
-        put("INS_HNTCH_REF", get("INS_HNTCH_REF", 0.0), (hover_tho * 100.0).round() / 100.0);
+        put("INS_HNTCH_REF", cur_ref, (hover_tho * 100.0).round() / 100.0);
+    } else if rec.mode != 0 && cur_ref <= 0.0 {
+        // REF 0 stops a tracking notch at FREQ (AP_Vehicle::update_dynamic_notch), while the
+        // simulation above lets it follow the motors. A throttle notch needs the hover throttle, an
+        // RPM or ESC notch 1.
+        put("INS_HNTCH_REF", cur_ref, if rec.mode == 1 { ((hover_tho * 100.0).round() / 100.0).max(0.1) } else { 1.0 });
     }
     let needs_update = !proposed.is_empty();
 
@@ -630,8 +636,17 @@ impl BatchSet {
     fn after_notches(&self, plan: &NotchPlan, fallback_hz: f64, fallback_motors: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; self.hz.len()];
         for (power, tracked, motors) in &self.rows {
-            let base = if plan.mode != 0 { tracked.unwrap_or(fallback_hz) } else { plan.freq };
             let motors = if motors.is_empty() { fallback_motors } else { motors.as_slice() };
+            // An ESC notch follows the motors' average RPM. Without this, a log flown with the notch
+            // off (no FTNS) pinned a proposed single notch to one frequency while the line moved with
+            // throttle, and Multi-Source, which follows each motor, won with more delay.
+            let base = if plan.mode == 3 && !motors.is_empty() {
+                motors.iter().sum::<f64>() / motors.len() as f64
+            } else if plan.mode != 0 {
+                tracked.unwrap_or(fallback_hz)
+            } else {
+                plan.freq
+            };
             let centres = notch_centres(plan, base, motors);
             for (i, f) in self.hz.iter().enumerate() {
                 if *f < 20.0 {
