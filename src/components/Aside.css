@@ -82,7 +82,9 @@
   .hint { color: var(--dim); font-size: 13px; margin-bottom: 10px; flex: none;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
     overflow: hidden; }
-  .btns { flex: none; }
+  /* The three presets share one row; the long Ukrainian "перерегулювання" fits at the default panel width. */
+  .btns { flex: none; display: flex; gap: 6px; }
+  .btns button { flex: 1 1 auto; padding-inline: 6px; }
   /* Base button states (styles/buttons.css) are in a lower layer now; these keep the ones that used to win here. */
   button:where(.arm-sw.on):disabled:hover { background: var(--btn); }
   .sliders { flex: none; margin: 2px 0 8px; }

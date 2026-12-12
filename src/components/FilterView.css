@@ -1,0 +1,22 @@
+@layer components {
+  .fview { --fv: var(--cyan); flex: none; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .fview-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 12px; color: var(--dim); }
+  .fview-head b { color: var(--fv); font-size: 13px; font-weight: 700; }
+  .fview-head .lag { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .fview-head .lag.hot { color: var(--amber); }
+  .fview-head .off { color: var(--faint); }
+  .fview svg { width: 100%; height: auto; max-height: 160px; display: block; }
+  .fview .grid { stroke: var(--line-soft); stroke-width: 1; }
+  .fview .tick { fill: var(--faint); font-size: 9px; }
+  .fview .tick.strong { fill: var(--fv); font-weight: 700; }
+  .fview .travel { fill: var(--fv); opacity: 0.12; }
+  .fview .travel.open { opacity: 0.07; }
+  .fview .travel-t { color: var(--fv); }
+  .fview .area { fill: var(--fv); opacity: 0.14; }
+  .fview .curve { fill: none; stroke: var(--fv); stroke-width: 2; }
+  .fview .mark { stroke: var(--fv); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.8; }
+  .fview .mark-t { fill: var(--fv); font-size: 10px; font-weight: 700; }
+  .fview .sig-in { fill: none; stroke: var(--dim); stroke-width: 0.9; opacity: 0.55; }
+  .fview .sig-clean { fill: none; stroke: var(--ink); stroke-width: 1.1; stroke-dasharray: 4 4; opacity: 0.65; }
+  .fview .sig-out { fill: none; stroke: var(--fv); stroke-width: 2.2; }
+}

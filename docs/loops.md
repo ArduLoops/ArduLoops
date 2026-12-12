@@ -16,11 +16,11 @@ Which live fields each card can actually see is listed in [scope-inventory.md](s
 
 The map is the position controller outside and attitude inside. A dimmed block is one this mode is not closing. **All loops** sits on the map.
 
-The scheme is the card you picked: rate and angle are AC_PID, height and position are PosControl P or PID. One rate block serves roll, pitch, yaw, and height, so the axis buttons switch which one you are looking at. Expand the pane when you want the formula and the extra knobs.
+The scheme is the card you picked: rate and angle are AC_PID, height and position are PosControl P or PID. One rate block serves roll, pitch, yaw, and height, so the axis buttons switch which one you are looking at. Expand the pane when you want the formula and the extra knobs. Turn on **extend** to see the filters as blocks in the chain, the way AC_PID runs them: FLTT on the target, FLTE on the error, FLTD on D, and on the return the gyro notch (`INS_HNTCH_*`) and then the gyro low-pass (`INS_GYRO_FILTER`). Click a filter to see its response, a sample signal before and after, and the delay it adds at 10 Hz, near where a rate loop crosses over. All of it is computed with the firmware's filter formulas. A tracking notch shows the band its centre moves in. Its knob sits next to the view, also in the small pane.
 
 Traces follow any block this mode closes. Custom Watch can add a live field that has arrived.
 
-Rate is tuned in Stabilize. **Wool**, **Stock**, and **Sharp** on the stand are a feel you can put on the rate loop. They are a starting point on the bench, and they are not a tuning procedure.
+Rate is tuned in Stabilize. **Sluggish**, **Stock**, and **Overshoot** on the stand are a feel you can put on the rate loop. They are a starting point on the bench, and they are not a tuning procedure.
 
 The gains you will meet here are `ATC_*` and `PSC_*`.
 

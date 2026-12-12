@@ -87,6 +87,9 @@ export function hasKnobs(node: NodeDef): boolean {
 }
 
 /** IMU harmonic notch. Loop extend, on the gyro return — not a PID extra. */
+/** The gyro low-pass (LowPassFilter2p) after the harmonic notch, before every rate PID. 0 = off. */
+export const GYRO_LPF: Gain = { key: "INS_GYRO_FILTER", label: "LPF", min: 0, max: 256, step: 1, digits: 0 };
+
 export const GYRO_NOTCH: Gain[] = [
   { key: "INS_HNTCH_ENABLE", label: "EN", min: 0, max: 1, step: 1, digits: 0 },
   { key: "INS_HNTCH_MODE", label: "MODE", min: 0, max: 5, step: 1, digits: 0 },

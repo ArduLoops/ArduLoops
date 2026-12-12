@@ -46,7 +46,7 @@ export function paramUi(s: Sample, g: Gain, axis: Axis = "roll"): number | null 
 
 export function fmtGain(g: Gain, v: number, name = g.key): string {
   if ((name === "ATC_RATE_R_MAX" || name === "ATC_RATE_P_MAX" || name === "ATC_RATE_Y_MAX") && v <= 0) return "off";
-  if (/_(FLTT|FLTE|FLTD)$/.test(name) || name === "INS_HNTCH_FREQ" || name === "INS_HNTCH_BW") {
+  if (/_(FLTT|FLTE|FLTD)$/.test(name) || name === "INS_GYRO_FILTER" || name === "INS_HNTCH_FREQ" || name === "INS_HNTCH_BW") {
     return v <= 0 ? "off" : `${Math.round(v)} Hz`;
   }
   if (name === "INS_HNTCH_ENABLE") return v >= 0.5 ? "on" : "off";

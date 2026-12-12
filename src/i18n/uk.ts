@@ -4,6 +4,24 @@ import { ukMission } from "./uk_mission";
 import { ukSitl } from "./uk_sitl";
 
 export const uk: Record<string, string> = {
+  "D filter": "фільтр D",
+  "delay at {hz} Hz ≈ {ms} ms": "затримка на {hz} Гц ≈ {ms} мс",
+  "centre {lo}–{hi} Hz with throttle": "центр {lo}–{hi} Гц від газу",
+  "centre follows {src}, ≥ {lo} Hz": "центр іде за {src}, ≥ {lo} Гц",
+  "{hz} Hz at hover": "{hz} Гц на висінні",
+  "No value yet: link a vehicle.": "Значення ще немає: підключіть апарат.",
+  "Filter response and a sample signal": "Відгук фільтра і приклад сигналу",
+  "Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.":
+    "Фільтри — фіолетові блоки: FLTT згладжує ціль, FLTE помилку, FLTD складову D. На зворотному шляху гіроскоп проходить notch, потім low-pass, і лише тоді його бачить PID. Оберіть фільтр: що він пропускає, що ріже і яку затримку додає.",
+  "error filter": "фільтр помилки",
+  "gyro low-pass": "low-pass гіроскопа",
+  in: "вхід",
+  moves: "рухи",
+  "off — passes everything, no delay": "вимкнено — пропускає все, без затримки",
+  out: "вихід",
+  "target filter": "фільтр цілі",
+  vibration: "вібрація",
+  "{db} dB at {hz} Hz": "{db} дБ на {hz} Гц",
   ...ukStarters,
   ...ukMission,
   ...ukSitl,
@@ -1675,21 +1693,20 @@ export const uk: Record<string, string> = {
   Airborne: "у повітрі",
   "The craft is sitting. Raise throttle — otherwise the stick will not move it.":
     "Апарат на землі. Підніміть газ — інакше стик не зрушить його.",
-  Wool: "вата",
-  Sharp: "гостро",
-  "Harsh / ringing": "різкість / дзвін",
-  Stock: "сток",
+  Sluggish: "Млявий",
+  "Overshoot / ringing": "Перерегулювання / коливання",
+  Stock: "Сток",
   Maneuver: "маневр",
   "Act lags Tar. P and I are small: there is error, little rate.":
     "Act відстає від Tar. P і I малі: помилка є, швидкості мало.",
   "Yaw P is small. Left stick — a slow turn.":
     "P рискання малий. Лівий стик — повільний розворот.",
-  "P×0.2 and I are cut. Quiet in hover; {stick} stick — slow return (wool).":
-    "P×0.2 і I зрізані. На висінні тихо; {stick} стиком — повільне повернення (вата).",
+  "P and I are cut to about 1/20. Quiet in hover; {stick} stick — slow return (sluggish).":
+    "P і I зменшені приблизно в 20 разів. На висінні тихо; {stick} стиком — повільне повернення (млявий).",
   "Act chases Tar. P is large — expect overshoot or ringing.":
-    "Act ганяється за Tar. P великий — очікуйте переліт або дзвін.",
+    "Act ганяється за Tar. P великий — очікуйте перерегулювання або коливання.",
   "P is high. {Stick} stick will show overshoot or ringing.":
-    "P завищений. {Stick} стиком покаже переліт або дзвін.",
+    "P завищений. {Stick} стиком покаже перерегулювання або коливання.",
   "Yaw stick is rate. Watch whether amber and cyan match on the lower plot.":
     "Стік рискання — це rate. Дивіться, чи жовта і синя на нижньому графіку збігаються.",
   "Watch whether cyan meets yellow after you release the stick.":
@@ -1727,10 +1744,10 @@ export const uk: Record<string, string> = {
   Controls: "керування",
   "No gains. Pick a regulator — sliders stay here and on the plot.":
     "Немає гейнів. Виберіть регулятор — слайдери залишаться тут і на графіку.",
-  "Wool · P {p} I {i} D {d}": "вата · P {p} I {i} D {d}",
+  "Sluggish · P {p} I {i} D {d}": "млявий · P {p} I {i} D {d}",
   "Stock · P {p} I {i} D {d} · TC {tc} ACC {acc} Rmax {rmax}":
     "сток · P {p} I {i} D {d} · TC {tc} ACC {acc} Rmax {rmax}",
-  "Sharp · P {p} I {i} D {d}": "гостро · P {p} I {i} D {d}",
+  "Overshoot · P {p} I {i} D {d}": "перерегулювання · P {p} I {i} D {d}",
   "arm · {mode}": "arm · {mode}",
   "Arm / force disarm": "Arm / force disarm",
   off: "off",
@@ -1962,8 +1979,6 @@ export const uk: Record<string, string> = {
   "This is a simplification of AC_PID / AC_P. Firmware also has target and D filters (FLTT / FLTE / FLTD), integrator ceiling IMAX and slew limits (SMAX). On the wing, FF · r is added.":
     "Це спрощення AC_PID / AC_P. У прошивці ще фільтри цілі й D (FLTT / FLTE / FLTD), стеля інтегратора IMAX і обмеження slew (SMAX). На крилі додається FF · r.",
   extend: "ширше",
-  "AC_PID filters are the dashed boxes. Gyro notch is on the cyan return (IMU), before the rate the PID subtracts. FREQ from hover FFT — not a feel slider.":
-    "Пунктир — фільтри AC_PID. Виріз гіроскопа на ціановому поверненні (IMU), до rate, який PID віднімає. FREQ з FFT у зависанні — не слайдер «на відчуття».",
   "This stage is P only. Gyro notch is still on the IMU return.":
     "Тут лише P. Виріз гіроскопа все одно на поверненні IMU.",
   "gyro notch": "виріз гіро",

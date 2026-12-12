@@ -1,4 +1,5 @@
 import {
+  GYRO_LPF,
   GYRO_NOTCH,
   cardMarks,
   hasKnobs,
@@ -12,6 +13,7 @@ import {
 import { layoutRanks, type CascadeLayout } from "./lib/layout";
 
 export {
+  GYRO_LPF,
   GYRO_NOTCH,
   cardMarks,
   hasKnobs,

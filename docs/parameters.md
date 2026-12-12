@@ -8,4 +8,4 @@ You can filter by name, or by the short description stored for that name. The gr
 
 The card above the tabs is this board: its identity, and a comment that stays on this computer. The comment is the place for a fact that is not a parameter, such as the span, the mass, or the propeller. The assistant can store a fact you state there. A measurement from one flight does not belong in that note.
 
-**Wool**, **Stock**, and **Sharp** live on the [loops](loops.md) stand. They set a feel on the rate loop. They are not this list.
+**Sluggish**, **Stock**, and **Overshoot** live on the [loops](loops.md) stand. They set a feel on the rate loop. They are not this list.

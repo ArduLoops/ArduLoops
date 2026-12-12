@@ -1,16 +1,18 @@
 import "./Loop.css";
 import { useState } from "react";
-import { GYRO_NOTCH, NODES as COPTER_NODES, nodesLiveIn as copterLive, pidTerms, type Gain, type NodeDef } from "../cascade";
+import { GYRO_LPF, GYRO_NOTCH, NODES as COPTER_NODES, nodesLiveIn as copterLive, pidTerms, type Gain, type NodeDef } from "../cascade";
 import { t, useT } from "../i18n/i18n";
 import { axisTar, axisView, remapGainKey, type Axis } from "../mav/axis";
 import { LoopLiveBox, LoopPidBlock, LoopSumBlock, LoopFrame, loopBoxHit, type LoopMark } from "./LoopPids";
 import { SchemeKey, SchemeKnobs, loopCls, schemeHit } from "./SchemeKnobs";
-import { fmtGain, liveGain, paramOf, paramUi } from "./GainRow";
+import { GainRow, fmtGain, liveGain, paramOf, paramUi } from "./GainRow";
 import { getLatest, isPaused } from "../mav/store";
 import { usePicked, useVehicle } from "../mav/view";
 import { NODES as PLANE_NODES, nodesLiveIn as planeLive } from "../plane/cascade";
 import type { Sample } from "../mav/types";
 import { PaneHead } from "./Studio";
+import { FilterView } from "./FilterView";
+import type { FilterSpec } from "../lib/filters";
 
 const COL = {
   ink: "#e8eef4",
@@ -218,6 +220,18 @@ function notchOf(s: Sample): { on: boolean; ready: boolean; freq: string; bw: st
 
 type FormRow = { name: string; tex: string; live: string; extra?: boolean };
 
+/** How a tracking notch moves (AP_Vehicle::update_dynamic_notch); undefined when it is fixed. */
+function notchTrack(s: Sample): { src: "throttle" | "RPM" | "ESC" | "FFT"; lo: number; hi?: number } | undefined {
+  const freq = paramOf(s, "INS_HNTCH_FREQ");
+  const mode = Math.round(paramOf(s, "INS_HNTCH_MODE") ?? 0);
+  const ref = paramOf(s, "INS_HNTCH_REF") ?? 0;
+  if (!(freq && freq > 0) || mode === 0 || !(ref > 0)) return undefined;
+  const lo = freq * (paramOf(s, "INS_HNTCH_FM_RAT") ?? 1);
+  // Throttle mode: centre = FREQ·sqrt(throttle / REF), so full throttle gives FREQ / sqrt(REF).
+  if (mode === 1) return { src: "throttle", lo, hi: freq / Math.sqrt(ref) };
+  return { src: mode === 3 ? "ESC" : mode === 4 ? "FFT" : "RPM", lo };
+}
+
 function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis: Axis, extend: boolean): FormRow[] {
   const terms = pidTerms(node);
   const Kp = gainOf(node, "P", s, axis);
@@ -268,7 +282,7 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
   if (terms.includes("D")) {
     rows.push({
       name: "D",
-      tex: "D = Kd · de/dt",
+      tex: extend && extraOf(node, "FLTD", s, axis) ? "D = Kd · LPF(de/dt)" : "D = Kd · de/dt",
       live: w.dTerm != null ? `${fmt(w.dTerm, 4)}${mix}` : `${Kd?.text ?? "Kd"} · de/dt`,
     });
   }
@@ -304,6 +318,8 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
       rows.push({ name: label, tex, live: x.text, extra: true });
     }
     rows.push({ name: "HNTCH", tex: t("gyro IMU"), live: notchOf(s).live, extra: true });
+    const lp = paramOf(s, "INS_GYRO_FILTER");
+    rows.push({ name: "GYRO LPF", tex: "LPF₂(ω)", live: lp == null ? "—" : lp > 0 ? `${Math.round(lp)} Hz` : "off", extra: true });
   }
   return rows;
 }
@@ -390,6 +406,88 @@ function Pill({
   );
 }
 
+/** Width of a filter block on the scheme. */
+const CHIP = 58;
+/** Filter blocks use the violet accent (--violet). */
+const FILT = "#c4b5fd";
+
+/** Block positions: the simple loop, and the extended one with the filters as blocks in the chain. */
+const BASE = {
+  vw: 900,
+  want: { x: 12, w: 108 },
+  fltt: 0,
+  sumC: 158,
+  err: { x: 196, w: 102 },
+  flte: 0,
+  pid: 322,
+  fltd: 0,
+  sum: { x: 508 },
+  plant: { x: 650, w: 100 },
+  act: { x: 764, w: 114 },
+  notch: 0,
+  glpf: 0,
+};
+const EXT = {
+  vw: 1074,
+  want: { x: 12, w: 100 },
+  fltt: 124,
+  sumC: 222,
+  err: { x: 260, w: 100 },
+  flte: 372,
+  pid: 452,
+  fltd: 636,
+  sum: { x: 706 },
+  plant: { x: 852, w: 96 },
+  act: { x: 962, w: 100 },
+  notch: 700,
+  glpf: 520,
+};
+
+/** A filter as a block in the chain: its name, a sketch of its response, its frequency. */
+function FilterChip({
+  x,
+  y,
+  w,
+  h,
+  kind,
+  label,
+  value,
+  off,
+  picked,
+  onPick,
+}: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: "lpf" | "notch";
+  label: string;
+  value: string;
+  off?: boolean;
+  picked?: boolean;
+  onPick?: () => void;
+}) {
+  const color = off ? COL.gray : FILT;
+  const ix = x + w / 2 - 16;
+  const iy = y + h / 2 - 3;
+  const icon =
+    kind === "lpf"
+      ? `M ${ix} ${iy} L ${ix + 16} ${iy} Q ${ix + 22} ${iy} ${ix + 32} ${iy + 9}`
+      : `M ${ix} ${iy} L ${ix + 12} ${iy} L ${ix + 16} ${iy + 10} L ${ix + 20} ${iy} L ${ix + 32} ${iy}`;
+  return (
+    <g {...loopBoxHit(onPick)}>
+      <LoopFrame x={x} y={y} w={w} h={h} rx={8} color={color} mark="later" picked={picked} />
+      <text x={x + w / 2} y={y + 12} textAnchor="middle" fill={COL.dim} fontSize="9">
+        {label}
+      </text>
+      <path d={icon} fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" opacity={off ? 0.6 : 1} />
+      <text x={x + w / 2} y={y + h - 6} textAnchor="middle" fill={color} fontSize="10.5" fontWeight="700">
+        {value}
+      </text>
+    </g>
+  );
+}
+
 export function Loop({
   sel,
   axis,
@@ -443,15 +541,20 @@ export function Loop({
   const ffLead = node.gains.some((g) => g.label === "FF");
   const showFf = !!ff && (extend || ffLead);
   const notch = notchOf(s);
+  const glpf = paramOf(s, "INS_GYRO_FILTER");
+  const L = extend ? EXT : BASE;
+  const actCx = L.act.x + L.act.w / 2;
+  const split = extend && flte ? L.flte + CHIP : L.err.x + L.err.w;
+  const ffFrom = extend && fltt ? L.fltt + CHIP / 2 : L.want.x + L.want.w / 2;
   const idle = link.ok && !link.closed.split(",").includes(node.id);
   const scale = paramOf(s, "SCALING_SPEED");
   const cap = plane
     ? extend
-      ? t("AC_PID filters are the dashed boxes. Gyro notch is on the cyan return (IMU), before the rate the PID subtracts. FREQ from hover FFT — not a feel slider.")
+      ? t("Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.")
       : t("FF is the lead into the servo. P/I/D trim the error. Same FF at two speeds is a different plant because authority grows with airspeed² around SCALING_SPEED.")
     : extend
       ? extras.length
-        ? t("AC_PID filters are the dashed boxes. Gyro notch is on the cyan return (IMU), before the rate the PID subtracts. FREQ from hover FFT — not a feel slider.")
+        ? t("Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.")
         : t("This stage is P only. Gyro notch is still on the IMU return.")
       : t("This is a simplification of AC_PID / AC_P. Firmware also has target and D filters (FLTT / FLTE / FLTD), integrator ceiling IMAX and slew limits (SMAX). On the wing, FF · r is added.");
 
@@ -462,12 +565,47 @@ export function Loop({
     if (pick === "D") return extraGain("FLTD") ? [extraGain("FLTD")!] : [];
     if (pick === "sum") return extras;
     if (pick === "ff") return extraGain("FF") ? [extraGain("FF")!] : [];
-    if (pick === "want") return extraGain("FLTT") ? [extraGain("FLTT")!] : [];
-    if (pick === "err") return extraGain("FLTE") ? [extraGain("FLTE")!] : [];
-    if (pick === "notch") return [...GYRO_NOTCH];
+    if (pick === "want" || pick === "fltt") return extraGain("FLTT") ? [extraGain("FLTT")!] : [];
+    if (pick === "err" || pick === "flte") return extraGain("FLTE") ? [extraGain("FLTE")!] : [];
+    if (pick === "fltd") return extraGain("FLTD") ? [extraGain("FLTD")!] : [];
+    if (pick === "glpf") return [GYRO_LPF];
+    // The other INS_HNTCH_* exist only once the notch is enabled (and the board rebooted).
+    if (pick === "notch")
+      return GYRO_NOTCH.filter((g) =>
+        (notch.on ? ["INS_HNTCH_ENABLE", "INS_HNTCH_FREQ", "INS_HNTCH_BW", "INS_HNTCH_ATT"] : ["INS_HNTCH_ENABLE"]).includes(g.key),
+      );
     if (pick === "smax") return extraGain("SMAX") ? [extraGain("SMAX")!] : [];
     return [];
   })();
+
+  // The picked filter, computed from the live parameters (FilterView). AC_PID filters run at the loop
+  // rate; the gyro filters at the gyro rate (shown at 1 kHz, the response below 300 Hz barely moves).
+  const loopHz = paramOf(s, "SCHED_LOOP_RATE") ?? 400;
+  const pidFilter = (x: ReturnType<typeof extraOf>, title: string): { spec: FilterSpec; title: string } | null =>
+    x ? { spec: { kind: "lpf1", hz: x.v ?? NaN, fs: loopHz }, title: `${title} · ${x.key}` } : null;
+  const filterPick: { spec: FilterSpec; title: string } | null =
+    pick === "fltt" || (pick === "want" && extend)
+      ? pidFilter(fltt, t("target filter"))
+      : pick === "flte" || (pick === "err" && extend)
+        ? pidFilter(flte, t("error filter"))
+        : pick === "fltd" || pick === "D"
+          ? pidFilter(fltd, t("D filter"))
+          : pick === "glpf"
+            ? { spec: { kind: "lpf2", hz: glpf ?? NaN, fs: 1000 }, title: `${t("gyro low-pass")} · INS_GYRO_FILTER` }
+            : pick === "notch"
+              ? {
+                  spec: {
+                    kind: "notch",
+                    hz: !notch.ready ? NaN : notch.on ? paramOf(s, "INS_HNTCH_FREQ") ?? NaN : 0,
+                    bw: paramOf(s, "INS_HNTCH_BW") ?? 40,
+                    att: paramOf(s, "INS_HNTCH_ATT") ?? 40,
+                    harmonics: Math.round(paramOf(s, "INS_HNTCH_HMNCS") ?? 3),
+                    fs: 1000,
+                    track: notchTrack(s),
+                  },
+                  title: `${t("gyro notch")} · INS_HNTCH`,
+                }
+              : null;
 
   return (
     <div className={loopCls(compact, embed)}>
@@ -499,7 +637,13 @@ export function Loop({
         </p>
       ) : null}
       <div className={!s.ok ? "loop-board idle" : paused ? "loop-board paused" : "loop-board"} onClick={() => setPick(null)}>
-        <svg viewBox="0 0 900 330" preserveAspectRatio="xMidYMid meet" role="img" aria-label={t("Closed PID loop")}>
+        <svg
+          viewBox={`0 0 ${L.vw} 330`}
+          style={{ aspectRatio: `${L.vw} / 330` }}
+          preserveAspectRatio="xMidYMid meet"
+          role="img"
+          aria-label={t("Closed PID loop")}
+        >
           <defs>
             <marker id="loopArr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
               <polygon points="0 0, 7 3.5, 0 7" fill={COL.line} />
@@ -518,39 +662,50 @@ export function Loop({
           {extend ? (
             <>
               <path
-                d="M 821 154 L 821 304 L 508 304"
-                fill="none"
-                stroke={COL.cyan}
-                strokeWidth="1.8"
-              />
-              <path
-                d="M 400 304 L 158 304 L 158 138"
+                d={`M ${actCx} 154 L ${actCx} 304 L ${L.notch + 120} 304`}
                 fill="none"
                 stroke={COL.cyan}
                 strokeWidth="1.8"
                 markerEnd="url(#loopArrC)"
               />
-              <Box
-                x={400}
-                y={284}
-                w={110}
-                h={40}
-                stroke={COL.hot}
-                dim={!notch.on}
-                title={t("gyro notch")}
-                sub={notch.on ? notch.mode : "INS_HNTCH"}
+              <path d={`M ${L.notch} 304 L ${L.glpf + 120} 304`} fill="none" stroke={COL.cyan} strokeWidth="1.8" markerEnd="url(#loopArrC)" />
+              <path
+                d={`M ${L.glpf} 304 L ${L.sumC} 304 L ${L.sumC} 138`}
+                fill="none"
+                stroke={COL.cyan}
+                strokeWidth="1.8"
+                markerEnd="url(#loopArrC)"
+              />
+              <FilterChip
+                x={L.notch}
+                y={282}
+                w={120}
+                h={44}
+                kind="notch"
+                label={t("gyro notch")}
                 value={notch.ready ? (notch.on ? notch.freq : "off") : "—"}
-                mark="later"
+                off={!notch.on}
                 {...hit("notch")}
               />
-              <text x="230" y="298" textAnchor="middle" fill={COL.cyan} fontSize="11" fontWeight="650">
+              <FilterChip
+                x={L.glpf}
+                y={282}
+                w={120}
+                h={44}
+                kind="lpf"
+                label={t("gyro low-pass")}
+                value={glpf == null ? "—" : glpf > 0 ? `${Math.round(glpf)} Hz` : "off"}
+                off={glpf != null && glpf <= 0}
+                {...hit("glpf")}
+              />
+              <text x={(L.sumC + L.glpf) / 2} y="298" textAnchor="middle" fill={COL.cyan} fontSize="11" fontWeight="650">
                 {t("feedback")}
               </text>
             </>
           ) : (
             <>
               <path
-                d="M 821 154 L 821 304 L 158 304 L 158 138"
+                d={`M ${actCx} 154 L ${actCx} 304 L ${L.sumC} 304 L ${L.sumC} 138`}
                 fill="none"
                 stroke={COL.cyan}
                 strokeWidth="1.8"
@@ -563,42 +718,49 @@ export function Loop({
           )}
 
           <LoopLiveBox
-            x={12}
+            x={L.want.x}
             y={82}
-            w={108}
+            w={L.want.w}
             h={72}
             stroke={w.refColor}
             title={t("want")}
-            sub={extend && fltt ? `FLTT ${fltt.text}` : "setpoint"}
+            sub="setpoint"
             value={`${fmt(w.ref, w.digits)} ${w.unit}`}
             liveText={(n) => `${fmt(n, w.digits)} ${w.unit}`}
             pick={(p) => wiresOf(node, p, axis).ref}
-            subColor={extend && fltt ? COL.hot : undefined}
-            mark={fltt ? "later" : "struct"}
+            mark="struct"
             {...hit("want")}
           />
-          <text x={66} y={168} textAnchor="middle" fill={w.refColor} fontSize="10">
+          <text x={L.want.x + L.want.w / 2} y={168} textAnchor="middle" fill={w.refColor} fontSize="10">
             {w.refName}
           </text>
-          <path d="M 120 118 L 138 118" fill="none" stroke={w.refColor} strokeWidth="1.8" markerEnd="url(#loopArrA)" />
+          {extend && fltt ? (
+            <>
+              <path d={`M ${L.want.x + L.want.w} 118 L ${L.fltt} 118`} fill="none" stroke={w.refColor} strokeWidth="1.8" />
+              <FilterChip x={L.fltt} y={94} w={CHIP} h={48} kind="lpf" label="FLTT" value={fltt.text} off={!(fltt.v && fltt.v > 0)} {...hit("fltt")} />
+              <path d={`M ${L.fltt + CHIP} 118 L ${L.sumC - 20} 118`} fill="none" stroke={w.refColor} strokeWidth="1.8" markerEnd="url(#loopArrA)" />
+            </>
+          ) : (
+            <path d={`M ${L.want.x + L.want.w} 118 L ${L.sumC - 20} 118`} fill="none" stroke={w.refColor} strokeWidth="1.8" markerEnd="url(#loopArrA)" />
+          )}
 
-          <circle cx={158} cy={118} r={20} fill={COL.panel} stroke={COL.ink} strokeWidth="1.4" />
-          <text x={146} y={122} textAnchor="middle" fill={COL.ink} fontSize="15" fontWeight="700">
+          <circle cx={L.sumC} cy={118} r={20} fill={COL.panel} stroke={COL.ink} strokeWidth="1.4" />
+          <text x={L.sumC - 12} y={122} textAnchor="middle" fill={COL.ink} fontSize="15" fontWeight="700">
             +
           </text>
-          <text x={170} y={146} textAnchor="middle" fill={COL.cyan} fontSize="14" fontWeight="700">
+          <text x={L.sumC + 12} y={146} textAnchor="middle" fill={COL.cyan} fontSize="14" fontWeight="700">
             −
           </text>
 
-          <path d="M 178 118 L 196 118" fill="none" stroke={COL.ink} strokeWidth="1.6" markerEnd="url(#loopArr)" />
+          <path d={`M ${L.sumC + 20} 118 L ${L.err.x} 118`} fill="none" stroke={COL.ink} strokeWidth="1.6" markerEnd="url(#loopArr)" />
           <LoopLiveBox
-            x={196}
+            x={L.err.x}
             y={82}
-            w={102}
+            w={L.err.w}
             h={72}
             stroke={COL.ink}
             title={t("error")}
-            sub={extend && flte ? `FLTE ${flte.text}` : "e = r − y"}
+            sub="e = r − y"
             value={`${fmt(err, w.digits)} ${w.unit}`}
             liveText={(n) => `${fmt(n, w.digits)} ${w.unit}`}
             pick={(p) => {
@@ -606,13 +768,18 @@ export function Loop({
               if (ww.ref == null || ww.act == null || Number.isNaN(ww.ref) || Number.isNaN(ww.act)) return null;
               return ww.ref - ww.act;
             }}
-            subColor={extend && flte ? COL.hot : undefined}
-            mark={flte ? "later" : "struct"}
+            mark="struct"
             {...hit("err")}
           />
+          {extend && flte ? (
+            <>
+              <path d={`M ${L.err.x + L.err.w} 118 L ${L.flte} 118`} fill="none" stroke={COL.ink} strokeWidth="1.6" />
+              <FilterChip x={L.flte} y={94} w={CHIP} h={48} kind="lpf" label="FLTE" value={flte.text} off={!(flte.v && flte.v > 0)} {...hit("flte")} />
+            </>
+          ) : null}
 
           <path
-            d="M 298 118 L 322 50 M 298 118 L 322 140 M 298 118 L 322 230"
+            d={`M ${split} 118 L ${L.pid} 50 M ${split} 118 L ${L.pid} 140 M ${split} 118 L ${L.pid} 230`}
             fill="none"
             stroke={COL.line}
             strokeWidth="1.4"
@@ -620,18 +787,13 @@ export function Loop({
 
           {(["P", "I", "D"] as const).map((letter, i) => {
             const g = gainOf(node, letter, s, axis);
-            const extra =
-              extend && letter === "I" && imax
-                ? `IMAX ${imax.text}`
-                : extend && letter === "D" && fltd
-                  ? `FLTD ${fltd.text}`
-                  : g?.text ?? null;
-            const extraHot = extend && ((letter === "I" && !!imax) || (letter === "D" && !!fltd));
+            const extra = extend && letter === "I" && imax ? `IMAX ${imax.text}` : g?.text ?? null;
+            const extraHot = extend && letter === "I" && !!imax;
             return (
               <LoopPidBlock
                 key={letter}
                 letter={letter}
-                x={322}
+                x={L.pid}
                 y={8 + i * 90}
                 w={170}
                 h={84}
@@ -644,14 +806,27 @@ export function Loop({
             );
           })}
 
-          <path
-            d="M 492 50 L 508 90 M 492 140 L 508 118 M 492 230 L 508 146"
-            fill="none"
-            stroke={COL.line}
-            strokeWidth="1.4"
-          />
+          {extend && fltd ? (
+            <>
+              <path
+                d={`M ${L.pid + 170} 50 L ${L.sum.x} 90 M ${L.pid + 170} 140 L ${L.sum.x} 118 M ${L.pid + 170} 230 L ${L.fltd} 230`}
+                fill="none"
+                stroke={COL.line}
+                strokeWidth="1.4"
+              />
+              <FilterChip x={L.fltd} y={206} w={CHIP} h={48} kind="lpf" label="FLTD" value={fltd.text} off={!(fltd.v && fltd.v > 0)} {...hit("fltd")} />
+              <path d={`M ${L.fltd + CHIP} 230 L ${L.sum.x} 146`} fill="none" stroke={COL.line} strokeWidth="1.4" />
+            </>
+          ) : (
+            <path
+              d={`M ${L.pid + 170} 50 L ${L.sum.x} 90 M ${L.pid + 170} 140 L ${L.sum.x} 118 M ${L.pid + 170} 230 L ${L.sum.x} 146`}
+              fill="none"
+              stroke={COL.line}
+              strokeWidth="1.4"
+            />
+          )}
           <LoopSumBlock
-            x={508}
+            x={L.sum.x}
             y={72}
             w={128}
             h={92}
@@ -666,7 +841,7 @@ export function Loop({
           {showFf ? (
             <>
               <path
-                d="M 66 82 L 66 5 L 572 5 L 572 70"
+                d={`M ${ffFrom} ${extend && fltt ? 94 : 82} L ${ffFrom} 5 L ${L.sum.x + 64} 5 L ${L.sum.x + 64} 70`}
                 fill="none"
                 stroke={COL.hot}
                 strokeWidth="1.3"
@@ -676,7 +851,7 @@ export function Loop({
               />
               <g {...loopBoxHit(hit("ff").onPick)}>
                 <text
-                  x="200"
+                  x={(ffFrom + L.pid) / 2}
                   y="14"
                   textAnchor="middle"
                   fill={COL.hot}
@@ -691,16 +866,14 @@ export function Loop({
           ) : null}
 
           {extend && smax ? (
-            <>
-              <line x1="650" y1="72" x2="650" y2="118" stroke={COL.hot} strokeWidth="1" />
-              <Pill x={636} y={38} title="SMAX" value={smax.text} stroke={COL.hot} {...hit("smax")} />
-            </>
+            // SMAX scales P and D only (AC_PID slew limiter), not I.
+            <Pill x={L.pid + 170 + 6} y={156} title="SMAX · P+D" value={smax.text} stroke={COL.hot} {...hit("smax")} />
           ) : null}
-          <path d="M 636 118 L 650 118" fill="none" stroke={COL.line} strokeWidth="1.6" markerEnd="url(#loopArr)" />
+          <path d={`M ${L.sum.x + 128} 118 L ${L.plant.x} 118`} fill="none" stroke={COL.line} strokeWidth="1.6" markerEnd="url(#loopArr)" />
           <Box
-            x={650}
+            x={L.plant.x}
             y={90}
-            w={100}
+            w={L.plant.w}
             h={56}
             stroke={COL.gray}
             title={t("plant")}
@@ -715,11 +888,11 @@ export function Loop({
             mark="struct"
             {...hit("plant")}
           />
-          <path d="M 750 118 L 764 118" fill="none" stroke={COL.cyan} strokeWidth="1.8" markerEnd="url(#loopArrC)" />
+          <path d={`M ${L.plant.x + L.plant.w} 118 L ${L.act.x} 118`} fill="none" stroke={COL.cyan} strokeWidth="1.8" markerEnd="url(#loopArrC)" />
           <LoopLiveBox
-            x={764}
+            x={L.act.x}
             y={82}
-            w={114}
+            w={L.act.w}
             h={72}
             stroke={COL.cyan}
             title={t("actual")}
@@ -730,11 +903,21 @@ export function Loop({
             mark="struct"
             {...hit("act")}
           />
-          <text x={821} y={168} textAnchor="middle" fill={COL.cyan} fontSize="10">
+          <text x={actCx} y={168} textAnchor="middle" fill={COL.cyan} fontSize="10">
             {w.actName}
           </text>
         </svg>
       </div>
+      {filterPick ? (
+        <div className="loop-filter" onClick={(e) => e.stopPropagation()}>
+          <FilterView spec={filterPick.spec} title={filterPick.title} accent={FILT} />
+          <div className="loop-xgain">
+            {knobGains.map((g) => (
+              <GainRow key={g.key} gain={g} node={node} axis={axis} />
+            ))}
+          </div>
+        </div>
+      ) : null}
       <SchemeKey />
       {!compact ? (
       <div className="loop-rest">
@@ -771,12 +954,14 @@ export function Loop({
           </div>
         ))}
       </div>
-      <SchemeKnobs
-        node={pick === "notch" ? { ...node, param: "INS_HNTCH_*" } : node}
-        axis={axis}
-        gains={knobGains}
-        picked={pick}
-      />
+      {filterPick ? null : (
+        <SchemeKnobs
+          node={pick === "notch" ? { ...node, param: "INS_HNTCH_*" } : node}
+          axis={axis}
+          gains={knobGains}
+          picked={pick}
+        />
+      )}
       <p className="loop-cap">{cap}</p>
       </div>
       ) : null}

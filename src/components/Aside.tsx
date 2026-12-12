@@ -21,7 +21,9 @@ import { Craft, camStickAxis, type CraftImu } from "./Craft";
 type Feel = { kind: string; title: string; hint: string; axis?: Axis };
 
 const PRESET = {
-  wool: { p: 0.027, i: 0.015, d: 0.0036 },
+  // Sluggish (2026-12-09): P×0.2 still tracked on the SITL quad (roll reached 90% in 0.72 s against 0.55 s);
+  // at about 1/20 the actual rate peaks at half the desired and the return to level is slow, visibly.
+  wool: { p: 0.006, i: 0.004, d: 0.0005 },
   stock: { p: 0.135, i: 0.135, d: 0.0036, tc: 0.1, acc: 1100, rmax: 0 },
   hot: { p: 0.675, i: 0.135, d: 0.0036 },
 };
@@ -200,19 +202,19 @@ function nextFeel(s: Sample, ax: Axis, vehicle: "copter" | "plane"): Feel {
   if (!Number.isNaN(g) && g < 0.1) {
     return {
       kind: "wool",
-      title: "Wool",
+      title: "Sluggish",
       axis: ax,
       hint: moving
         ? "Act lags Tar. P and I are small: there is error, little rate."
         : ax === "yaw"
           ? "Yaw P is small. Left stick — a slow turn."
-          : "P×0.2 and I are cut. Quiet in hover; {stick} stick — slow return (wool).",
+          : "P and I are cut to about 1/20. Quiet in hover; {stick} stick — slow return (sluggish).",
     };
   }
   if (!Number.isNaN(g) && g >= 0.4) {
     return {
       kind: "hot",
-      title: ringing ? "Harsh / ringing" : "Sharp",
+      title: ringing ? "Overshoot / ringing" : "Overshoot",
       axis: ax,
       hint: ringing || moving
         ? "Act chases Tar. P is large — expect overshoot or ringing."
@@ -220,9 +222,10 @@ function nextFeel(s: Sample, ax: Axis, vehicle: "copter" | "plane"): Feel {
     };
   }
   if (moving) {
+    // The preset stays named while the stick moves, so Stock reads next to Sluggish and Overshoot.
     return {
       kind: "ok",
-      title: "Maneuver",
+      title: Number.isNaN(g) ? "Maneuver" : "Stock",
       hint:
         ax === "yaw"
           ? "Yaw stick is rate. Watch whether amber and cyan match on the lower plot."
@@ -602,9 +605,9 @@ function PresetBar({ alive, onPick }: { alive: boolean; onPick: (name: "wool" | 
   }
   return (
     <div className="btns">
-      <button disabled={!alive} className={p < 0.1 ? "cyan on" : "cyan"} onClick={() => click("wool")}>{t("Wool")}</button>
+      <button disabled={!alive} className={p < 0.1 ? "cyan on" : "cyan"} onClick={() => click("wool")}>{t("Sluggish")}</button>
       <button disabled={!alive} className={p >= 0.1 && p < 0.4 ? "on" : ""} onClick={() => click("stock")}>{t("Stock")}</button>
-      <button disabled={!alive} className={p >= 0.4 ? "hot on" : "hot"} onClick={() => click("hot")}>{t("Sharp")}</button>
+      <button disabled={!alive} className={p >= 0.4 ? "hot on" : "hot"} onClick={() => click("hot")}>{t("Overshoot")}</button>
     </div>
   );
 }
@@ -799,9 +802,9 @@ export function Aside({
         "cmd",
       );
     } else if (name === "wool") {
-      addLog(t("Wool · P {p} I {i} D {d}", { p: pset.p, i: pset.i, d: pset.d }), "cmd");
+      addLog(t("Sluggish · P {p} I {i} D {d}", { p: pset.p, i: pset.i, d: pset.d }), "cmd");
     } else {
-      addLog(t("Sharp · P {p} I {i} D {d}", { p: pset.p, i: pset.i, d: pset.d }), "cmd");
+      addLog(t("Overshoot · P {p} I {i} D {d}", { p: pset.p, i: pset.i, d: pset.d }), "cmd");
     }
     onSel("atc_rat");
   }
