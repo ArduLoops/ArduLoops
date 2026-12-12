@@ -2483,6 +2483,36 @@ mod tests {
     const BAT: (&str, &str) = ("QBfffffcfBBB", "TimeUS,Inst,Volt,VoltR,Curr,CurrTot,EnrgTot,Temp,Res,RemPct,H,SH");
 
     #[test]
+    fn audit_judges_a_log_that_starts_armed() {
+        // A log file that a long flight rotated: no arm record, only the disarm at 10 s. ArduPilot
+        // logs arming when it changes, so the vehicle was armed from the first record. A 3S pack
+        // at 10.5 V resting sags 3 V: 1.0 V per cell, not 1.5 on 2S.
+        let mut head = Vec::new();
+        push_fmt(&mut head, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+        push_fmt(&mut head, EV_FMT.0, EV_FMT.1, EV_FMT.2, EV_FMT.3);
+        push_fmt(&mut head, 21, "VIBE", "QBfffI", "TimeUS,IMU,VibeX,VibeY,VibeZ,Clip");
+        push_fmt(&mut head, 23, "BAT", BAT.0, BAT.1);
+        let mut rows = Vec::new();
+        for i in 0..100u64 {
+            let us = i * 100_000 + 1;
+            rows.push(row_at(us, 21, "QBfffI", &[us as f64, 0.0, 70.0, 10.0, 10.0, 0.0]));
+            let volt = if (3_000_000..6_000_000).contains(&us) { 7.5 } else { 10.4 };
+            rows.push(row_at(us, 23, BAT.0, &[us as f64, 0.0, volt, 10.5, 10.0, 0.0, 0.0, 25.0, 0.01, 80.0, 1.0, 0.0]));
+        }
+        let mut disarm = Vec::new();
+        arm_row(&mut disarm, 10_000_000, 0);
+        push_row(&mut disarm, EV_FMT.0, EV_FMT.2, &[10_000_000.0, 11.0]);
+        rows.push((10_000_000, disarm));
+        let res = audit_bytes(&assemble(head, Vec::new(), rows));
+        assert_eq!(res["flight"]["phases"], json!("armed"), "{}", res["flight"]);
+        assert_eq!(res["flight"]["in_air_s"], json!(10.0), "{}", res["flight"]);
+        assert_eq!(res["health"]["categories"]["vibrations"]["status"], json!("FAIL"), "{res}");
+        assert_eq!(res["power"]["batteries"][0]["cells_estimated"], json!(3), "{}", res["power"]);
+        let messages = issue_messages(&res);
+        assert!(messages.iter().any(|m| m.starts_with("Battery 1 sagged 1.00 V per cell at its peak load (3.00 V on 3S")), "{messages:?}");
+    }
+
+    #[test]
     fn audit_reads_battery_sag_and_c_rate_from_the_autopilots_own_estimate() {
         // Armed from 1 s to 13 s, no land detector: armed time is the flight. Battery 1 is a 4S
         // pack with 60 mΩ; 40 A for 2 s sags it 2.4 V, 0.6 V per cell, and is 40C of 1000 mAh.

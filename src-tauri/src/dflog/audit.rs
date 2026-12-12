@@ -47,8 +47,9 @@ const POWER_OVERCURRENT: u64 = 8 | 16;
 const SAG_WARN_PER_CELL: f64 = 0.5;
 const SAG_CRIT_PER_CELL: f64 = 1.0;
 const C_RATE_WARN: f64 = 30.0;
-/// A full LiPo cell, for the cell count when the log does not give it.
-const LIPO_FULL_V: f64 = 4.2;
+/// The highest voltage of a charged cell (high-voltage LiPo). The cell count is at least the
+/// resting voltage over this: a 10.5 V pack cannot be 2S.
+const CELL_MAX_V: f64 = 4.35;
 /// GPS HDop is judged on its median over 2 s, as FlightMD does, so one sample is not the level.
 const HDOP_HELD_US: u64 = 2_000_000;
 
@@ -222,13 +223,23 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // is judged as a whole.
     let mut has_arming = false;
     let mut first_land_event: Option<bool> = None;
+    // true when the first arming record is an arm, false when it is a disarm.
+    let mut first_arm_event: Option<bool> = None;
     let mut incomplete = false;
     walk_only(bytes, &formats, &["ARM", "EV"], |fmt, _, values| {
         if fmt.name == "ARM" {
-            has_arming |= field_u64(fmt, values, "ArmState").is_some();
+            if let Some(state) = field_u64(fmt, values, "ArmState") {
+                has_arming = true;
+                first_arm_event.get_or_insert(state == 1);
+            }
         } else {
             match field_u64(fmt, values, "Id") {
-                Some(10 | 11 | 15) => has_arming = true,
+                Some(id @ (10 | 11 | 15)) => {
+                    has_arming = true;
+                    if id != 15 {
+                        first_arm_event.get_or_insert(id == 10);
+                    }
+                }
                 Some(EV_LAND_COMPLETE) if first_land_event.is_none() => first_land_event = Some(true),
                 Some(EV_NOT_LANDED) if first_land_event.is_none() => first_land_event = Some(false),
                 _ => {}
@@ -248,7 +259,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut parms: BTreeMap<String, f64> = BTreeMap::new();
     let mut messages: Vec<String> = Vec::new();
 
-    // Arming state tracking
+    // Arming state tracking. ArduPilot logs arming only when it changes: a log whose first record
+    // of it is a disarm started while the vehicle was armed, for example a log file that a long
+    // flight rotated.
+    let armed_from_start = first_arm_event == Some(false);
     let mut is_armed = false;
     let mut first_armed_us = 0u64;
     let mut last_disarmed_us = 0u64;
@@ -341,6 +355,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
         let us = time_us(fmt, values).unwrap_or(0);
         last_us = last_us.max(us);
+        if armed_from_start && first_armed_us == 0 && us > 0 {
+            is_armed = true;
+            first_armed_us = us;
+            last_armed_start_us = us;
+            if in_air(true, landed) {
+                in_air_since = Some(us);
+            }
+        }
         let flying = in_air(is_armed, landed);
         let armed_or_unknown = is_armed || !has_arming;
 
@@ -879,7 +901,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut battery_report = Vec::new();
     for (&inst, bat) in &batteries {
         let prefix = batt_prefix(inst);
-        let cells = ((bat.max_rest_v / LIPO_FULL_V).round() as u32).max(1);
+        let cells = ((bat.max_rest_v / CELL_MAX_V).ceil() as u32).max(1);
         let sag = sustained_peak(&bat.sag, 1_000_000);
         let peak_current = sustained_peak(&bat.current, 1_000_000);
         let capacity = parms.get(&format!("{prefix}CAPACITY")).copied().filter(|c| *c > 0.0);
@@ -1440,7 +1462,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "Vibration is the 95th percentile of VIBE's worst axis per IMU against ArduPilot's 30 and 60 m/s²; clips are the rise of each IMU's VIBE clip counter in flight, a warning from 100. ",
             "The EKF innovation rule reads XKF4 (NKF4 with AHRS_EKF_TYPE 2) of the primary core: SV, SP, SH and SM are square roots of the test ratios, above 1.0 the measurement is rejected, and a rejection held for 1 s is a warning, a shorter one info. ",
             "The board voltage counts armed time without USB power (POWR.Flags), against BRD_VBUS_MIN (4.3 V by default) to 5.8 V, the range ArduPilot's arming check accepts. ",
-            "power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.2 V, rounded; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. ",
+            "power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.35 V, rounded up; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. ",
             "navigation.armed_max_gps_hdop is the highest HDop median over 2 s with a 3D fix. ",
             "Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. ",
             "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. ",
