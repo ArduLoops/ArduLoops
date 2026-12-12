@@ -22,3 +22,4 @@ release/google-play/
 
 # Evals: logs on this computer
 eval/logs.local.json
+eval/logs/corpus.local.json

@@ -1,0 +1,981 @@
+{
+  "audit": {
+    "flight": {
+      "armed_detected": true,
+      "armed_duration_s": 84.1,
+      "first_armed_us": 42534646,
+      "in_air_s": 80.2,
+      "last_disarmed_us": 126589344,
+      "phases": "armed_and_land_detector"
+    },
+    "hardware": {
+      "board_type": 0,
+      "firmware": "ArduCopter V4.8.0-dev (9165d224)",
+      "frame": "Frame: QUAD/X",
+      "imu": [
+        {
+          "accel_calibration": "ok",
+          "accel_unhealthy_records": 0,
+          "gyro_unhealthy_records": 0,
+          "imu": 1,
+          "temp_cal": [],
+          "temp_cal_range_c": null,
+          "temp_max_c": null,
+          "temp_min_c": null
+        },
+        {
+          "accel_calibration": "ok",
+          "accel_unhealthy_records": 0,
+          "gyro_unhealthy_records": 0,
+          "imu": 2,
+          "temp_cal": [],
+          "temp_cal_range_c": null,
+          "temp_max_c": null,
+          "temp_min_c": null
+        }
+      ],
+      "servo_motors": [
+        {
+          "channel": 1,
+          "motor": 1
+        },
+        {
+          "channel": 2,
+          "motor": 2
+        },
+        {
+          "channel": 3,
+          "motor": 3
+        },
+        {
+          "channel": 4,
+          "motor": 4
+        }
+      ]
+    },
+    "health": {
+      "categories": {
+        "crash": {
+          "status": "NOT_ASSESSED",
+          "summary": "No crash logged"
+        },
+        "ekf": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "gps": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "motors": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "power": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "safety_params": {
+          "status": "WARN",
+          "summary": "Low battery failsafe action is disabled (BATT_FS_LOW_ACT = 0)."
+        },
+        "vibrations": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        }
+      },
+      "score": null,
+      "status": "NOT_ASSESSED"
+    },
+    "key_intervals": {
+      "ekf_spike": {
+        "end_us": 51297340,
+        "max_ratio": null,
+        "start_us": 45297340
+      }
+    },
+    "modes": [
+      {
+        "mode": "GUIDED",
+        "time_us": 10501631
+      },
+      {
+        "mode": "ALT_HOLD",
+        "time_us": 52942148
+      },
+      {
+        "mode": "LAND",
+        "time_us": 99536836
+      }
+    ],
+    "motors": {
+      "first_saturation_us": null,
+      "hover_throttle_pct": 0.0,
+      "saturation_count": 0
+    },
+    "navigation": {
+      "armed_max_gps_hdop": 0.0,
+      "armed_min_fix_type": null,
+      "armed_min_gps_sats": null,
+      "ekf_errors": 0,
+      "ekf_failsafes": 0,
+      "ekf_gps_glitching_records": 0,
+      "ekf_lane_switches": [],
+      "ekf_longest_rejection_s": null,
+      "ekf_rejected_records": 0,
+      "ekf_source": null,
+      "ekf_yaw_alignments": 2,
+      "ekf_yaw_resets": 1,
+      "gps_glitches": 0,
+      "max_ekf_ratio": 0.0,
+      "max_ekf_variance": {
+        "height": 0.0,
+        "magnetometer": 0.0,
+        "position": 0.0,
+        "velocity": 0.0
+      },
+      "overall_min_fix_type": null
+    },
+    "note": "verdict.issues lists each rule that fired, with the number that fired it. A rule that did not fire is not in the list. flight.phases says which time the rules read. armed_and_land_detector: armed time between ArduCopter's NotLanded and LandComplete events (flight.in_air_s); armed: armed time, for a log without those events; whole_log: a log with no arming. Vibration, clipping, battery, GPS and motor rules read that in-air time; board voltage, EKF and IMU rules read armed time. The navigation fields named armed_ read the in-air time too. A check with no records in its time has nothing to assess: its status in health.categories is NOT_ASSESSED, and a null value in power or navigation is that case. When no flight check could be assessed, health.score and verdict.safe_to_fly are null and health.status is NOT_ASSESSED. health.score starts at 100 and loses 30 for each critical issue and 10 for each warning; an info issue costs nothing and leaves its category PASS. It counts the rules that fired. It does not weigh them, and it is not a measurement. health.status is PASS from 85, WARN from 60, and FAIL below that, when a crash was logged, or when attitude control was lost. Vibration is the 95th percentile of VIBE's worst axis per IMU against ArduPilot's 30 and 60 m/s²; clips are the rise of each IMU's VIBE clip counter in flight, a warning from 100. The EKF innovation rule reads XKF4 (NKF4 with AHRS_EKF_TYPE 2) of the primary core: SV, SP, SH and SM are square roots of the test ratios, above 1.0 the measurement is rejected, and a rejection held for 1 s is a warning, a shorter one info. The board voltage counts armed time without USB power (POWR.Flags), against BRD_VBUS_MIN (4.3 V by default) to 5.8 V, the range ArduPilot's arming check accepts. power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.35 V, rounded up; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. navigation.armed_max_gps_hdop is the highest HDop median over 2 s with a 3D fix. Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. hardware.imu is per IMU instance: accel_calibration is none (offsets all 0, as ArduPilot's pre-arm check reads it), out_of_range (outside what ArduPilot's accelerometer calibration accepts) or ok; temp_cal names the sensors whose temperature correction is enabled; temperatures and unhealthy records count armed time only, or the whole log when it has no arming. key_intervals are the moments around the worst value of each kind, for a chart.",
+    "ok": true,
+    "power": {
+      "batteries": [],
+      "battery_max_curr": 0.0,
+      "battery_min_volt": null,
+      "battery_min_volt_armed": null,
+      "overcurrent_records": 0,
+      "status": "not measured",
+      "vcc_max": null,
+      "vcc_min": null,
+      "vcc_ripple": null
+    },
+    "recent_errors": [],
+    "recent_events": [
+      {
+        "id": 25,
+        "name": "SetHome",
+        "time_us": 20021988
+      },
+      {
+        "id": 10,
+        "name": "Armed",
+        "time_us": 42534646
+      },
+      {
+        "id": 15,
+        "name": "AutoArmed",
+        "time_us": 43636705
+      },
+      {
+        "id": 57,
+        "name": "MotorsInterlockEnabled",
+        "time_us": 44537178
+      },
+      {
+        "id": 28,
+        "name": "NotLanded",
+        "time_us": 45849153
+      },
+      {
+        "id": 62,
+        "name": "EKFYawReset",
+        "time_us": 48297340
+      },
+      {
+        "id": 17,
+        "name": "LandCompleteMaybe",
+        "time_us": 125279035
+      },
+      {
+        "id": 18,
+        "name": "LandComplete",
+        "time_us": 126082047
+      },
+      {
+        "id": 11,
+        "name": "Disarmed",
+        "time_us": 126589344
+      },
+      {
+        "id": 56,
+        "name": "MotorsInterlockDisabled",
+        "time_us": 126591843
+      }
+    ],
+    "suggested_chart": null,
+    "verdict": {
+      "health_score": null,
+      "health_status": "NOT_ASSESSED",
+      "issues": [
+        {
+          "category": "safety",
+          "message": "Low battery failsafe action is disabled (BATT_FS_LOW_ACT = 0).",
+          "recommendation": "Autopilot will not automatically RTL or Land when battery depletes. Configure a non-zero failsafe action.",
+          "severity": "warning"
+        }
+      ],
+      "issues_count": 1,
+      "safe_to_fly": null
+    },
+    "vibrations": {
+      "clips_in_flight": [],
+      "p95_per_imu": [],
+      "status": "not measured",
+      "vibe_x_max": 0.0,
+      "vibe_y_max": 0.0,
+      "vibe_z_max": 0.0
+    }
+  },
+  "filter_review": {
+    "error": "No gyro vibration data found in log. Enable batch logging (INS_LOG_BAT_OPT=1 or 2) or ensure RATE/FTN1 messages are recorded.",
+    "ok": false
+  },
+  "magfit": {
+    "error": "No GPS or origin coordinates found in log to calculate Earth magnetic field. Provide manual 'lat' and 'lon' coordinates (in degrees) for the flight location.",
+    "ok": false
+  },
+  "motor_balance": {
+    "error": "Insufficient armed in-flight motor output samples in selected interval.",
+    "ok": false
+  },
+  "pid_review_pitch": {
+    "actual": "Act",
+    "axis": "pitch",
+    "best_step_interval": null,
+    "controller": "copter",
+    "current_params": {
+      "ATC_RAT_PIT_D": 0.003599999938160181,
+      "ATC_RAT_PIT_D_FF": 0.0,
+      "ATC_RAT_PIT_FF": 0.0,
+      "ATC_RAT_PIT_I": 0.13500000536441803,
+      "ATC_RAT_PIT_P": 0.13500000536441803
+    },
+    "diagnosis": [
+      "The pitch rate loop is underdamped: overshoot 30.9%, phase margin 24.0°."
+    ],
+    "frequency_response": [
+      {
+        "coherence": 1.0,
+        "gain_db": -0.2,
+        "hz": 0.8,
+        "measured": true,
+        "phase_deg": -4.9
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.4,
+        "hz": 1.6,
+        "measured": true,
+        "phase_deg": -8.7
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.6,
+        "hz": 2.3,
+        "measured": true,
+        "phase_deg": -11.8
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.9,
+        "hz": 3.1,
+        "measured": true,
+        "phase_deg": -14.3
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.0,
+        "hz": 3.9,
+        "measured": true,
+        "phase_deg": -16.5
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.1,
+        "hz": 4.7,
+        "measured": true,
+        "phase_deg": -18.5
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.1,
+        "hz": 5.7,
+        "measured": true,
+        "phase_deg": -20.4
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.0,
+        "hz": 7.2,
+        "measured": true,
+        "phase_deg": -23.4
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.6,
+        "hz": 9.4,
+        "measured": true,
+        "phase_deg": -28.3
+      },
+      {
+        "coherence": 0.99,
+        "gain_db": 0.5,
+        "hz": 11.9,
+        "measured": true,
+        "phase_deg": -34.5
+      },
+      {
+        "coherence": 0.97,
+        "gain_db": 2.4,
+        "hz": 15.2,
+        "measured": true,
+        "phase_deg": -48.1
+      },
+      {
+        "coherence": 0.86,
+        "gain_db": 8.4,
+        "hz": 19.9,
+        "measured": true,
+        "phase_deg": -84.5
+      },
+      {
+        "coherence": 0.47,
+        "gain_db": 1.7,
+        "hz": 26.2,
+        "measured": true,
+        "phase_deg": -195.6
+      },
+      {
+        "coherence": 0.15,
+        "gain_db": -9.0,
+        "hz": 34.2,
+        "measured": true,
+        "phase_deg": -233.0
+      },
+      {
+        "coherence": 0.01,
+        "gain_db": -18.3,
+        "hz": 43.6,
+        "measured": false,
+        "phase_deg": -310.3
+      }
+    ],
+    "key_intervals": {},
+    "logging": {
+      "LOG_BACKEND_TYPE": 1.0,
+      "LOG_BITMASK": 4103.0,
+      "LOG_BLK_RATEMAX": 0.0,
+      "LOG_FILE_RATEMAX": 100.0,
+      "attitude_fast": true,
+      "attitude_med": true,
+      "bits_set": [
+        0,
+        1,
+        2,
+        12
+      ],
+      "docs": {
+        "LOG_BITMASK": "https://ardupilot.org/copter/docs/parameters.html#log-bitmask",
+        "rates": "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/Copter.cpp"
+      },
+      "firmware": "ArduCopter V4.8.0-dev (9165d224)",
+      "gaps": 0,
+      "longest_unbroken_s": 121.5,
+      "pid": true
+    },
+    "margins_unavailable": null,
+    "measured_to_hz": 34.2,
+    "metrics": {
+      "bandwidth_hz": 30.5,
+      "gain_crossover_hz": 19.4,
+      "gain_margin_db": 3.8,
+      "low_gain_db": -0.3,
+      "overshoot_pct": 30.9,
+      "peak_gain_db": 9.9,
+      "peak_hz": 22.9,
+      "phase_crossover_hz": 24.7,
+      "phase_margin_deg": 24.0,
+      "rise_time_ms": 13.1,
+      "sensitivity_peak_db": 11.9,
+      "sensitivity_peak_hz": 22.9,
+      "settling_time_ms": 169.9,
+      "tracking_lag_ms": 40.0
+    },
+    "not_measured": null,
+    "note": "step_response and frequency_response are one estimate of how actual followed target, averaged over every window of the interval. They describe the loop as it flew in this interval. reference is the ATT desired angle the estimate is tied to: only motion that was asked for counts, and wind or vibration does not. With reference null the target itself is used, and a target that mostly reacted to the vehicle is rejected. not_measured, when set, says why this interval holds no response; every number below it is then null, and it is not a finding about the tune. step_response.points is the response to a unit step of the target: 1 is the target. overshoot_pct is the peak above the target, rise_time_ms is from 0.1 to 0.9, and settling_time_ms is when the curve stays within 0.1 of the target; steady_state is where it sits at the end of the curve. windows of windows_total entered the estimate: a window where the target barely moved is left out. spread is the standard error of the curve, in units of the step, from leaving out one block of the flight at a time. Above 0.05, or null, or with steady_state more than 0.2 from the target, the curve is not established and proposed_params stays empty. The slow end of the curve is the part a gust bends first: a steady_state below 1 in a flight with little stick motion is not a finding about the I gain. measured_to_hz is how high the estimate is a measurement. Detail faster than that is not measured. gain_db is 0 where actual equals target. A frequency_response row with measured false is not a measurement. phase_margin_deg, gain_margin_db, and sensitivity_peak_db are of the open loop L = T/(1-T). That holds when the pair is Tar and Act of the PID message and the feed-forward gains are zero; margins_unavailable names the condition that failed. A null field was not measured. It is not zero. current_params are the gains recorded in the log for this loop; proposed_params is empty when no measured number supports a change, which means this tool found no defect in current_params. logging is the log's own logging setup: firmware is the firmware that wrote it, and sample_hz the rate the source message was written at. attitude_fast, attitude_med, pid, and attitude_fullrate read LOG_BITMASK with the bit numbers of ArduPilot 4.x: bits 0, 1, and 12 on ArduCopter, bits 0, 1, and 20 on ArduPlane. For another firmware the bit list at docs.LOG_BITMASK is the reference, and bits_set is the raw value. In the ArduPilot 4.x source (docs.rates), ArduCopter writes RATE and PIDR, PIDP, PIDY at the main loop rate with bit 0, and at 10 Hz with only bit 1; the PID messages also need bit 12. ArduPlane writes its rate loops at the main loop rate with bit 20, at 25 Hz with bit 0, and at 10 Hz with bit 1. A non-zero LOG_FILE_RATEMAX, or LOG_BLK_RATEMAX on block flash (LOG_BACKEND_TYPE 4), caps the rate of each message. gaps counts breaks in the source message longer than five sample periods, and longest_unbroken_s is the longest stretch without one. A logger that does not keep up writes gaps, not a slower rate; with many gaps, few windows enter the estimate, and not_measured then says more about the log than about the flight. An oscillation in diagnosis held for at least 0.5 s at one frequency. system_id_runs are the ArduCopter System ID chirps in the whole log, each with the axis it excited and its TimeUS bounds (end_us null when the log ends during the run). An interval bounded to one run holds that axis's excitation without the rest of the flight.",
+    "ok": true,
+    "proposed_params": {
+      "ATC_RAT_PIT_P": 0.1148
+    },
+    "recommendations": [
+      "Reduce ATC_RAT_PIT_P from 0.1350 to 0.1148."
+    ],
+    "reference": null,
+    "sample_hz": 100.0,
+    "samples_analyzed": 12152,
+    "source": "PIDP",
+    "step_maneuvers_detected": 0,
+    "step_response": {
+      "overshoot_pct": 30.9,
+      "peak": 1.309,
+      "peak_time_ms": 20.0,
+      "points": [
+        {
+          "t_ms": 0.0,
+          "value": 0.045
+        },
+        {
+          "t_ms": 20.0,
+          "value": 1.309
+        },
+        {
+          "t_ms": 40.0,
+          "value": 0.69
+        },
+        {
+          "t_ms": 60.0,
+          "value": 1.022
+        },
+        {
+          "t_ms": 80.0,
+          "value": 1.025
+        },
+        {
+          "t_ms": 100.0,
+          "value": 0.881
+        },
+        {
+          "t_ms": 120.0,
+          "value": 1.136
+        },
+        {
+          "t_ms": 139.9,
+          "value": 0.885
+        },
+        {
+          "t_ms": 159.9,
+          "value": 1.113
+        },
+        {
+          "t_ms": 179.9,
+          "value": 0.946
+        },
+        {
+          "t_ms": 199.9,
+          "value": 1.064
+        },
+        {
+          "t_ms": 219.9,
+          "value": 0.997
+        },
+        {
+          "t_ms": 239.9,
+          "value": 1.028
+        },
+        {
+          "t_ms": 259.9,
+          "value": 1.036
+        },
+        {
+          "t_ms": 279.9,
+          "value": 1.005
+        },
+        {
+          "t_ms": 299.9,
+          "value": 1.049
+        },
+        {
+          "t_ms": 319.9,
+          "value": 1.012
+        },
+        {
+          "t_ms": 339.9,
+          "value": 1.039
+        },
+        {
+          "t_ms": 359.9,
+          "value": 1.03
+        },
+        {
+          "t_ms": 379.8,
+          "value": 1.031
+        },
+        {
+          "t_ms": 399.8,
+          "value": 1.027
+        },
+        {
+          "t_ms": 419.8,
+          "value": 1.04
+        },
+        {
+          "t_ms": 439.8,
+          "value": 1.038
+        },
+        {
+          "t_ms": 459.8,
+          "value": 1.019
+        },
+        {
+          "t_ms": 479.8,
+          "value": 1.072
+        },
+        {
+          "t_ms": 499.8,
+          "value": 1.001
+        }
+      ],
+      "rise_time_ms": 13.1,
+      "settling_time_ms": 169.9,
+      "spread": 0.024,
+      "steady_state": 1.035,
+      "t50_ms": 7.9
+    },
+    "step_response_unavailable": null,
+    "suggested_chart": {
+      "axes": [
+        {
+          "label": "rate",
+          "lines": [
+            {
+              "field": "Tar",
+              "message": "PIDP",
+              "name": "Desired"
+            },
+            {
+              "field": "Act",
+              "message": "PIDP",
+              "name": "Actual"
+            }
+          ]
+        }
+      ],
+      "end_us": 15501631,
+      "start_us": 10501631,
+      "title": "PITCH Tracking Rate"
+    },
+    "system_id_runs": [],
+    "target": "Tar",
+    "target_rms": 0.683,
+    "window_s": 2.559,
+    "windows": 12,
+    "windows_total": 93
+  },
+  "pid_review_roll": {
+    "actual": "Act",
+    "axis": "roll",
+    "best_step_interval": null,
+    "controller": "copter",
+    "current_params": {
+      "ATC_RAT_RLL_D": 0.003599999938160181,
+      "ATC_RAT_RLL_D_FF": 0.0,
+      "ATC_RAT_RLL_FF": 0.0,
+      "ATC_RAT_RLL_I": 0.13500000536441803,
+      "ATC_RAT_RLL_P": 0.13500000536441803
+    },
+    "diagnosis": [
+      "The roll step response is not established (standard error not measured: too few windows, ends at 1.08 of the target), so no gain change follows from its overshoot of 30.5%."
+    ],
+    "frequency_response": [
+      {
+        "coherence": 1.0,
+        "gain_db": -0.3,
+        "hz": 0.8,
+        "measured": true,
+        "phase_deg": -5.1
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.5,
+        "hz": 1.6,
+        "measured": true,
+        "phase_deg": -8.6
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.6,
+        "hz": 2.3,
+        "measured": true,
+        "phase_deg": -10.9
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -0.9,
+        "hz": 3.1,
+        "measured": true,
+        "phase_deg": -14.1
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.0,
+        "hz": 3.9,
+        "measured": true,
+        "phase_deg": -16.4
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.1,
+        "hz": 4.7,
+        "measured": true,
+        "phase_deg": -18.0
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.1,
+        "hz": 5.7,
+        "measured": true,
+        "phase_deg": -20.1
+      },
+      {
+        "coherence": 1.0,
+        "gain_db": -1.2,
+        "hz": 7.2,
+        "measured": true,
+        "phase_deg": -23.2
+      },
+      {
+        "coherence": 0.99,
+        "gain_db": -0.9,
+        "hz": 9.4,
+        "measured": true,
+        "phase_deg": -28.5
+      },
+      {
+        "coherence": 0.99,
+        "gain_db": 0.5,
+        "hz": 11.9,
+        "measured": true,
+        "phase_deg": -35.0
+      },
+      {
+        "coherence": 0.96,
+        "gain_db": 2.3,
+        "hz": 15.2,
+        "measured": true,
+        "phase_deg": -46.6
+      },
+      {
+        "coherence": 0.83,
+        "gain_db": 8.0,
+        "hz": 19.9,
+        "measured": true,
+        "phase_deg": -77.9
+      },
+      {
+        "coherence": 0.23,
+        "gain_db": -0.3,
+        "hz": 26.2,
+        "measured": true,
+        "phase_deg": -188.4
+      },
+      {
+        "coherence": 0.02,
+        "gain_db": -14.3,
+        "hz": 34.2,
+        "measured": false,
+        "phase_deg": -236.8
+      },
+      {
+        "coherence": 0.2,
+        "gain_db": -2.2,
+        "hz": 43.6,
+        "measured": false,
+        "phase_deg": -361.2
+      }
+    ],
+    "key_intervals": {},
+    "logging": {
+      "LOG_BACKEND_TYPE": 1.0,
+      "LOG_BITMASK": 4103.0,
+      "LOG_BLK_RATEMAX": 0.0,
+      "LOG_FILE_RATEMAX": 100.0,
+      "attitude_fast": true,
+      "attitude_med": true,
+      "bits_set": [
+        0,
+        1,
+        2,
+        12
+      ],
+      "docs": {
+        "LOG_BITMASK": "https://ardupilot.org/copter/docs/parameters.html#log-bitmask",
+        "rates": "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/Copter.cpp"
+      },
+      "firmware": "ArduCopter V4.8.0-dev (9165d224)",
+      "gaps": 0,
+      "longest_unbroken_s": 121.5,
+      "pid": true
+    },
+    "margins_unavailable": null,
+    "measured_to_hz": 26.2,
+    "metrics": {
+      "bandwidth_hz": null,
+      "gain_crossover_hz": 20.0,
+      "gain_margin_db": null,
+      "low_gain_db": -0.4,
+      "overshoot_pct": 30.5,
+      "peak_gain_db": 8.0,
+      "peak_hz": 19.9,
+      "phase_crossover_hz": null,
+      "phase_margin_deg": 22.7,
+      "rise_time_ms": 12.4,
+      "sensitivity_peak_db": 10.3,
+      "sensitivity_peak_hz": 22.9,
+      "settling_time_ms": null,
+      "tracking_lag_ms": 50.0
+    },
+    "not_measured": null,
+    "note": "step_response and frequency_response are one estimate of how actual followed target, averaged over every window of the interval. They describe the loop as it flew in this interval. reference is the ATT desired angle the estimate is tied to: only motion that was asked for counts, and wind or vibration does not. With reference null the target itself is used, and a target that mostly reacted to the vehicle is rejected. not_measured, when set, says why this interval holds no response; every number below it is then null, and it is not a finding about the tune. step_response.points is the response to a unit step of the target: 1 is the target. overshoot_pct is the peak above the target, rise_time_ms is from 0.1 to 0.9, and settling_time_ms is when the curve stays within 0.1 of the target; steady_state is where it sits at the end of the curve. windows of windows_total entered the estimate: a window where the target barely moved is left out. spread is the standard error of the curve, in units of the step, from leaving out one block of the flight at a time. Above 0.05, or null, or with steady_state more than 0.2 from the target, the curve is not established and proposed_params stays empty. The slow end of the curve is the part a gust bends first: a steady_state below 1 in a flight with little stick motion is not a finding about the I gain. measured_to_hz is how high the estimate is a measurement. Detail faster than that is not measured. gain_db is 0 where actual equals target. A frequency_response row with measured false is not a measurement. phase_margin_deg, gain_margin_db, and sensitivity_peak_db are of the open loop L = T/(1-T). That holds when the pair is Tar and Act of the PID message and the feed-forward gains are zero; margins_unavailable names the condition that failed. A null field was not measured. It is not zero. current_params are the gains recorded in the log for this loop; proposed_params is empty when no measured number supports a change, which means this tool found no defect in current_params. logging is the log's own logging setup: firmware is the firmware that wrote it, and sample_hz the rate the source message was written at. attitude_fast, attitude_med, pid, and attitude_fullrate read LOG_BITMASK with the bit numbers of ArduPilot 4.x: bits 0, 1, and 12 on ArduCopter, bits 0, 1, and 20 on ArduPlane. For another firmware the bit list at docs.LOG_BITMASK is the reference, and bits_set is the raw value. In the ArduPilot 4.x source (docs.rates), ArduCopter writes RATE and PIDR, PIDP, PIDY at the main loop rate with bit 0, and at 10 Hz with only bit 1; the PID messages also need bit 12. ArduPlane writes its rate loops at the main loop rate with bit 20, at 25 Hz with bit 0, and at 10 Hz with bit 1. A non-zero LOG_FILE_RATEMAX, or LOG_BLK_RATEMAX on block flash (LOG_BACKEND_TYPE 4), caps the rate of each message. gaps counts breaks in the source message longer than five sample periods, and longest_unbroken_s is the longest stretch without one. A logger that does not keep up writes gaps, not a slower rate; with many gaps, few windows enter the estimate, and not_measured then says more about the log than about the flight. An oscillation in diagnosis held for at least 0.5 s at one frequency. system_id_runs are the ArduCopter System ID chirps in the whole log, each with the axis it excited and its TimeUS bounds (end_us null when the log ends during the run). An interval bounded to one run holds that axis's excitation without the rest of the flight.",
+    "ok": true,
+    "proposed_params": {},
+    "recommendations": [],
+    "reference": null,
+    "sample_hz": 100.0,
+    "samples_analyzed": 12152,
+    "source": "PIDR",
+    "step_maneuvers_detected": 0,
+    "step_response": {
+      "overshoot_pct": 30.5,
+      "peak": 1.305,
+      "peak_time_ms": 20.0,
+      "points": [
+        {
+          "t_ms": 0.0,
+          "value": 0.175
+        },
+        {
+          "t_ms": 20.0,
+          "value": 1.305
+        },
+        {
+          "t_ms": 40.0,
+          "value": 0.816
+        },
+        {
+          "t_ms": 60.0,
+          "value": 1.039
+        },
+        {
+          "t_ms": 80.0,
+          "value": 1.11
+        },
+        {
+          "t_ms": 100.0,
+          "value": 0.929
+        },
+        {
+          "t_ms": 120.0,
+          "value": 1.195
+        },
+        {
+          "t_ms": 139.9,
+          "value": 0.935
+        },
+        {
+          "t_ms": 159.9,
+          "value": 1.167
+        },
+        {
+          "t_ms": 179.9,
+          "value": 1.005
+        },
+        {
+          "t_ms": 199.9,
+          "value": 1.102
+        },
+        {
+          "t_ms": 219.9,
+          "value": 1.062
+        },
+        {
+          "t_ms": 239.9,
+          "value": 1.068
+        },
+        {
+          "t_ms": 259.9,
+          "value": 1.078
+        },
+        {
+          "t_ms": 279.9,
+          "value": 1.067
+        },
+        {
+          "t_ms": 299.9,
+          "value": 1.077
+        },
+        {
+          "t_ms": 319.9,
+          "value": 1.075
+        },
+        {
+          "t_ms": 339.9,
+          "value": 1.068
+        },
+        {
+          "t_ms": 359.9,
+          "value": 1.085
+        },
+        {
+          "t_ms": 379.8,
+          "value": 1.069
+        },
+        {
+          "t_ms": 399.8,
+          "value": 1.081
+        },
+        {
+          "t_ms": 419.8,
+          "value": 1.08
+        },
+        {
+          "t_ms": 439.8,
+          "value": 1.068
+        },
+        {
+          "t_ms": 459.8,
+          "value": 1.087
+        },
+        {
+          "t_ms": 479.8,
+          "value": 1.072
+        },
+        {
+          "t_ms": 499.8,
+          "value": 1.084
+        }
+      ],
+      "rise_time_ms": 12.4,
+      "settling_time_ms": null,
+      "spread": null,
+      "steady_state": 1.08,
+      "t50_ms": 5.5
+    },
+    "step_response_unavailable": null,
+    "suggested_chart": {
+      "axes": [
+        {
+          "label": "rate",
+          "lines": [
+            {
+              "field": "Tar",
+              "message": "PIDR",
+              "name": "Desired"
+            },
+            {
+              "field": "Act",
+              "message": "PIDR",
+              "name": "Actual"
+            }
+          ]
+        }
+      ],
+      "end_us": 15501631,
+      "start_us": 10501631,
+      "title": "ROLL Tracking Rate"
+    },
+    "system_id_runs": [],
+    "target": "Tar",
+    "target_rms": 0.743,
+    "window_s": 2.559,
+    "windows": 11,
+    "windows_total": 93
+  },
+  "pid_review_yaw": {
+    "actual": "Act",
+    "axis": "yaw",
+    "best_step_interval": null,
+    "controller": "copter",
+    "current_params": {
+      "ATC_RAT_YAW_D": 0.0,
+      "ATC_RAT_YAW_D_FF": 0.0,
+      "ATC_RAT_YAW_FF": 0.0,
+      "ATC_RAT_YAW_I": 0.019999999552965164,
+      "ATC_RAT_YAW_P": 0.30000001192092896
+    },
+    "diagnosis": [
+      "No step response is measured on the yaw axis: at 0.8 Hz actual is -4.6 dB and -35° against the target. A loop that follows its target is near 0 dB and 0° there, so in this interval the estimate is not the loop following a commanded motion."
+    ],
+    "frequency_response": [],
+    "key_intervals": {},
+    "logging": {
+      "LOG_BACKEND_TYPE": 1.0,
+      "LOG_BITMASK": 4103.0,
+      "LOG_BLK_RATEMAX": 0.0,
+      "LOG_FILE_RATEMAX": 100.0,
+      "attitude_fast": true,
+      "attitude_med": true,
+      "bits_set": [
+        0,
+        1,
+        2,
+        12
+      ],
+      "docs": {
+        "LOG_BITMASK": "https://ardupilot.org/copter/docs/parameters.html#log-bitmask",
+        "rates": "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/Copter.cpp"
+      },
+      "firmware": "ArduCopter V4.8.0-dev (9165d224)",
+      "gaps": 0,
+      "longest_unbroken_s": 121.5,
+      "pid": true
+    },
+    "margins_unavailable": "at 0.8 Hz actual is -4.6 dB and -35° against the target. A loop that follows its target is near 0 dB and 0° there, so in this interval the estimate is not the loop following a commanded motion.",
+    "measured_to_hz": null,
+    "metrics": {
+      "bandwidth_hz": null,
+      "gain_crossover_hz": null,
+      "gain_margin_db": null,
+      "low_gain_db": null,
+      "overshoot_pct": null,
+      "peak_gain_db": null,
+      "peak_hz": null,
+      "phase_crossover_hz": null,
+      "phase_margin_deg": null,
+      "rise_time_ms": null,
+      "sensitivity_peak_db": null,
+      "sensitivity_peak_hz": null,
+      "settling_time_ms": null,
+      "tracking_lag_ms": 90.0
+    },
+    "not_measured": "at 0.8 Hz actual is -4.6 dB and -35° against the target. A loop that follows its target is near 0 dB and 0° there, so in this interval the estimate is not the loop following a commanded motion.",
+    "note": "step_response and frequency_response are one estimate of how actual followed target, averaged over every window of the interval. They describe the loop as it flew in this interval. reference is the ATT desired angle the estimate is tied to: only motion that was asked for counts, and wind or vibration does not. With reference null the target itself is used, and a target that mostly reacted to the vehicle is rejected. not_measured, when set, says why this interval holds no response; every number below it is then null, and it is not a finding about the tune. step_response.points is the response to a unit step of the target: 1 is the target. overshoot_pct is the peak above the target, rise_time_ms is from 0.1 to 0.9, and settling_time_ms is when the curve stays within 0.1 of the target; steady_state is where it sits at the end of the curve. windows of windows_total entered the estimate: a window where the target barely moved is left out. spread is the standard error of the curve, in units of the step, from leaving out one block of the flight at a time. Above 0.05, or null, or with steady_state more than 0.2 from the target, the curve is not established and proposed_params stays empty. The slow end of the curve is the part a gust bends first: a steady_state below 1 in a flight with little stick motion is not a finding about the I gain. measured_to_hz is how high the estimate is a measurement. Detail faster than that is not measured. gain_db is 0 where actual equals target. A frequency_response row with measured false is not a measurement. phase_margin_deg, gain_margin_db, and sensitivity_peak_db are of the open loop L = T/(1-T). That holds when the pair is Tar and Act of the PID message and the feed-forward gains are zero; margins_unavailable names the condition that failed. A null field was not measured. It is not zero. current_params are the gains recorded in the log for this loop; proposed_params is empty when no measured number supports a change, which means this tool found no defect in current_params. logging is the log's own logging setup: firmware is the firmware that wrote it, and sample_hz the rate the source message was written at. attitude_fast, attitude_med, pid, and attitude_fullrate read LOG_BITMASK with the bit numbers of ArduPilot 4.x: bits 0, 1, and 12 on ArduCopter, bits 0, 1, and 20 on ArduPlane. For another firmware the bit list at docs.LOG_BITMASK is the reference, and bits_set is the raw value. In the ArduPilot 4.x source (docs.rates), ArduCopter writes RATE and PIDR, PIDP, PIDY at the main loop rate with bit 0, and at 10 Hz with only bit 1; the PID messages also need bit 12. ArduPlane writes its rate loops at the main loop rate with bit 20, at 25 Hz with bit 0, and at 10 Hz with bit 1. A non-zero LOG_FILE_RATEMAX, or LOG_BLK_RATEMAX on block flash (LOG_BACKEND_TYPE 4), caps the rate of each message. gaps counts breaks in the source message longer than five sample periods, and longest_unbroken_s is the longest stretch without one. A logger that does not keep up writes gaps, not a slower rate; with many gaps, few windows enter the estimate, and not_measured then says more about the log than about the flight. An oscillation in diagnosis held for at least 0.5 s at one frequency. system_id_runs are the ArduCopter System ID chirps in the whole log, each with the axis it excited and its TimeUS bounds (end_us null when the log ends during the run). An interval bounded to one run holds that axis's excitation without the rest of the flight.",
+    "ok": true,
+    "proposed_params": {},
+    "recommendations": [],
+    "reference": null,
+    "sample_hz": 100.0,
+    "samples_analyzed": 12152,
+    "source": "PIDY",
+    "step_maneuvers_detected": 0,
+    "step_response": null,
+    "step_response_unavailable": "at 0.8 Hz actual is -4.6 dB and -35° against the target. A loop that follows its target is near 0 dB and 0° there, so in this interval the estimate is not the loop following a commanded motion.",
+    "suggested_chart": {
+      "axes": [
+        {
+          "label": "rate",
+          "lines": [
+            {
+              "field": "Tar",
+              "message": "PIDY",
+              "name": "Desired"
+            },
+            {
+              "field": "Act",
+              "message": "PIDY",
+              "name": "Actual"
+            }
+          ]
+        }
+      ],
+      "end_us": 15501631,
+      "start_us": 10501631,
+      "title": "YAW Tracking Rate"
+    },
+    "system_id_runs": [],
+    "target": "Tar",
+    "target_rms": 1.604,
+    "window_s": 2.559,
+    "windows": 7,
+    "windows_total": 93
+  }
+}

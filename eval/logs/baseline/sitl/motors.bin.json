@@ -1,0 +1,349 @@
+{
+  "audit": {
+    "flight": {
+      "armed_detected": true,
+      "armed_duration_s": 60.5,
+      "first_armed_us": 42677089,
+      "in_air_s": 56.6,
+      "last_disarmed_us": 103159553,
+      "phases": "armed_and_land_detector"
+    },
+    "hardware": {
+      "board_type": 0,
+      "firmware": "ArduCopter V4.8.0-dev (9165d224)",
+      "frame": "Frame: QUAD/X",
+      "imu": [
+        {
+          "accel_calibration": "ok",
+          "accel_unhealthy_records": 0,
+          "gyro_unhealthy_records": 0,
+          "imu": 1,
+          "temp_cal": [],
+          "temp_cal_range_c": null,
+          "temp_max_c": null,
+          "temp_min_c": null
+        },
+        {
+          "accel_calibration": "ok",
+          "accel_unhealthy_records": 0,
+          "gyro_unhealthy_records": 0,
+          "imu": 2,
+          "temp_cal": [],
+          "temp_cal_range_c": null,
+          "temp_max_c": null,
+          "temp_min_c": null
+        }
+      ],
+      "servo_motors": [
+        {
+          "channel": 1,
+          "motor": 1
+        },
+        {
+          "channel": 2,
+          "motor": 2
+        },
+        {
+          "channel": 3,
+          "motor": 3
+        },
+        {
+          "channel": 4,
+          "motor": 4
+        }
+      ]
+    },
+    "health": {
+      "categories": {
+        "crash": {
+          "status": "NOT_ASSESSED",
+          "summary": "No crash logged"
+        },
+        "ekf": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "gps": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "motors": {
+          "status": "PASS",
+          "summary": "Nominal"
+        },
+        "power": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        },
+        "safety_params": {
+          "status": "WARN",
+          "summary": "Low battery failsafe action is disabled (BATT_FS_LOW_ACT = 0)."
+        },
+        "vibrations": {
+          "status": "NOT_ASSESSED",
+          "summary": "No records for this check in flight"
+        }
+      },
+      "score": 90,
+      "status": "PASS"
+    },
+    "key_intervals": {
+      "ekf_spike": {
+        "end_us": 51397300,
+        "max_ratio": null,
+        "start_us": 45397300
+      }
+    },
+    "modes": [
+      {
+        "mode": "GUIDED",
+        "time_us": 10511627
+      },
+      {
+        "mode": "ALT_HOLD",
+        "time_us": 51079560
+      },
+      {
+        "mode": "LAND",
+        "time_us": 81084220
+      }
+    ],
+    "motors": {
+      "first_saturation_us": null,
+      "hover_throttle_pct": 60.6,
+      "saturation_count": 0
+    },
+    "navigation": {
+      "armed_max_gps_hdop": 0.0,
+      "armed_min_fix_type": null,
+      "armed_min_gps_sats": null,
+      "ekf_errors": 0,
+      "ekf_failsafes": 0,
+      "ekf_gps_glitching_records": 0,
+      "ekf_lane_switches": [],
+      "ekf_longest_rejection_s": null,
+      "ekf_rejected_records": 0,
+      "ekf_source": null,
+      "ekf_yaw_alignments": 2,
+      "ekf_yaw_resets": 1,
+      "gps_glitches": 0,
+      "max_ekf_ratio": 0.0,
+      "max_ekf_variance": {
+        "height": 0.0,
+        "magnetometer": 0.0,
+        "position": 0.0,
+        "velocity": 0.0
+      },
+      "overall_min_fix_type": null
+    },
+    "note": "verdict.issues lists each rule that fired, with the number that fired it. A rule that did not fire is not in the list. flight.phases says which time the rules read. armed_and_land_detector: armed time between ArduCopter's NotLanded and LandComplete events (flight.in_air_s); armed: armed time, for a log without those events; whole_log: a log with no arming. Vibration, clipping, battery, GPS and motor rules read that in-air time; board voltage, EKF and IMU rules read armed time. The navigation fields named armed_ read the in-air time too. A check with no records in its time has nothing to assess: its status in health.categories is NOT_ASSESSED, and a null value in power or navigation is that case. When no flight check could be assessed, health.score and verdict.safe_to_fly are null and health.status is NOT_ASSESSED. health.score starts at 100 and loses 30 for each critical issue and 10 for each warning; an info issue costs nothing and leaves its category PASS. It counts the rules that fired. It does not weigh them, and it is not a measurement. health.status is PASS from 85, WARN from 60, and FAIL below that, when a crash was logged, or when attitude control was lost. Vibration is the 95th percentile of VIBE's worst axis per IMU against ArduPilot's 30 and 60 m/s²; clips are the rise of each IMU's VIBE clip counter in flight, a warning from 100. The EKF innovation rule reads XKF4 (NKF4 with AHRS_EKF_TYPE 2) of the primary core: SV, SP, SH and SM are square roots of the test ratios, above 1.0 the measurement is rejected, and a rejection held for 1 s is a warning, a shorter one info. The board voltage counts armed time without USB power (POWR.Flags), against BRD_VBUS_MIN (4.3 V by default) to 5.8 V, the range ArduPilot's arming check accepts. power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.35 V, rounded up; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. navigation.armed_max_gps_hdop is the highest HDop median over 2 s with a 3D fix. Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. hardware.imu is per IMU instance: accel_calibration is none (offsets all 0, as ArduPilot's pre-arm check reads it), out_of_range (outside what ArduPilot's accelerometer calibration accepts) or ok; temp_cal names the sensors whose temperature correction is enabled; temperatures and unhealthy records count armed time only, or the whole log when it has no arming. key_intervals are the moments around the worst value of each kind, for a chart.",
+    "ok": true,
+    "power": {
+      "batteries": [],
+      "battery_max_curr": 0.0,
+      "battery_min_volt": null,
+      "battery_min_volt_armed": null,
+      "overcurrent_records": 0,
+      "status": "not measured",
+      "vcc_max": null,
+      "vcc_min": null,
+      "vcc_ripple": null
+    },
+    "recent_errors": [],
+    "recent_events": [
+      {
+        "id": 25,
+        "name": "SetHome",
+        "time_us": 20021988
+      },
+      {
+        "id": 10,
+        "name": "Armed",
+        "time_us": 42677089
+      },
+      {
+        "id": 15,
+        "name": "AutoArmed",
+        "time_us": 43681687
+      },
+      {
+        "id": 57,
+        "name": "MotorsInterlockEnabled",
+        "time_us": 44679621
+      },
+      {
+        "id": 28,
+        "name": "NotLanded",
+        "time_us": 46019085
+      },
+      {
+        "id": 62,
+        "name": "EKFYawReset",
+        "time_us": 48397300
+      },
+      {
+        "id": 17,
+        "name": "LandCompleteMaybe",
+        "time_us": 101849244
+      },
+      {
+        "id": 18,
+        "name": "LandComplete",
+        "time_us": 102652256
+      },
+      {
+        "id": 11,
+        "name": "Disarmed",
+        "time_us": 103159553
+      },
+      {
+        "id": 56,
+        "name": "MotorsInterlockDisabled",
+        "time_us": 103162052
+      }
+    ],
+    "suggested_chart": null,
+    "verdict": {
+      "health_score": 90,
+      "health_status": "PASS",
+      "issues": [
+        {
+          "category": "safety",
+          "message": "Low battery failsafe action is disabled (BATT_FS_LOW_ACT = 0).",
+          "recommendation": "Autopilot will not automatically RTL or Land when battery depletes. Configure a non-zero failsafe action.",
+          "severity": "warning"
+        }
+      ],
+      "issues_count": 1,
+      "safe_to_fly": true
+    },
+    "vibrations": {
+      "clips_in_flight": [],
+      "p95_per_imu": [],
+      "status": "not measured",
+      "vibe_x_max": 0.0,
+      "vibe_y_max": 0.0,
+      "vibe_z_max": 0.0
+    }
+  },
+  "filter_review": {
+    "error": "No gyro vibration data found in log. Enable batch logging (INS_LOG_BAT_OPT=1 or 2) or ensure RATE/FTN1 messages are recorded.",
+    "ok": false
+  },
+  "magfit": {
+    "error": "No GPS or origin coordinates found in log to calculate Earth magnetic field. Provide manual 'lat' and 'lon' coordinates (in degrees) for the flight location.",
+    "ok": false
+  },
+  "motor_balance": {
+    "balance": {
+      "cg_pitch_bias_pct": 1.7,
+      "cg_roll_bias_pct": -1.7,
+      "status": "balanced",
+      "yaw_twist_pct": -1.7
+    },
+    "flight_samples": 580,
+    "hover_interval": {
+      "end_us": 103149557,
+      "start_us": 45249393
+    },
+    "issues": [],
+    "motors": [
+      {
+        "avg_curr_a": 0.8,
+        "avg_pwm": 1640.0,
+        "avg_temp_c": 32.0,
+        "channel": 1,
+        "diff_pct": 2.5,
+        "max_pwm": 1762.0,
+        "min_pwm": 1159.0,
+        "motor": 1,
+        "samples": 580
+      },
+      {
+        "avg_curr_a": 0.8,
+        "avg_pwm": 1586.5,
+        "avg_temp_c": 32.0,
+        "channel": 2,
+        "diff_pct": -0.8,
+        "max_pwm": 1726.0,
+        "min_pwm": 1150.0,
+        "motor": 2,
+        "samples": 580
+      },
+      {
+        "avg_curr_a": 0.8,
+        "avg_pwm": 1586.7,
+        "avg_temp_c": 32.0,
+        "channel": 3,
+        "diff_pct": -0.8,
+        "max_pwm": 1742.0,
+        "min_pwm": 1150.0,
+        "motor": 3,
+        "samples": 580
+      },
+      {
+        "avg_curr_a": 0.8,
+        "avg_pwm": 1586.7,
+        "avg_temp_c": 32.0,
+        "channel": 4,
+        "diff_pct": -0.8,
+        "max_pwm": 1744.0,
+        "min_pwm": 1150.0,
+        "motor": 4,
+        "samples": 580
+      }
+    ],
+    "motors_count": 4,
+    "note": "motors[].avg_pwm is the mean RCOU output of that motor over the samples used, and diff_pct is its difference from the mean of all motors. A motor that works harder than the others can come from the centre of gravity, a twisted arm, a weaker motor or propeller, or steady wind and forward flight. This result does not tell these apart. balance.cg_pitch_bias_pct, cg_roll_bias_pct, and yaw_twist_pct are computed only for four motors, and they assume the Quad X order: 1 front right, 2 rear left, 3 front left, 4 rear right. On another four-motor frame they are not valid. With another motor count they are 0 and were not computed. Positive cg_pitch_bias_pct is the front pair above the rear, positive cg_roll_bias_pct the left pair above the right, positive yaw_twist_pct the CW pair above the CCW. An entry of issues is a rule that fired: 6% for the front-rear or left-right pairs, 4.5% for CW against CCW, 12% for one motor against the mean. avg_rpm, avg_curr_a, and avg_temp_c are present only when the log has ESC telemetry for that motor. hover_interval is the span of the samples used.",
+    "ok": true,
+    "overall_avg_pwm": 1600.0,
+    "recommendation": "Motor thrust distribution is well balanced. Center of gravity and motor alignments are nominal.",
+    "suggested_chart": {
+      "axes": [
+        {
+          "label": "PWM (us)",
+          "lines": [
+            {
+              "field": "C1",
+              "message": "RCOU",
+              "name": "Motor 1"
+            },
+            {
+              "field": "C2",
+              "message": "RCOU",
+              "name": "Motor 2"
+            },
+            {
+              "field": "C3",
+              "message": "RCOU",
+              "name": "Motor 3"
+            },
+            {
+              "field": "C4",
+              "message": "RCOU",
+              "name": "Motor 4"
+            }
+          ]
+        }
+      ],
+      "end_us": 80199475,
+      "start_us": 74199475,
+      "title": "Motor Output PWM Balance (Hover)"
+    }
+  },
+  "pid_review_pitch": {
+    "axis": "pitch",
+    "error": "too few samples: 0 rows of RATE and 0 of PIDP on the pitch axis in this interval. A response needs at least 256.",
+    "ok": false
+  },
+  "pid_review_roll": {
+    "axis": "roll",
+    "error": "too few samples: 0 rows of RATE and 0 of PIDR on the roll axis in this interval. A response needs at least 256.",
+    "ok": false
+  },
+  "pid_review_yaw": {
+    "axis": "yaw",
+    "error": "too few samples: 0 rows of RATE and 0 of PIDY on the yaw axis in this interval. A response needs at least 256.",
+    "ok": false
+  }
+}

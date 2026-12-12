@@ -6,6 +6,7 @@ Two suites check the assistant through the running app (`npm run dev`, a debug b
 | --- | --- | --- | --- |
 | [`answers/`](answers/README.md) | The answer to a question: the tools it called, what the app and the simulator hold afterwards, the reply, the steps, tokens and cache. | The app's model | Tokens |
 | [`tools/`](tools/README.md) | Each tool once, as a turn would call it: the shape of the result, its size to the model, float noise. | None | Free |
+| [`logs/`](logs/README.md) | Every log tool on every log against a saved baseline, without the app. | None | Free |
 
 Run the tool suite after a change to a tool; run the answer suite after a change to a skill, a tool description, the system prompt, or the model, and from time to time to watch quality.
 
