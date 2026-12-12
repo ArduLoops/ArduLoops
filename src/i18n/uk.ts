@@ -924,6 +924,7 @@ export const uk: Record<string, string> = {
   "{n} findings": "знахідок: {n}",
   "Motor balance": "Баланс моторів",
   "Not run": "Не запускався",
+  "Not assessed": "Не оцінено",
   "Shown in a window": "Показано у вікні",
   "Back here": "Повернути сюди",
   "Field error": "Похибка поля",

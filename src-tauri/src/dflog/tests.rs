@@ -1483,6 +1483,10 @@ mod tests {
         let audit = audit_bytes(&bytes);
         assert_eq!(audit["health"]["status"], json!("PASS"), "{audit}");
         assert_eq!(audit["verdict"]["issues"], json!([]), "{audit}");
+        // The rules read the time between ArduCopter's NotLanded and LandComplete events.
+        assert_eq!(audit["flight"]["phases"], json!("armed_and_land_detector"), "{}", audit["flight"]);
+        assert!(audit["flight"]["in_air_s"].as_f64().unwrap() > 30.0, "{}", audit["flight"]);
+        assert_eq!(audit["navigation"]["ekf_source"], json!("XKF4"), "{}", audit["navigation"]);
         // EKF3's one in-flight yaw alignment after takeoff is not a reset.
         assert!(audit["navigation"]["ekf_yaw_resets"].as_u64().unwrap() >= 1, "{}", audit["navigation"]);
         assert!(audit["navigation"]["ekf_yaw_alignments"].as_u64().unwrap() >= 1, "{}", audit["navigation"]);
@@ -1501,6 +1505,12 @@ mod tests {
         assert_ne!(res["health"]["categories"]["vibrations"]["status"], json!("PASS"), "{res}");
         let peak = ["vibe_x_max", "vibe_y_max", "vibe_z_max"].iter().map(|k| res["vibrations"][*k].as_f64().unwrap()).fold(0.0, f64::max);
         assert!(peak > 30.0, "{}", res["vibrations"]);
+        // The level held through the flight on each IMU, not one sample, is over ArduPilot's 30 m/s².
+        let p95 = res["vibrations"]["p95_per_imu"].as_array().unwrap();
+        assert_eq!(p95.len(), 2, "{}", res["vibrations"]);
+        assert!(p95.iter().all(|row| (30.0..60.0).contains(&row["p95_ms2"].as_f64().unwrap())), "{}", res["vibrations"]);
+        let messages = issue_messages(&res);
+        assert_eq!(messages.iter().filter(|m| m.contains("vibration") && m.contains("in flight (95th percentile")).count(), 2, "{messages:?}");
     }
 
     #[test]
@@ -2067,20 +2077,33 @@ mod tests {
         assert!(bare["power"]["vcc_min"].is_null(), "{bare}");
         assert_eq!(bare["power"]["status"], json!("not measured"));
 
-        let mut buf = flight_log();
-        push_fmt(&mut buf, 60, "POWR", "QffHHB", "TimeUS,Vcc,VServo,Flags,AccFlags,Safety");
-        for (i, vcc) in [5.02f32, 4.98, 4.52, 5.0].into_iter().enumerate() {
-            buf.extend_from_slice(&[HEAD1, HEAD2, 60]);
-            buf.extend_from_slice(&(2_000_000 + i as u64 * 100_000).to_le_bytes());
-            buf.extend_from_slice(&vcc.to_le_bytes());
-            buf.extend_from_slice(&5.0f32.to_le_bytes());
-            buf.extend_from_slice(&[0, 0, 0, 0, 0]);
-        }
-        let out = audit_bytes(&buf);
-        assert_eq!(out["power"]["vcc_min"], json!(4.52), "{out}");
+        // Armed from 1 s to 5 s. 4.52 V is inside the 4.3..5.8 V ArduPilot arms in.
+        let powr = |extra: &[(u64, f64, f64)]| {
+            let (mut head, phases) = phase_log(1_000_000, None, None, 5_000_000);
+            push_fmt(&mut head, 60, "POWR", "QffHHB", "TimeUS,Vcc,VServo,Flags,AccFlags,Safety");
+            let mut rows: Vec<(u64, Vec<u8>)> = [5.02, 4.98, 4.52, 5.0].into_iter().enumerate().map(|(i, vcc)| {
+                let us = 2_000_000 + i as u64 * 100_000;
+                row_at(us, 60, "QffHHB", &[us as f64, vcc, 5.0, 0.0, 0.0, 0.0])
+            }).collect();
+            rows.extend(extra.iter().map(|&(us, vcc, flags)| row_at(us, 60, "QffHHB", &[us as f64, vcc, 5.0, flags, flags, 0.0])));
+            audit_bytes(&assemble(head, phases, rows))
+        };
+        let in_range = powr(&[]);
+        assert_eq!(in_range["power"]["vcc_min"], json!(4.52), "{in_range}");
+        assert_eq!(in_range["power"]["status"], json!("healthy"), "{in_range}");
+        assert!(issue_messages(&in_range).iter().all(|m| !m.starts_with("Board voltage")), "{in_range}");
+
+        // On USB power (Flags bit 4) and after disarming the voltage is not the flight's.
+        // A peripheral over-current flag (bit 8) while armed is a warning of its own.
+        let out = powr(&[(2_500_000, 4.2, 0.0), (2_600_000, 3.9, 4.0), (2_700_000, 5.0, 8.0), (6_000_000, 3.5, 0.0)]);
+        assert_eq!(out["power"]["vcc_min"], json!(4.2), "{out}");
         assert_eq!(out["power"]["status"], json!("critical"));
+        assert_eq!(out["power"]["overcurrent_records"], json!(1), "{out}");
         let issues = out["verdict"]["issues"].as_array().unwrap();
-        assert!(issues.iter().any(|issue| issue["category"] == json!("power") && issue["severity"] == json!("critical")), "{out}");
+        assert!(issues.iter().any(|issue| issue["category"] == json!("power") && issue["severity"] == json!("critical")
+            && issue["message"].as_str().unwrap().contains("fell to 4.20 V at TimeUS 2500000 while armed, outside the 4.3..5.8 V")), "{out}");
+        assert!(issue_messages(&out).iter().any(|m| m.starts_with("Peripheral supply over-current flagged in 1 POWR record(s)")), "{out}");
+        assert_eq!(out["key_intervals"]["power_dip"]["min_vcc_v"], json!(4.2), "{out}");
     }
 
     fn flight_log() -> Vec<u8> {
@@ -2284,5 +2307,239 @@ mod tests {
         let got = coords_of(&old, "NTUN");
         assert!((got[0] - 0.002).abs() < 1e-6, "NTUN {got:?}");
         assert_eq!(got[1], 0.0, "an unset coordinate stays zero");
+    }
+
+    /// One row of a test log, each value written in the type its format character names.
+    fn push_row(buf: &mut Vec<u8>, type_id: u8, format: &str, values: &[f64]) {
+        assert_eq!(format.len(), values.len(), "{format}");
+        buf.extend_from_slice(&[HEAD1, HEAD2, type_id]);
+        for (c, v) in format.chars().zip(values) {
+            match c {
+                'Q' => buf.extend_from_slice(&(*v as u64).to_le_bytes()),
+                'B' => buf.push(*v as u8),
+                'b' => buf.push(*v as i8 as u8),
+                'H' => buf.extend_from_slice(&(*v as u16).to_le_bytes()),
+                'I' => buf.extend_from_slice(&(*v as u32).to_le_bytes()),
+                'f' => buf.extend_from_slice(&(*v as f32).to_le_bytes()),
+                'c' => buf.extend_from_slice(&((*v * 100.0).round() as i16).to_le_bytes()),
+                _ => panic!("no writer for format {c}"),
+            }
+        }
+    }
+
+    const EV_FMT: (u8, &str, &str, &str) = (20, "EV", "QB", "TimeUS,Id");
+
+    /// ARM and EV formats; arming at `arm_us`, ArduCopter's NotLanded and LandComplete events at
+    /// `takeoff_us` and `land_us` when given, disarming at `disarm_us`.
+    fn phase_log(arm_us: u64, takeoff_us: Option<u64>, land_us: Option<u64>, disarm_us: u64) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
+        let mut head = Vec::new();
+        push_fmt(&mut head, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+        push_fmt(&mut head, EV_FMT.0, EV_FMT.1, EV_FMT.2, EV_FMT.3);
+        let mut rows = Vec::new();
+        let mut row = |us: u64, f: &dyn Fn(&mut Vec<u8>)| {
+            let mut b = Vec::new();
+            f(&mut b);
+            rows.push((us, b));
+        };
+        row(arm_us, &|b| arm_row(b, arm_us, 1));
+        if let Some(t) = takeoff_us { row(t, &|b| push_row(b, EV_FMT.0, EV_FMT.2, &[t as f64, 28.0])); }
+        if let Some(t) = land_us { row(t, &|b| push_row(b, EV_FMT.0, EV_FMT.2, &[t as f64, 18.0])); }
+        row(disarm_us, &|b| arm_row(b, disarm_us, 0));
+        (head, rows)
+    }
+
+    /// The log of `phase_log` with more rows, all written in time order (a phase row first at a tie).
+    fn assemble(head: Vec<u8>, mut rows: Vec<(u64, Vec<u8>)>, more: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+        rows.extend(more);
+        rows.sort_by_key(|(us, _)| *us);
+        let mut buf = head;
+        for (_, b) in rows {
+            buf.extend(b);
+        }
+        buf
+    }
+
+    fn row_at(us: u64, type_id: u8, format: &str, values: &[f64]) -> (u64, Vec<u8>) {
+        let mut b = Vec::new();
+        push_row(&mut b, type_id, format, values);
+        (us, b)
+    }
+
+    #[test]
+    fn audit_reads_vibration_and_clipping_in_flight_only() {
+        // Armed at 1 s, airborne from 2 s to 12 s, disarmed at 13 s. VIBE has ArduPilot's format
+        // since 4.1: one record per IMU with its running clip counter.
+        let (mut head, phases) = phase_log(1_000_000, Some(2_000_000), Some(12_000_000), 13_000_000);
+        push_fmt(&mut head, 21, "VIBE", "QBfffI", "TimeUS,IMU,VibeX,VibeY,VibeZ,Clip");
+        let mut rows = Vec::new();
+        let mut clip = [0.0f64; 2];
+        for i in 0..120u64 {
+            let us = 1_000_000 + i * 100_000 + 1;
+            let flying = (2_000_000..12_000_000).contains(&us);
+            // Spool-up on the ground and the landing shake far more than the flight.
+            let (v0, v1) = if !flying { (100.0, 100.0) } else if us == 5_000_001 { (90.0, 10.0) } else { (35.0, 10.0) };
+            if !flying { clip[0] += 25.0; clip[1] += 25.0; }
+            else {
+                if i % 30 == 0 { clip[0] += 1.0; }
+                clip[1] += 2.0;
+            }
+            rows.push(row_at(us, 21, "QBfffI", &[us as f64, 0.0, v0, v0 * 0.5, v0 * 0.2, clip[0].floor()]));
+            rows.push(row_at(us, 21, "QBfffI", &[us as f64, 1.0, v1, v1, v1, clip[1].floor()]));
+        }
+        let res = audit_bytes(&assemble(head, phases, rows));
+        assert_eq!(res["flight"]["phases"], json!("armed_and_land_detector"), "{}", res["flight"]);
+        assert_eq!(res["flight"]["in_air_s"], json!(10.0), "{}", res["flight"]);
+        let messages = issue_messages(&res);
+        // The 95th percentile in flight is 35; the one 90 m/s² sample is the peak, not the level.
+        assert!(messages.iter().any(|m| m.starts_with("IMU 1 vibration 35.0 m/s² in flight") && m.contains("Peak 90.0")), "{messages:?}");
+        assert!(messages.iter().all(|m| !m.starts_with("IMU 2 vibration")), "{messages:?}");
+        assert_eq!(res["vibrations"]["vibe_x_max"], json!(90.0), "{}", res["vibrations"]);
+        // IMU 1 clipped 3 times in flight: info. IMU 2 clipped 198 times: a warning. The clips
+        // on the ground before takeoff and after landing do not count.
+        assert_eq!(res["vibrations"]["clips_in_flight"], json!([{ "imu": 1, "clips": 3 }, { "imu": 2, "clips": 198 }]), "{}", res["vibrations"]);
+        let issues = res["verdict"]["issues"].as_array().unwrap();
+        let sev = |part: &str| issues.iter().find(|i| i["message"].as_str().unwrap().contains(part)).map(|i| i["severity"].clone());
+        assert_eq!(sev("IMU 1 accelerometer clipped 3 time(s) in flight"), Some(json!("info")), "{messages:?}");
+        assert_eq!(sev("IMU 2 accelerometer clipped 198 time(s) in flight"), Some(json!("warning")), "{messages:?}");
+        assert_eq!(sev("IMU 1 vibration"), Some(json!("warning")), "{messages:?}");
+        // Two warnings; the info costs nothing.
+        assert_eq!(res["health"]["score"], json!(80), "{res}");
+        assert_eq!(res["health"]["categories"]["vibrations"]["status"], json!("WARN"), "{res}");
+    }
+
+    #[test]
+    fn a_log_with_nothing_in_flight_is_not_assessed() {
+        // Armed on the ground and disarmed again without a takeoff: the land detector never left
+        // LandComplete, so the hard spool-up is not a flight.
+        let (mut head, phases) = phase_log(1_000_000, None, Some(500_000), 3_000_000);
+        push_fmt(&mut head, 21, "VIBE", "QBfffI", "TimeUS,IMU,VibeX,VibeY,VibeZ,Clip");
+        let rows = (0..20u64).map(|i| {
+            let us = 1_000_000 + i * 100_000 + 1;
+            row_at(us, 21, "QBfffI", &[us as f64, 0.0, 80.0, 80.0, 80.0, i as f64 * 50.0])
+        }).collect();
+        let res = audit_bytes(&assemble(head, phases, rows));
+        assert_eq!(res["flight"]["in_air_s"], json!(0.0), "{}", res["flight"]);
+        assert_eq!(issue_messages(&res), Vec::<String>::new(), "{res}");
+        assert_eq!(res["health"]["score"], Value::Null, "{res}");
+        assert_eq!(res["health"]["status"], json!("NOT_ASSESSED"), "{res}");
+        assert_eq!(res["verdict"]["safe_to_fly"], Value::Null, "{res}");
+        for cat in ["vibrations", "ekf", "power", "gps", "motors", "crash"] {
+            assert_eq!(res["health"]["categories"][cat]["status"], json!("NOT_ASSESSED"), "{cat}: {res}");
+        }
+        assert_eq!(res["vibrations"]["status"], json!("not measured"), "{res}");
+    }
+
+    const XKF4: (&str, &str) = ("QBccccHBIb", "TimeUS,C,SV,SP,SH,SM,FS,TS,SS,PI");
+
+    #[test]
+    fn audit_reads_ekf_rejections_of_the_primary_core_while_armed() {
+        // Armed from 1 s to 20 s, core 0 primary throughout. XKF4 at 10 Hz for both cores.
+        let (mut head, phases) = phase_log(1_000_000, None, None, 20_000_000);
+        push_fmt(&mut head, 22, "XKF4", XKF4.0, XKF4.1);
+        let mut rows = Vec::new();
+        for i in 0..200u64 {
+            let us = 100_000 + i * 100_000 + 1;
+            let t = us as f64 / 1e6;
+            // Before arming the primary rejects everything; that is not the flight.
+            let sv = if t < 1.0 { 3.0 } else if (2.0..2.3).contains(&t) { 1.5 } else { 0.3 };
+            let sm = if (5.0..6.5).contains(&t) { 1.2 } else { 0.2 };
+            let ss = if (8.0..8.15).contains(&t) { 1u64 << 14 } else { 1 } as f64;
+            let fs = if (9.0..9.05).contains(&t) { 1.0 } else { 0.0 };
+            rows.push(row_at(us, 22, XKF4.0, &[us as f64, 0.0, sv, 0.1, 0.1, sm, fs, 0.0, ss, 0.0]));
+            // The second core is not the one the vehicle flies on.
+            rows.push(row_at(us, 22, XKF4.0, &[us as f64, 1.0, 2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 1.0, 0.0]));
+        }
+        let res = audit_bytes(&assemble(head, phases, rows));
+        let nav = &res["navigation"];
+        assert_eq!(res["flight"]["phases"], json!("armed"), "{}", res["flight"]);
+        assert_eq!(nav["ekf_source"], json!("XKF4"), "{nav}");
+        assert_eq!(nav["ekf_rejected_records"], json!(18), "{nav}");
+        assert_eq!(nav["ekf_longest_rejection_s"], json!(1.5), "{nav}");
+        assert_eq!(nav["max_ekf_ratio"], json!(1.5), "{nav}");
+        let issues = res["verdict"]["issues"].as_array().unwrap();
+        let find = |part: &str| issues.iter().find(|i| i["message"].as_str().unwrap().contains(part)).cloned();
+        let reject = find("EKF rejected a measurement on its primary core while armed: XKF4 test ratio above 1.0 in 18 record(s), longest 1.5 s from TimeUS 5000001 (peak 1.20)").expect("rejection");
+        assert_eq!(reject["severity"], json!("warning"), "{reject}");
+        assert_eq!(find("GPS glitching in 2 XKF4 record(s) while armed, first at TimeUS 8000001").expect("glitch")["severity"], json!("warning"));
+        assert_eq!(find("attitude or velocity estimate was NaN in 1 XKF4 record(s)").expect("nan")["severity"], json!("critical"));
+
+        // A rejection shorter than the 1 s ArduPilot's EKF check waits is info, and costs nothing.
+        let (mut head, phases) = phase_log(1_000_000, None, None, 20_000_000);
+        push_fmt(&mut head, 22, "XKF4", XKF4.0, XKF4.1);
+        let rows = (0..200u64).map(|i| {
+            let us = 100_000 + i * 100_000 + 1;
+            let sv = if (2.0..2.3).contains(&(us as f64 / 1e6)) { 1.5 } else { 0.3 };
+            row_at(us, 22, XKF4.0, &[us as f64, 0.0, sv, 0.1, 0.1, 0.1, 0.0, 0.0, 1.0, 0.0])
+        }).collect();
+        let res = audit_bytes(&assemble(head, phases, rows));
+        let issues = res["verdict"]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{res}");
+        assert_eq!(issues[0]["severity"], json!("info"), "{res}");
+        assert!(issues[0]["message"].as_str().unwrap().contains("longest 0.3 s"), "{res}");
+        assert_eq!(res["health"]["categories"]["ekf"]["status"], json!("PASS"), "{res}");
+        assert_eq!(res["health"]["score"], json!(100), "{res}");
+    }
+
+    const BAT: (&str, &str) = ("QBfffffcfBBB", "TimeUS,Inst,Volt,VoltR,Curr,CurrTot,EnrgTot,Temp,Res,RemPct,H,SH");
+
+    #[test]
+    fn audit_reads_battery_sag_and_c_rate_from_the_autopilots_own_estimate() {
+        // Armed from 1 s to 13 s, no land detector: armed time is the flight. Battery 1 is a 4S
+        // pack with 60 mΩ; 40 A for 2 s sags it 2.4 V, 0.6 V per cell, and is 40C of 1000 mAh.
+        let (mut head, phases) = phase_log(1_000_000, None, None, 13_000_000);
+        push_fmt(&mut head, 23, "BAT", BAT.0, BAT.1);
+        push_fmt(&mut head, 24, "PARM", "QNf", "TimeUS,Name,Value");
+        let mut name = [0u8; 16];
+        name[..13].copy_from_slice(b"BATT_CAPACITY");
+        head.extend_from_slice(&[HEAD1, HEAD2, 24]);
+        head.extend_from_slice(&0u64.to_le_bytes());
+        head.extend_from_slice(&name);
+        head.extend_from_slice(&1000f32.to_le_bytes());
+        let mut rows = Vec::new();
+        for i in 0..130u64 {
+            let us = i * 100_000 + 1;
+            let t = us as f64 / 1e6;
+            // Before arming a bench load draws 100 A; that is not the flight.
+            let curr = if t < 1.0 { 100.0 } else if (6.0..8.0).contains(&t) { 40.0 } else { 10.0 };
+            let (rest, res) = (16.6, 0.06);
+            rows.push(row_at(us, 23, BAT.0, &[us as f64, 0.0, rest - curr * res, rest, curr, 0.0, 0.0, 25.0, res, 80.0, 1.0, 0.0]));
+            // Battery 2 has no capacity set and a light load.
+            rows.push(row_at(us, 23, BAT.0, &[us as f64, 1.0, 12.5, 12.6, 1.0, 0.0, 0.0, 25.0, 0.1, 80.0, 1.0, 0.0]));
+        }
+        let res = audit_bytes(&assemble(head, phases, rows));
+        let messages = issue_messages(&res);
+        assert!(messages.iter().any(|m| m.starts_with("Battery 1 sagged 0.60 V per cell at its peak load (2.40 V on 4S")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.starts_with("Battery 1 drew 40.0 A for 1 s") && m.contains("40.0C of BATT_CAPACITY 1000 mAh")), "{messages:?}");
+        assert!(messages.iter().all(|m| !m.starts_with("Battery 2")), "{messages:?}");
+        let bats = &res["power"]["batteries"];
+        assert_eq!(bats[0]["cells_estimated"], json!(4), "{bats}");
+        assert_eq!(bats[0]["peak_c_rate"], json!(40.0), "{bats}");
+        assert_eq!(bats[0]["max_resistance_mohm"], json!(60.0), "{bats}");
+        assert_eq!(bats[1]["capacity_mah"], Value::Null, "{bats}");
+        assert_eq!(bats[1]["cells_estimated"], json!(3), "{bats}");
+        assert_eq!(res["health"]["categories"]["power"]["status"], json!("WARN"), "{res}");
+    }
+
+    #[test]
+    fn audit_reads_gps_in_flight_and_hdop_held_for_two_seconds() {
+        // Armed at 1 s, airborne from 3 s to 14 s. On the pad the fix is still coming in.
+        let (mut head, phases) = phase_log(1_000_000, Some(3_000_000), Some(14_000_000), 15_000_000);
+        push_fmt(&mut head, 25, "GPS", "QBBf", "TimeUS,Status,NSats,HDop");
+        let rows = (0..150u64).map(|i| {
+            let us = i * 100_000 + 1;
+            let t = us as f64 / 1e6;
+            let (fix, sats) = if t < 2.0 { (1.0, 4.0) } else { (3.0, 14.0) };
+            // One sample of 5.0 is not the level; 3.0 for 3 s is.
+            let hdop = if t < 2.0 { 9.0 } else if (5.0..5.1).contains(&t) { 5.0 } else if (9.0..12.0).contains(&t) { 3.0 } else { 0.9 };
+            row_at(us, 25, "QBBf", &[us as f64, fix, sats, hdop])
+        }).collect();
+        let res = audit_bytes(&assemble(head, phases, rows));
+        let nav = &res["navigation"];
+        assert_eq!(nav["armed_min_fix_type"], json!(3), "{nav}");
+        assert_eq!(nav["armed_min_gps_sats"], json!(14), "{nav}");
+        assert_eq!(nav["armed_max_gps_hdop"], json!(3.0), "{nav}");
+        let messages = issue_messages(&res);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].starts_with("Elevated GPS HDop in flight: 3.0 held for 2 s"), "{messages:?}");
     }
 }
