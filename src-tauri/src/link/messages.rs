@@ -575,7 +575,7 @@ fn apply_cmd(
         }
         Cmd::Preset { name } => {
             let (p, i, d, ang, shape) = match name.as_str() {
-                "wool" => (0.027, 0.015, STOCK_D, 2.0, false),
+                "wool" => (0.006, 0.004, 0.0005, 2.0, false),
                 "hot" => (0.675, STOCK_I, STOCK_D, STOCK_ANG, false),
                 _ => (STOCK_P, STOCK_I, STOCK_D, STOCK_ANG, true),
             };
@@ -1305,30 +1305,38 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             I,
             D,
             ..
-        }) => match axis {
-            PidTuningAxis::PID_TUNING_ROLL => {
-                st.sample.des = Some(desired as f64);
-                st.sample.rate = achieved as f64;
-                st.sample.p = Some(P as f64);
-                st.sample.i = Some(I as f64);
-                st.sample.d = Some(D as f64);
+        }) => {
+            // Copter's rate PIDs run in rad/s and send PID_TUNING in rad/s; Plane's fixed-wing rate
+            // controllers run in deg/s (GCS_MAVLink_Copter / _Plane send_pid_tuning). The app shows °/s,
+            // like ATTITUDE above. (A QuadPlane in a VTOL mode sends its copter rate PIDs in rad/s too.)
+            let k = if st.sample.frame == "plane" { 1.0 } else { 180.0 / std::f64::consts::PI };
+            let desired = desired as f64 * k;
+            let achieved = achieved as f64 * k;
+            match axis {
+                PidTuningAxis::PID_TUNING_ROLL => {
+                    st.sample.des = Some(desired);
+                    st.sample.rate = achieved;
+                    st.sample.p = Some(P as f64);
+                    st.sample.i = Some(I as f64);
+                    st.sample.d = Some(D as f64);
+                }
+                PidTuningAxis::PID_TUNING_PITCH => {
+                    st.sample.pitch_des = Some(desired);
+                    st.sample.pitch_rate = achieved;
+                    st.sample.pitch_p = Some(P as f64);
+                    st.sample.pitch_i = Some(I as f64);
+                    st.sample.pitch_d = Some(D as f64);
+                }
+                PidTuningAxis::PID_TUNING_YAW => {
+                    st.sample.yaw_des = Some(desired);
+                    st.sample.yaw_rate = achieved;
+                    st.sample.yaw_p = Some(P as f64);
+                    st.sample.yaw_i = Some(I as f64);
+                    st.sample.yaw_d = Some(D as f64);
+                }
+                _ => {}
             }
-            PidTuningAxis::PID_TUNING_PITCH => {
-                st.sample.pitch_des = Some(desired as f64);
-                st.sample.pitch_rate = achieved as f64;
-                st.sample.pitch_p = Some(P as f64);
-                st.sample.pitch_i = Some(I as f64);
-                st.sample.pitch_d = Some(D as f64);
-            }
-            PidTuningAxis::PID_TUNING_YAW => {
-                st.sample.yaw_des = Some(desired as f64);
-                st.sample.yaw_rate = achieved as f64;
-                st.sample.yaw_p = Some(P as f64);
-                st.sample.yaw_i = Some(I as f64);
-                st.sample.yaw_d = Some(D as f64);
-            }
-            _ => {}
-        },
+        }
         MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA {
             lat,
             lon,
