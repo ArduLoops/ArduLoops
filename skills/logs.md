@@ -9,7 +9,7 @@ tools: list_logs, log_inspect, log_params, log_schema, log_query, log_compute, l
 
 The log tools read a DataFlash file and do what the ArduPilot WebTools do with it:
 - `log_inspect` — file summary: firmware line, message list, logging quality, and the `modes` and `armed` time intervals. `log_schema` — columns and units of a message. `log_query` and `log_compute` — raw rows, statistics, tracking, and frequency response on one message and time interval (`start_us`..`end_us`). `log_params` — parameters recorded in the log.
-- `log_audit` (HardwareReport) — safety audit, health score (0..100), vibrations, clipping, 5V power brownouts, EKF lane switches and innovations, in-flight GPS quality, motor saturation, and safety parameters.
+- `log_audit` (HardwareReport) — safety audit, health score (0..100, or not assessed when the log has no flight time to judge), vibrations, clipping, board voltage, battery sag and C-rate, EKF lane switches and innovations, in-flight GPS quality, motor saturation, and safety parameters.
 - `log_magfit` (MAGFit) — 3-axis compass calibration against World Magnetic Model. Lat/lon override for logs without GPS.
 - `log_filter_review` (FilterReview) — gyro vibration noise, motor peaks, estimated hover throttle, and harmonic notch filter tuning.
 - `log_pid_review` (PIDReview) — the measured response of one rate loop: step response with rise time and overshoot, frequency response with bandwidth, and phase and gain margins when the log supports them. It measures any interval where the target moved: stick motion, or the chirp ArduCopter's System ID mode (SYSTEMID, the SID_ parameters) puts on one axis.

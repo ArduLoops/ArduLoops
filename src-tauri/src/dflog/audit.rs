@@ -13,6 +13,148 @@ pub struct AuditIssue {
 const ATT_LOST_DEG: f64 = 30.0;
 const ATT_LOST_S: f64 = 1.0;
 
+/// LogEvent ids of ArduCopter's land detector (Copter::set_land_complete logs each change).
+const EV_LAND_COMPLETE: u64 = 18;
+const EV_NOT_LANDED: u64 = 28;
+
+/// VIBE limits of ArduPilot's "Measuring Vibration" page, read on the 95th percentile of the
+/// in-flight samples so that a hard landing or one gust is not the level.
+const VIBE_WARN: f64 = 30.0;
+const VIBE_CRIT: f64 = 60.0;
+const VIBE_PERCENTILE: f64 = 95.0;
+/// Clip counts: "low numbers (<100) are likely ok especially if they occur during hard landings".
+const CLIP_WARN: u64 = 100;
+
+/// XKF4/NKF4 SV, SP, SH and SM are square roots of the innovation test ratios: above 1 the
+/// measurement is rejected. Copter's EKF check acts on 1 s of bad variances
+/// (EKF_CHECK_ITERATIONS_MAX 10 at 10 Hz); a shorter rejection is reported as info.
+const EKF_REJECT_HELD_S: f64 = 1.0;
+/// nav_filter_status bit 14 (gps_glitching) in XKF4.SS.
+const EKF_SS_GPS_GLITCHING: u64 = 1 << 14;
+/// NavFilterFaultBit 0 and 1 in XKF4.FS: attitude or velocity estimate is NaN.
+const EKF_FS_NAN: u64 = 1 | 2;
+
+/// Board voltage range ArduPilot's arming check accepts: BRD_VBUS_MIN (default
+/// BOARD_CONFIG_BOARD_VOLTAGE_MIN 4.3 V; 0 turns the check off) to AP_ARMING_BOARD_VOLTAGE_MAX 5.8 V.
+const VBUS_MIN_DEFAULT: f64 = 4.3;
+const VBUS_MAX: f64 = 5.8;
+/// POWR.Flags bits (AP_HAL::AnalogIn::PowerStatusFlag).
+const POWER_USB_CONNECTED: u64 = 4;
+const POWER_OVERCURRENT: u64 = 8 | 16;
+
+/// Battery limits from FlightMD: sag at the peak load per cell, and the current held for 1 s
+/// against BATTn_CAPACITY. ArduPilot sets no limit for either.
+const SAG_WARN_PER_CELL: f64 = 0.5;
+const SAG_CRIT_PER_CELL: f64 = 1.0;
+const C_RATE_WARN: f64 = 30.0;
+/// A full LiPo cell, for the cell count when the log does not give it.
+const LIPO_FULL_V: f64 = 4.2;
+/// GPS HDop is judged on its median over 2 s, as FlightMD does, so one sample is not the level.
+const HDOP_HELD_US: u64 = 2_000_000;
+
+/// The `p`th percentile of `values`, interpolated between neighbours (as numpy's default).
+fn percentile_lerp(values: &[f64], p: f64) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let rank = p / 100.0 * (v.len() - 1) as f64;
+    let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);
+    Some(v[lo] + (v[hi] - v[lo]) * (rank - lo as f64))
+}
+
+/// The highest median of the samples within `window_us` around each sample, and its time:
+/// the level that held for that long rather than one sample.
+fn sustained_peak(samples: &[(u64, f64)], window_us: u64) -> Option<(u64, f64)> {
+    let mut samples = samples.to_vec();
+    samples.sort_by_key(|s| s.0);
+    let samples = samples.as_slice();
+    let half = window_us / 2;
+    let (mut lo, mut hi) = (0usize, 0usize);
+    let mut best: Option<(u64, f64)> = None;
+    for &(t, _) in samples {
+        while samples[lo].0 + half < t { lo += 1; }
+        while hi < samples.len() && samples[hi].0 <= t + half { hi += 1; }
+        let window: Vec<f64> = samples[lo..hi].iter().map(|s| s.1).collect();
+        let median = percentile_lerp(&window, 50.0)?;
+        if best.is_none_or(|(_, b)| median > b) {
+            best = Some((t, median));
+        }
+    }
+    best
+}
+
+/// Parameter prefix of battery instance `index` (0-based): BATT_, BATT2_ .. BATT9_, then BATTA_.
+fn batt_prefix(index: usize) -> String {
+    match index {
+        0 => "BATT_".to_string(),
+        1..=8 => format!("BATT{}_", index + 1),
+        _ => format!("BATT{}_", (b'A' + (index - 9) as u8) as char),
+    }
+}
+
+/// What one battery instance logged in flight.
+#[derive(Default)]
+struct BatSeen {
+    /// (TimeUS, VoltR - Volt): the sag ArduPilot's own resistance estimate gives at that current.
+    sag: Vec<(u64, f64)>,
+    current: Vec<(u64, f64)>,
+    max_rest_v: f64,
+    max_res: f64,
+}
+
+/// XKF4 / NKF4 of the primary core while armed.
+#[derive(Default)]
+struct EkfSeen {
+    samples: usize,
+    max_ratio: f64,
+    reject_since: Option<u64>,
+    last_us: u64,
+    rejected: usize,
+    /// Longest rejection: (start, seconds, peak ratio in it).
+    longest: Option<(u64, f64, f64)>,
+    run_peak: f64,
+    glitching: usize,
+    first_glitch_us: u64,
+    nan_faults: usize,
+    first_nan_us: u64,
+}
+
+impl EkfSeen {
+    fn add(&mut self, us: u64, ratio: f64, ss: Option<u64>, fs: Option<u64>) {
+        self.samples += 1;
+        self.max_ratio = self.max_ratio.max(ratio);
+        if ratio > 1.0 {
+            self.rejected += 1;
+            self.reject_since.get_or_insert(us);
+            self.run_peak = self.run_peak.max(ratio);
+        } else {
+            self.close_run(us);
+        }
+        self.last_us = us;
+        if ss.is_some_and(|ss| ss & EKF_SS_GPS_GLITCHING != 0) {
+            if self.glitching == 0 { self.first_glitch_us = us; }
+            self.glitching += 1;
+        }
+        if fs.is_some_and(|fs| fs & EKF_FS_NAN != 0) {
+            if self.nan_faults == 0 { self.first_nan_us = us; }
+            self.nan_faults += 1;
+        }
+    }
+
+    /// Ends a rejection at `us`, the first sample that was accepted again (or the last one seen).
+    fn close_run(&mut self, us: u64) {
+        if let Some(since) = self.reject_since.take() {
+            let held = us.saturating_sub(since) as f64 / 1e6;
+            if self.longest.is_none_or(|(_, h, _)| held > h) {
+                self.longest = Some((since, held, self.run_peak));
+            }
+            self.run_peak = 0.0;
+        }
+    }
+}
+
 /// IMU instances ArduPilot stores parameters for (INS_MAX_INSTANCES with the two auxiliary ones).
 const INS_INSTANCES: usize = 5;
 /// AccelCalibrator::accept_result: an offset above 1 g or a scale outside 0.8..1.2 fails the calibration.
@@ -74,6 +216,33 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         return json!({ "ok": false, "error": "No message format headers found in log" });
     }
 
+    // Flight phases. Armed time comes from ARM or the Armed/Disarmed events; in-air time is armed
+    // time between ArduCopter's NotLanded and LandComplete events. A log without those events
+    // (Plane, Rover, an older Copter) is in the air while armed, and a log with no arming at all
+    // is judged as a whole.
+    let mut has_arming = false;
+    let mut first_land_event: Option<bool> = None;
+    let mut incomplete = false;
+    walk_only(bytes, &formats, &["ARM", "EV"], |fmt, _, values| {
+        if fmt.name == "ARM" {
+            has_arming |= field_u64(fmt, values, "ArmState").is_some();
+        } else {
+            match field_u64(fmt, values, "Id") {
+                Some(10 | 11 | 15) => has_arming = true,
+                Some(EV_LAND_COMPLETE) if first_land_event.is_none() => first_land_event = Some(true),
+                Some(EV_NOT_LANDED) if first_land_event.is_none() => first_land_event = Some(false),
+                _ => {}
+            }
+        }
+    }, &mut incomplete);
+    // The land detector logs only changes: before its first event the vehicle was in the other state.
+    let land_known = first_land_event.is_some();
+    let mut landed = first_land_event.is_some_and(|first| !first);
+    let in_air = |armed: bool, landed: bool| !has_arming || (armed && !(land_known && landed));
+    let mut in_air_since: Option<u64> = None;
+    let mut in_air_total_us = 0u64;
+    let mut last_us = 0u64;
+
     let mut firmware_version = String::new();
     let mut frame_type = String::new();
     let mut parms: BTreeMap<String, f64> = BTreeMap::new();
@@ -91,36 +260,42 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut max_vibe_y = 0.0f64;
     let mut max_vibe_z = 0.0f64;
     let mut worst_vibe_us = 0u64;
-    let mut max_clip0 = 0u64;
-    let mut max_clip1 = 0u64;
-    let mut max_clip2 = 0u64;
-    let mut last_clip_sum = 0u64;
+    // VIBE per IMU in flight: the worst axis of each sample, and how far the running clip
+    // counter rose between in-flight samples. VIBE.IMU and VIBE.Clip since 4.1; an older log
+    // writes one VIBE with Clip0..Clip2 for three IMUs.
+    let mut vibe_levels: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    let mut clip_prev: BTreeMap<usize, (u64, bool)> = BTreeMap::new();
+    let mut clips: BTreeMap<usize, u64> = BTreeMap::new();
     let mut worst_clip_us = 0u64;
 
     // Power (5V rail Vcc & Battery)
     let mut min_vcc = 100.0f64;
     let mut max_vcc = 0.0f64;
     let mut min_vcc_us = 0u64;
-    let mut sum_vcc = 0.0f64;
     let mut count_vcc = 0usize;
+    let mut max_vcc_us = 0u64;
+    let mut overcurrent = 0usize;
+    let mut first_overcurrent_us = 0u64;
     let mut min_batt_v = 100.0f64;
     let mut min_batt_v_armed = 100.0f64;
     let mut max_batt_curr = 0.0f64;
+    let mut batteries: BTreeMap<usize, BatSeen> = BTreeMap::new();
 
     // GPS (tracked overall and in-flight while armed)
     let mut overall_lowest_fix = 10u64;
     let mut armed_min_fix = 10u64;
     let mut armed_min_sats = 100u64;
-    let mut armed_max_hdop = 0.0f64;
+    let mut hdop_samples: Vec<(u64, f64)> = Vec::new();
+    let mut gps_samples = 0usize;
+    let mut gps_had_3d = false;
     let mut first_gps_degrade_us = 0u64;
-    // The GPS figures before the first arming are the fix being acquired; they are dropped at that arming.
-    let mut gps_armed_from_start = false;
     let mut had_gps_fix_armed = false;
     let mut gps_glitches = 0usize;
 
     // EKF metrics and events
     let mut first_ekf_spike_us = 0u64;
-    let mut max_ekf_ratio = 0.0f64;
+    // The primary core of each EKF's XKF4-style message while armed, by message name.
+    let mut ekf_seen: BTreeMap<String, EkfSeen> = BTreeMap::new();
     let mut max_ekf_vel = 0.0f64;
     let mut max_ekf_pos = 0.0f64;
     let mut max_ekf_hgt = 0.0f64;
@@ -144,6 +319,8 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut first_motor_saturation_us = 0u64;
     let mut hover_throttle_sum = 0.0f64;
     let mut hover_throttle_count = 0usize;
+    let mut rcou_samples = 0usize;
+    let mut att_armed_samples = 0usize;
     let mut mot_thh = None;
 
     // Crash & Watchdog
@@ -161,9 +338,11 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // As for GPS: the figures before the first arming are dropped at that arming.
     let mut imu_armed_from_start = false;
 
-    let mut incomplete = false;
     walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
         let us = time_us(fmt, values).unwrap_or(0);
+        last_us = last_us.max(us);
+        let flying = in_air(is_armed, landed);
+        let armed_or_unknown = is_armed || !has_arming;
 
         if fmt.name.starts_with("IMU") {
             // IMU.I is the instance; a log from before 4.1 writes IMU2 and IMU3 instead.
@@ -260,7 +439,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                     "AutoArmed"
                 },
                 17 => "LandCompleteMaybe",
-                18 => "LandComplete",
+                EV_LAND_COMPLETE => {
+                    landed = true;
+                    "LandComplete"
+                },
                 19 => {
                     gps_glitches += 1;
                     "LostGPS"
@@ -271,7 +453,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                     "CrashDetected"
                 },
                 25 => "SetHome",
-                28 => "NotLanded",
+                EV_NOT_LANDED => {
+                    landed = false;
+                    "NotLanded"
+                },
                 30 => "AutoTuneInitialised",
                 31 => "AutoTuneOff",
                 33 => "AutoTuneSuccess",
@@ -304,35 +489,46 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 events.push(json!({ "time_us": us, "id": id, "name": name }));
             }
         } else if fmt.name == "VIBE" {
-            let mut v_peak = 0.0f64;
-            if let Some(x) = field_f64(fmt, values, "VibeX") { max_vibe_x = max_vibe_x.max(x); v_peak = v_peak.max(x); }
-            if let Some(y) = field_f64(fmt, values, "VibeY") { max_vibe_y = max_vibe_y.max(y); v_peak = v_peak.max(y); }
-            if let Some(z) = field_f64(fmt, values, "VibeZ") { max_vibe_z = max_vibe_z.max(z); v_peak = v_peak.max(z); }
-            let c0 = field_u64(fmt, values, "Clip0").unwrap_or(0);
-            let c1 = field_u64(fmt, values, "Clip1").unwrap_or(0);
-            let c2 = field_u64(fmt, values, "Clip2").unwrap_or(0);
-            max_clip0 = max_clip0.max(c0);
-            max_clip1 = max_clip1.max(c1);
-            max_clip2 = max_clip2.max(c2);
-            let current_clips = c0 + c1 + c2;
-            if current_clips > last_clip_sum && us > 0 {
-                worst_clip_us = us;
-                last_clip_sum = current_clips;
+            let imu = field_u64(fmt, values, "IMU").unwrap_or(0) as usize;
+            let counters: Vec<(usize, u64)> = match field_u64(fmt, values, "Clip") {
+                Some(c) => vec![(imu, c)],
+                None => (0..3).filter_map(|k| Some((k, field_u64(fmt, values, &format!("Clip{k}"))?))).collect(),
+            };
+            for (k, c) in counters {
+                if let Some((prev, prev_flying)) = clip_prev.insert(k, (c, flying)) {
+                    // A counter that drops has restarted; it is not a negative clip count.
+                    if flying && prev_flying && c > prev {
+                        *clips.entry(k).or_default() += c - prev;
+                        if us > 0 { worst_clip_us = us; }
+                    }
+                }
             }
-            if v_peak >= max_vibe_x.max(max_vibe_y).max(max_vibe_z) && us > 0 {
-                worst_vibe_us = us;
+            if flying {
+                let axes = ["VibeX", "VibeY", "VibeZ"].map(|a| field_f64(fmt, values, a).unwrap_or(0.0));
+                max_vibe_x = max_vibe_x.max(axes[0]);
+                max_vibe_y = max_vibe_y.max(axes[1]);
+                max_vibe_z = max_vibe_z.max(axes[2]);
+                let v_peak = axes[0].max(axes[1]).max(axes[2]);
+                vibe_levels.entry(imu).or_default().push(v_peak);
+                if v_peak >= max_vibe_x.max(max_vibe_y).max(max_vibe_z) && us > 0 {
+                    worst_vibe_us = us;
+                }
             }
         } else if fmt.name == "POWR" || fmt.name == "PM" {
             // The board voltage is POWR.Vcc. PM is read too for a log that carries Vcc there.
+            // Only armed time counts, and not while USB powers the board: a bench supply says
+            // nothing about the flight.
+            let flags = field_u64(fmt, values, "Flags").unwrap_or(0);
+            if armed_or_unknown && flags & POWER_OVERCURRENT != 0 {
+                if overcurrent == 0 { first_overcurrent_us = us; }
+                overcurrent += 1;
+            }
             if let Some(vcc) = field_f64(fmt, values, "Vcc") {
-                if vcc > 2.0 && vcc < 10.0 {
-                    let vcc_v = if vcc > 100.0 { vcc * 0.001 } else { vcc };
-                    if vcc_v < min_vcc && us > 0 {
-                        min_vcc_us = us;
-                    }
-                    min_vcc = min_vcc.min(vcc_v);
-                    max_vcc = max_vcc.max(vcc_v);
-                    sum_vcc += vcc_v;
+                if vcc > 2.0 && vcc < 10.0 && armed_or_unknown && flags & POWER_USB_CONNECTED == 0 {
+                    if vcc < min_vcc && us > 0 { min_vcc_us = us; }
+                    if vcc > max_vcc && us > 0 { max_vcc_us = us; }
+                    min_vcc = min_vcc.min(vcc);
+                    max_vcc = max_vcc.max(vcc);
                     count_vcc += 1;
                 }
             }
@@ -348,6 +544,22 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             if let Some(c) = field_f64(fmt, values, "Curr") {
                 max_batt_curr = max_batt_curr.max(c);
             }
+            // Per battery instance in flight: BAT.VoltR is ArduPilot's resting-voltage estimate,
+            // Volt + Curr * Res (AP_BattMonitor_Backend::update_resistance_estimate).
+            let volt = field_f64(fmt, values, "Volt").filter(|v| *v > 1.0);
+            if let (true, Some(volt)) = (flying, volt) {
+                let bat = batteries.entry(field_u64(fmt, values, "Inst").unwrap_or(0) as usize).or_default();
+                if let Some(c) = field_f64(fmt, values, "Curr") {
+                    bat.current.push((us, c));
+                }
+                if let Some(rest) = field_f64(fmt, values, "VoltR") {
+                    bat.sag.push((us, (rest - volt).max(0.0)));
+                    bat.max_rest_v = bat.max_rest_v.max(rest);
+                } else {
+                    bat.max_rest_v = bat.max_rest_v.max(volt);
+                }
+                bat.max_res = bat.max_res.max(field_f64(fmt, values, "Res").unwrap_or(0.0));
+            }
         } else if fmt.name == "GPS" {
             // GPS.Status is the fix type since ArduPilot 3.x. FixType is read for an older log.
             let f = field_u64(fmt, values, "Status").or_else(|| field_u64(fmt, values, "FixType")).unwrap_or(0);
@@ -355,19 +567,15 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             let h = field_f64(fmt, values, "HDop").unwrap_or(99.0);
             if f > 0 { overall_lowest_fix = overall_lowest_fix.min(f); }
 
-            // Evaluate in-flight GPS quality while armed (or fallback to overall if never explicitly armed)
-            if first_armed_us > 0 && !gps_armed_from_start {
-                gps_armed_from_start = true;
-                armed_min_fix = 10;
-                armed_min_sats = 100;
-                armed_max_hdop = 0.0;
-                had_gps_fix_armed = false;
-                first_gps_degrade_us = 0;
-            }
-            if is_armed || first_armed_us == 0 {
+            // GPS quality in flight only: the fix being acquired on the pad is not a fault. A log
+            // without arming is judged from its first 3D fix on.
+            gps_had_3d |= f >= 3;
+            if flying && (has_arming || gps_had_3d) {
+                gps_samples += 1;
                 if f > 0 { armed_min_fix = armed_min_fix.min(f); }
                 if s > 0 { armed_min_sats = armed_min_sats.min(s); }
-                if h > 0.0 && h < 50.0 { armed_max_hdop = armed_max_hdop.max(h); }
+                // 99.99 and above are "no estimate"; HDop without a 3D fix is not judged.
+                if f >= 3 && h > 0.0 && h < 50.0 { hdop_samples.push((us, h)); }
 
                 if f >= 3 && s >= 8 && h < 2.0 {
                     had_gps_fix_armed = true;
@@ -439,16 +647,29 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             max_ekf_hgt = max_ekf_hgt.max(sh);
             max_ekf_mag = max_ekf_mag.max(sm);
 
-            let ratio = sv.max(sp).max(sh).max(sm);
-            if ratio > 1.0 {
-                max_ekf_ratio = max_ekf_ratio.max(ratio);
-                if first_ekf_spike_us == 0 && us > 0 {
+            // The innovation rule reads the core the vehicle flew on (C equal to PI), while armed.
+            // A log from before PI was logged has one core.
+            let core = field_f64(fmt, values, "C");
+            let primary = field_f64(fmt, values, "PI").filter(|pi| *pi >= 0.0);
+            let is_primary = match (core, primary) {
+                (Some(c), Some(pi)) => c == pi,
+                _ => true,
+            };
+            if armed_or_unknown && is_primary {
+                let ratio = sv.max(sp).max(sh).max(sm);
+                ekf_seen.entry(fmt.name.clone()).or_default()
+                    .add(us, ratio, field_u64(fmt, values, "SS"), field_u64(fmt, values, "FS"));
+                if ratio > 1.0 && first_ekf_spike_us == 0 && us > 0 {
                     first_ekf_spike_us = us;
                 }
+            } else if let (true, Some(seen)) = (is_primary, ekf_seen.get_mut(&fmt.name)) {
+                // Disarmed: a rejection still open ends here.
+                seen.close_run(us);
             }
         } else if fmt.name == "RCOU" {
-            // Check motor saturation while armed
-            if is_armed || first_armed_us == 0 {
+            // Motor saturation and hover throttle in flight: spool-up on the ground is not hover.
+            if flying {
+                rcou_samples += 1;
                 let mut sum_pwm = 0.0f64;
                 let mut active_count = 0usize;
                 for i in 1..=8 {
@@ -485,6 +706,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         } else if fmt.name == "ATT" {
             let err = |a: &str, d: &str| Some((field_f64(fmt, values, a)? - field_f64(fmt, values, d)?).abs());
             let e = err("Roll", "DesRoll").unwrap_or(0.0).max(err("Pitch", "DesPitch").unwrap_or(0.0));
+            if is_armed { att_armed_samples += 1; }
             if is_armed && e > ATT_LOST_DEG && us > 0 {
                 let since = *att_err_since.get_or_insert(us);
                 att_err_max = att_err_max.max(e);
@@ -506,7 +728,20 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 }
             }
         }
+        if fmt.name == "ARM" || fmt.name == "EV" {
+            match (in_air(is_armed, landed), in_air_since) {
+                (true, None) => in_air_since = Some(us),
+                (false, Some(since)) => {
+                    in_air_total_us += us.saturating_sub(since);
+                    in_air_since = None;
+                }
+                _ => {}
+            }
+        }
     }, &mut incomplete);
+    if let Some(since) = in_air_since {
+        in_air_total_us += last_us.saturating_sub(since);
+    }
 
     // Finalize armed time
     if is_armed && last_armed_start_us > 0 {
@@ -529,8 +764,21 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         }
     }
 
-    let _avg_vcc = if count_vcc > 0 { sum_vcc / count_vcc as f64 } else { 5.0 };
     let vcc_ripple = if max_vcc >= min_vcc && count_vcc > 0 { max_vcc - min_vcc } else { 0.0 };
+
+    // The EKF the vehicle flew on: AHRS_EKF_TYPE 2 is EKF2 (NKF4), 3 is EKF3 (XKF4); without the
+    // parameter, the one that logged. EKF4 is the EKF1 of a log from before 3.4.
+    let ekf_pref = match parms.get("AHRS_EKF_TYPE").map(|v| *v as i64) {
+        Some(2) => ["NKF4", "XKF4", "EKF4"],
+        _ => ["XKF4", "NKF4", "EKF4"],
+    };
+    let mut ekf = ekf_pref.iter()
+        .find_map(|name| ekf_seen.remove(*name).map(|seen| (*name, seen)))
+        .unwrap_or(("XKF4", EkfSeen::default()));
+    let last_ekf_us = ekf.1.last_us;
+    ekf.1.close_run(last_ekf_us);
+    let (ekf_source, ekf) = ekf;
+    let max_ekf_ratio = ekf.max_ratio;
 
     // Diagnostic verdict and issues list
     let mut issues: Vec<AuditIssue> = Vec::new();
@@ -564,58 +812,116 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         });
     }
 
-    // 3. Vibrations & Clipping
-    let total_clips = max_clip0 + max_clip1 + max_clip2;
-    if total_clips > 100 {
+    // 3. Vibrations & Clipping, in flight
+    let where_flying = if !has_arming { "in the log (it has no arming)" } else if land_known { "in flight" } else { "while armed" };
+    let total_clips: u64 = clips.values().sum();
+    for (&imu, &n) in &clips {
+        if n == 0 { continue; }
+        let hard = n >= CLIP_WARN;
         issues.push(AuditIssue {
-            severity: "critical".into(),
+            severity: if hard { "warning" } else { "info" }.into(),
             category: "vibration".into(),
-            message: format!("Severe accelerometer clipping detected: {} total clips (Clip0: {}, Clip1: {}, Clip2: {}).", total_clips, max_clip0, max_clip1, max_clip2),
-            recommendation: "Accelerometers saturated (>16G/24G). EKF altitude and attitude estimates become unreliable. Balance propellers and inspect flight controller dampening.".into(),
-        });
-    } else if total_clips > 0 {
-        issues.push(AuditIssue {
-            severity: "warning".into(),
-            category: "vibration".into(),
-            message: format!("Minor accelerometer clipping: {} clips.", total_clips),
-            recommendation: "Occasional clipping during hard maneuvers or landing. Check propeller balance and motor bearings.".into(),
+            message: format!("IMU {} accelerometer clipped {n} time(s) {where_flying} (VIBE clip counter{}).", imu + 1, if hard { format!(", {CLIP_WARN} or more is not a hard landing alone") } else { String::new() }),
+            recommendation: "The accelerometer reached its range limit, which corrupts the attitude and height estimate. Look for a loose propeller, a damaged motor bell or a hard impact, and check the flight controller's damping mount.".into(),
         });
     }
 
     let max_vibe = max_vibe_x.max(max_vibe_y).max(max_vibe_z);
-    if max_vibe > 60.0 {
+    let vibe_p95: BTreeMap<usize, f64> = vibe_levels.iter()
+        .filter_map(|(imu, v)| Some((*imu, percentile_lerp(v, VIBE_PERCENTILE)?)))
+        .collect();
+    for (&imu, &level) in &vibe_p95 {
+        if level <= VIBE_WARN { continue; }
+        let critical = level > VIBE_CRIT;
         issues.push(AuditIssue {
-            severity: "critical".into(),
+            severity: if critical { "critical" } else { "warning" }.into(),
             category: "vibration".into(),
-            message: format!("Dangerous vibration levels: {:.1} m/s^2 (X: {:.1}, Y: {:.1}, Z: {:.1}; limit 30 m/s^2).", max_vibe, max_vibe_x, max_vibe_y, max_vibe_z),
-            recommendation: "Vibrations exceed 60 m/s^2. Autopilot navigation may degrade. Mechanically isolate the flight controller or balance props.".into(),
-        });
-    } else if max_vibe > 30.0 {
-        issues.push(AuditIssue {
-            severity: "warning".into(),
-            category: "vibration".into(),
-            message: format!("Elevated vibrations: {:.1} m/s^2 (recommended < 30 m/s^2).", max_vibe),
-            recommendation: "Vibrations are higher than recommended. Check frame rigidity and enable harmonic notch filtering.".into(),
+            message: format!(
+                "IMU {} vibration {level:.1} m/s² {where_flying} (95th percentile of VIBE's worst axis; ArduPilot's limit is {VIBE_WARN} m/s², above {VIBE_CRIT} it is nearly always a problem). Peak {:.1} m/s².",
+                imu + 1, vibe_levels[&imu].iter().cloned().fold(0.0, f64::max),
+            ),
+            recommendation: if critical {
+                "Inspect the propellers for balance and damage, and check the motor bell screws, the frame arm bolts and the flight controller's damping mount before the next flight."
+            } else {
+                "Balance the propellers and check the motor mounts and the flight controller's damping mount."
+            }.into(),
         });
     }
 
-    // 4. Power Subsystem
-    if count_vcc > 0 {
-        if min_vcc < 4.60 {
-            issues.push(AuditIssue {
-                severity: "critical".into(),
-                category: "power".into(),
-                message: format!("Critical 5V rail brownout: Vcc dropped to {:.2}V (nominal 5.0V, safe minimum 4.85V).", min_vcc),
-                recommendation: "Immediate risk of processor reboot. Replace power module or reduce 5V servo / accessory current draw.".into(),
-            });
-        } else if min_vcc < 4.80 || vcc_ripple > 0.35 {
-            issues.push(AuditIssue {
-                severity: "warning".into(),
-                category: "power".into(),
-                message: format!("Suboptimal 5V rail power: Vcc minimum {:.2}V, ripple {:.2}V.", min_vcc, vcc_ripple),
-                recommendation: "5V rail fluctuates under load. Verify power module wiring and capacitor decoupling.".into(),
-            });
+    // 4. Power Subsystem: the board voltage while armed, against the range ArduPilot arms in
+    let vbus_min = parms.get("BRD_VBUS_MIN").copied().unwrap_or(VBUS_MIN_DEFAULT);
+    let vcc_low = count_vcc > 0 && vbus_min > 0.0 && min_vcc < vbus_min;
+    let vcc_high = count_vcc > 0 && max_vcc > VBUS_MAX;
+    if vcc_low || vcc_high {
+        let (v, at) = if vcc_low { (min_vcc, min_vcc_us) } else { (max_vcc, max_vcc_us) };
+        issues.push(AuditIssue {
+            severity: "critical".into(),
+            category: "power".into(),
+            message: format!(
+                "Board voltage {} {v:.2} V at TimeUS {at} while armed, outside the {}..{VBUS_MAX} V that ArduPilot's arming check accepts (BRD_VBUS_MIN to 5.8 V). Range while armed {min_vcc:.2}..{max_vcc:.2} V.",
+                if vcc_low { "fell to" } else { "rose to" },
+                if vbus_min > 0.0 { format!("{vbus_min:.1}") } else { "0".to_string() },
+            ),
+            recommendation: "Check the power module and its cable, and move servos, LEDs and other loads off the flight controller's supply. A brown-out reboots the autopilot in the air.".into(),
+        });
+    }
+    if overcurrent > 0 {
+        issues.push(AuditIssue {
+            severity: "warning".into(),
+            category: "power".into(),
+            message: format!("Peripheral supply over-current flagged in {overcurrent} POWR record(s) while armed, first at TimeUS {first_overcurrent_us} (POWR.Flags)."),
+            recommendation: "A device on the flight controller's peripheral ports draws too much current: check telemetry radios, GPS, cameras and LEDs, and power heavy loads separately.".into(),
+        });
+    }
+
+    // Battery, per instance in flight: the sag ArduPilot's resistance estimate gives at the peak
+    // load, and the current held for 1 s against BATTn_CAPACITY.
+    let mut battery_report = Vec::new();
+    for (&inst, bat) in &batteries {
+        let prefix = batt_prefix(inst);
+        let cells = ((bat.max_rest_v / LIPO_FULL_V).round() as u32).max(1);
+        let sag = sustained_peak(&bat.sag, 1_000_000);
+        let peak_current = sustained_peak(&bat.current, 1_000_000);
+        let capacity = parms.get(&format!("{prefix}CAPACITY")).copied().filter(|c| *c > 0.0);
+        let c_rate = match (peak_current, capacity) {
+            (Some((_, a)), Some(mah)) => Some(a / (mah / 1000.0)),
+            _ => None,
+        };
+        if let Some((at, sag_v)) = sag {
+            let per_cell = sag_v / cells as f64;
+            if per_cell > SAG_WARN_PER_CELL {
+                let critical = per_cell > SAG_CRIT_PER_CELL;
+                issues.push(AuditIssue {
+                    severity: if critical { "critical" } else { "warning" }.into(),
+                    category: "power".into(),
+                    message: format!(
+                        "Battery {} sagged {per_cell:.2} V per cell at its peak load ({sag_v:.2} V on {cells}S, cell count estimated from {:.1} V resting) at TimeUS {at}: BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's internal resistance estimate (up to {:.0} mΩ). Limit {} V per cell.",
+                        inst + 1, bat.max_rest_v, bat.max_res * 1000.0, if critical { SAG_CRIT_PER_CELL } else { SAG_WARN_PER_CELL },
+                    ),
+                    recommendation: "The pack's internal resistance is high for this load. Measure it on a charger and compare with earlier readings, check the connectors and wiring for a bad joint, and use a higher-rated pack if it confirms.".into(),
+                });
+            }
         }
+        if let (Some(c), Some((at, amps)), Some(mah)) = (c_rate, peak_current, capacity) {
+            if c > C_RATE_WARN {
+                issues.push(AuditIssue {
+                    severity: "warning".into(),
+                    category: "power".into(),
+                    message: format!("Battery {} drew {amps:.1} A for 1 s at TimeUS {at}: {c:.1}C of {prefix}CAPACITY {mah:.0} mAh (limit {C_RATE_WARN}C).", inst + 1),
+                    recommendation: format!("Check that the pack's continuous C rating covers this load and that {prefix}CAPACITY is the pack's rated capacity."),
+                });
+            }
+        }
+        battery_report.push(json!({
+            "battery": inst + 1,
+            "cells_estimated": cells,
+            "peak_sag_v": sag.map(|(_, v)| (v * 100.0).round() / 100.0),
+            "peak_sag_per_cell_v": sag.map(|(_, v)| (v / cells as f64 * 100.0).round() / 100.0),
+            "max_resistance_mohm": if bat.max_res > 0.0 { json!((bat.max_res * 10000.0).round() / 10.0) } else { Value::Null },
+            "peak_current_1s_a": peak_current.map(|(_, a)| (a * 10.0).round() / 10.0),
+            "capacity_mah": capacity,
+            "peak_c_rate": c_rate.map(|c| (c * 10.0).round() / 10.0),
+        }));
     }
 
     // 5. EKF Health, Innovations & Lane Switches
@@ -651,12 +957,33 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         });
     }
 
-    if max_ekf_ratio > 1.0 && ekf_lane_switches.is_empty() && ekf_failsafes == 0 {
+    if let (Some((since, held, peak)), true, 0) = (ekf.longest, ekf_lane_switches.is_empty(), ekf_failsafes) {
+        let sustained = held >= EKF_REJECT_HELD_S;
+        issues.push(AuditIssue {
+            severity: if sustained { "warning" } else { "info" }.into(),
+            category: "ekf".into(),
+            message: format!(
+                "EKF rejected a measurement on its primary core while armed: {ekf_source} test ratio above 1.0 in {} record(s), longest {held:.1} s from TimeUS {since} (peak {peak:.2}).{}",
+                ekf.rejected,
+                if sustained { String::new() } else { format!(" Shorter than the {EKF_REJECT_HELD_S} s ArduPilot's EKF check waits before it acts.") },
+            ),
+            recommendation: "See which of SV, SP, SH and SM went above 1 and check that sensor: GPS for velocity and position, the barometer for height, the compass and magnetic interference from motor current for SM.".into(),
+        });
+    }
+    if ekf.nan_faults > 0 {
+        issues.push(AuditIssue {
+            severity: "critical".into(),
+            category: "ekf".into(),
+            message: format!("EKF attitude or velocity estimate was NaN in {} {ekf_source} record(s) while armed, first at TimeUS {} (FS bits 0-1).", ekf.nan_faults, ekf.first_nan_us),
+            recommendation: "Do not fly again before the cause is found: check IMU health, vibration and the EKF messages around that time.".into(),
+        });
+    }
+    if ekf.glitching > 0 {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "ekf".into(),
-            message: format!("EKF innovation variance spiked to {:.1} (limit 1.0).", max_ekf_ratio),
-            recommendation: "Innovation exceeded normal gating. Check for magnetic interference under high motor current or GPS speed jumps.".into(),
+            message: format!("EKF flagged GPS glitching in {} {ekf_source} record(s) while armed, first at TimeUS {} (SS bit 14).", ekf.glitching, ekf.first_glitch_us),
+            recommendation: "The GPS jumped away from the EKF's own estimate. Check for multipath near structures and interference at the GPS, and review the flight path at that time.".into(),
         });
     }
 
@@ -672,19 +999,21 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         });
     }
 
-    // 6. In-flight GPS (Armed window)
+    // 6. GPS in flight. HDop is its median over 2 s, so one sample is not the level.
+    let hdop_held = sustained_peak(&hdop_samples, HDOP_HELD_US);
+    let armed_max_hdop = hdop_held.map_or(0.0, |(_, h)| h);
     if first_armed_us > 0 && armed_min_fix < 3 && armed_min_fix != 10 {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "gps".into(),
-            message: format!("GPS fix lost or degraded during armed flight (minimum fix type: {}, min sats: {}).", armed_min_fix, if armed_min_sats == 100 { 0 } else { armed_min_sats }),
+            message: format!("GPS fix lost or degraded {where_flying} (minimum fix type: {}, min sats: {}).", armed_min_fix, if armed_min_sats == 100 { 0 } else { armed_min_sats }),
             recommendation: "Autonomous modes (Loiter, RTL, Auto) require reliable 3D Fix (type >= 3) and HDop < 1.5. Ensure clear view of sky.".into(),
         });
-    } else if first_armed_us > 0 && armed_max_hdop > 2.0 && armed_max_hdop < 50.0 {
+    } else if let (true, Some((at, h))) = (first_armed_us > 0, hdop_held.filter(|(_, h)| *h > 2.0)) {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "gps".into(),
-            message: format!("Elevated in-flight GPS HDop: peaked at {:.1} (recommended < 1.5, min sats: {}).", armed_max_hdop, armed_min_sats),
+            message: format!("Elevated GPS HDop {where_flying}: {h:.1} held for 2 s at TimeUS {at} (recommended < 1.5, min sats: {armed_min_sats})."),
             recommendation: "Poor satellite geometry during flight degrades horizontal hold accuracy.".into(),
         });
     }
@@ -849,17 +1178,30 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             score -= 10;
         }
     }
-    let health_score = score.clamp(0, 100) as u32;
     let lost = crash_detected || control_lost.is_some();
-    let overall_health = if health_score >= 85 && !lost {
-        "PASS"
-    } else if health_score >= 60 && !lost {
-        "WARN"
-    } else {
-        "FAIL"
+
+    // What the log let each check measure. A check with no records in its window has nothing
+    // to assess, and its PASS would be a guess.
+    let ekf_events = ekf_errors + ekf_failsafes + ekf_lane_switches.len() + yaw_realignments;
+    let assessed = [
+        ("vibrations", !vibe_levels.is_empty() || total_clips > 0),
+        ("ekf", ekf.samples > 0 || ekf_events > 0),
+        ("power", count_vcc > 0 || !batteries.is_empty() || overcurrent > 0),
+        ("gps", gps_samples > 0),
+        ("motors", rcou_samples > 0 || mot_thh.is_some()),
+        ("crash", att_armed_samples > 0 || lost),
+    ];
+    let flight_assessed = assessed.iter().any(|(_, a)| *a);
+    let health_score = flight_assessed.then(|| score.clamp(0, 100) as u32);
+    let overall_health = match health_score {
+        None => "NOT_ASSESSED",
+        Some(s) if s >= 85 && !lost => "PASS",
+        Some(s) if s >= 60 && !lost => "WARN",
+        Some(_) => "FAIL",
     };
 
-    let is_safe = !issues.iter().any(|i| i.severity == "critical");
+    let critical = issues.iter().any(|i| i.severity == "critical");
+    let is_safe = if flight_assessed || critical { json!(!critical) } else { Value::Null };
 
     // Key timeline intervals for graphing
     let mut key_intervals = BTreeMap::new();
@@ -892,7 +1234,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "min_sats": if armed_min_sats == 100 { 0 } else { armed_min_sats }
         }));
     }
-    if min_vcc_us > 0 && min_vcc < 4.85 {
+    if vcc_low && min_vcc_us > 0 {
         key_intervals.insert("power_dip".to_string(), json!({
             "start_us": min_vcc_us.saturating_sub(3_000_000),
             "end_us": min_vcc_us + 3_000_000,
@@ -964,23 +1306,31 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     };
 
     // Subsystem status helper
-    let cat_status = |cat: &str| -> (&'static str, String) {
+    // Info issues are reported and do not change a status; a check with nothing to measure is NOT_ASSESSED.
+    let cat_status = |cat: &str, measured: bool, missing: String| -> (&'static str, String) {
         let cat_issues: Vec<&AuditIssue> = issues.iter().filter(|i| i.category == cat).collect();
-        if cat_issues.iter().any(|i| i.severity == "critical") {
-            ("FAIL", cat_issues[0].message.clone())
-        } else if !cat_issues.is_empty() {
-            ("WARN", cat_issues[0].message.clone())
+        let worst = |sev: &str| cat_issues.iter().find(|i| i.severity == sev).map(|i| i.message.clone());
+        if let Some(m) = worst("critical") {
+            ("FAIL", m)
+        } else if let Some(m) = worst("warning") {
+            ("WARN", m)
+        } else if let Some(m) = worst("info") {
+            ("PASS", m)
+        } else if !measured {
+            ("NOT_ASSESSED", missing)
         } else {
             ("PASS", "Nominal".to_string())
         }
     };
+    let measured = |cat: &str| assessed.iter().any(|(c, a)| *c == cat && *a);
 
-    let (vibe_status, vibe_summary) = cat_status("vibration");
-    let (ekf_status, ekf_summary) = cat_status("ekf");
-    let (power_status, power_summary) = cat_status("power");
-    let (gps_status, gps_summary) = cat_status("gps");
-    let (motors_status, motors_summary) = cat_status("motors");
-    let (safety_status, safety_summary) = cat_status("safety");
+    let no_records = || format!("No records for this check {where_flying}");
+    let (vibe_status, vibe_summary) = cat_status("vibration", measured("vibrations"), no_records());
+    let (ekf_status, ekf_summary) = cat_status("ekf", measured("ekf"), no_records());
+    let (power_status, power_summary) = cat_status("power", measured("power"), no_records());
+    let (gps_status, gps_summary) = cat_status("gps", measured("gps"), no_records());
+    let (motors_status, motors_summary) = cat_status("motors", measured("motors"), no_records());
+    let (safety_status, safety_summary) = cat_status("safety", !parms.is_empty(), "No parameters in the log".to_string());
 
     json!({
         "ok": true,
@@ -995,7 +1345,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 "motors": { "status": motors_status, "summary": motors_summary },
                 "safety_params": { "status": safety_status, "summary": safety_summary },
                 "crash": {
-                    "status": if lost { "FAIL" } else { "PASS" },
+                    "status": if lost { "FAIL" } else if measured("crash") { "PASS" } else { "NOT_ASSESSED" },
                     "summary": if crash_detected { "Crash detected" } else if control_lost.is_some() { "Attitude control lost in flight" } else { "No crash logged" }
                 }
             }
@@ -1013,10 +1363,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "vibe_x_max": (max_vibe_x * 10.0).round() / 10.0,
             "vibe_y_max": (max_vibe_y * 10.0).round() / 10.0,
             "vibe_z_max": (max_vibe_z * 10.0).round() / 10.0,
-            "clip0": max_clip0,
-            "clip1": max_clip1,
-            "clip2": max_clip2,
-            "status": if total_clips > 100 || max_vibe > 60.0 { "critical" } else if total_clips > 0 || max_vibe > 30.0 { "warning" } else { "good" }
+            "p95_per_imu": vibe_p95.iter().map(|(imu, v)| json!({ "imu": imu + 1, "p95_ms2": (v * 10.0).round() / 10.0 })).collect::<Vec<_>>(),
+            "clips_in_flight": clips.iter().map(|(imu, n)| json!({ "imu": imu + 1, "clips": n })).collect::<Vec<_>>(),
+            "status": if vibe_status == "NOT_ASSESSED" { "not measured" } else if vibe_status == "FAIL" { "critical" } else if vibe_status == "WARN" { "warning" } else { "good" }
         },
         "power": {
             "vcc_min": if count_vcc > 0 { json!((min_vcc * 100.0).round() / 100.0) } else { Value::Null },
@@ -1025,7 +1374,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "battery_min_volt": if min_batt_v < 100.0 { json!((min_batt_v * 10.0).round() / 10.0) } else { Value::Null },
             "battery_min_volt_armed": if min_batt_v_armed < 100.0 { json!((min_batt_v_armed * 10.0).round() / 10.0) } else { Value::Null },
             "battery_max_curr": (max_batt_curr * 10.0).round() / 10.0,
-            "status": if count_vcc == 0 { "not measured" } else if min_vcc < 4.60 { "critical" } else if min_vcc < 4.80 { "warning" } else { "healthy" }
+            "batteries": battery_report,
+            "overcurrent_records": overcurrent,
+            "status": if count_vcc == 0 { "not measured" } else if vcc_low || vcc_high { "critical" } else { "healthy" }
         },
         "navigation": {
             "ekf_errors": ekf_errors,
@@ -1034,6 +1385,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "ekf_yaw_resets": ekf_yaw_resets,
             "ekf_yaw_alignments": yaw_alignment_us.len(),
             "max_ekf_ratio": (max_ekf_ratio * 10.0).round() / 10.0,
+            "ekf_source": if ekf.samples > 0 { json!(ekf_source) } else { Value::Null },
+            "ekf_rejected_records": ekf.rejected,
+            "ekf_longest_rejection_s": ekf.longest.map(|(_, held, _)| (held * 10.0).round() / 10.0),
+            "ekf_gps_glitching_records": ekf.glitching,
             "max_ekf_variance": {
                 "velocity": (max_ekf_vel * 10.0).round() / 10.0,
                 "position": (max_ekf_pos * 10.0).round() / 10.0,
@@ -1056,6 +1411,8 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "first_armed_us": first_armed_us,
             "last_disarmed_us": last_disarmed_us,
             "armed_duration_s": ((armed_time_total_us as f64) / 100_000.0).round() / 10.0,
+            "in_air_s": if has_arming { json!(((in_air_total_us as f64) / 100_000.0).round() / 10.0) } else { Value::Null },
+            "phases": if !has_arming { "whole_log" } else if land_known { "armed_and_land_detector" } else { "armed" },
         },
         "modes": modes.into_iter().map(|(t, m)| {
             let name = match m.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
@@ -1076,9 +1433,15 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         },
         "note": concat!(
             "verdict.issues lists each rule that fired, with the number that fired it. A rule that did not fire is not in the list. ",
-            "A subsystem the log has no records for cannot fire a rule: its PASS in health.categories means no rule fired, not that it was measured. A null value in power or navigation is that case. ",
-            "health.score starts at 100 and loses 30 for each critical issue and 10 for each warning. It counts the rules that fired. It does not weigh them, and it is not a measurement. ",
+            "flight.phases says which time the rules read. armed_and_land_detector: armed time between ArduCopter's NotLanded and LandComplete events (flight.in_air_s); armed: armed time, for a log without those events; whole_log: a log with no arming. Vibration, clipping, battery, GPS and motor rules read that in-air time; board voltage, EKF and IMU rules read armed time. The navigation fields named armed_ read the in-air time too. ",
+            "A check with no records in its time has nothing to assess: its status in health.categories is NOT_ASSESSED, and a null value in power or navigation is that case. When no flight check could be assessed, health.score and verdict.safe_to_fly are null and health.status is NOT_ASSESSED. ",
+            "health.score starts at 100 and loses 30 for each critical issue and 10 for each warning; an info issue costs nothing and leaves its category PASS. It counts the rules that fired. It does not weigh them, and it is not a measurement. ",
             "health.status is PASS from 85, WARN from 60, and FAIL below that, when a crash was logged, or when attitude control was lost. ",
+            "Vibration is the 95th percentile of VIBE's worst axis per IMU against ArduPilot's 30 and 60 m/s²; clips are the rise of each IMU's VIBE clip counter in flight, a warning from 100. ",
+            "The EKF innovation rule reads XKF4 (NKF4 with AHRS_EKF_TYPE 2) of the primary core: SV, SP, SH and SM are square roots of the test ratios, above 1.0 the measurement is rejected, and a rejection held for 1 s is a warning, a shorter one info. ",
+            "The board voltage counts armed time without USB power (POWR.Flags), against BRD_VBUS_MIN (4.3 V by default) to 5.8 V, the range ArduPilot's arming check accepts. ",
+            "power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.2 V, rounded; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. ",
+            "navigation.armed_max_gps_hdop is the highest HDop median over 2 s with a 3D fix. ",
             "Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. ",
             "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. ",
             "verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. ",

@@ -84,7 +84,7 @@ function callNumbers(call: CallDetail, t: Tr): string {
     if (n != null) parts.push(`${t(label)} ${n}${unit}`);
   };
   if (call.tool === "log_audit") {
-    if (r.health) parts.push(`${t("Health")} ${r.health.status} · ${r.health.score}`);
+    if (r.health) parts.push(r.health.score == null ? `${t("Health")}: ${t("Not assessed")}` : `${t("Health")} ${r.health.status} · ${r.health.score}`);
     const v = r.vibrations ?? {};
     const vmax = Math.max(v.vibe_x_max ?? 0, v.vibe_y_max ?? 0, v.vibe_z_max ?? 0);
     if (vmax) parts.push(`${t("Vibration")} ${r1(vmax)} m/s²`);
