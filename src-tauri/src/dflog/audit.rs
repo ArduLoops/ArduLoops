@@ -13,6 +13,61 @@ pub struct AuditIssue {
 const ATT_LOST_DEG: f64 = 30.0;
 const ATT_LOST_S: f64 = 1.0;
 
+/// IMU instances ArduPilot stores parameters for (INS_MAX_INSTANCES with the two auxiliary ones).
+const INS_INSTANCES: usize = 5;
+/// AccelCalibrator::accept_result: an offset above 1 g or a scale outside 0.8..1.2 fails the calibration.
+const ACC_OFFS_MAX: f64 = 9.80665;
+const ACC_SCAL_MIN: f64 = 0.8;
+const ACC_SCAL_MAX: f64 = 1.2;
+
+/// Parameter names of IMU instance `index` (0-based), as AP_InertialSensor names them:
+/// INS_ACCOFFS_X, INS_ACC2OFFS_X, INS_TCAL2_TMIN for the first three; INS4_ACCOFFS_X, INS4_TCAL_TMIN for the others.
+struct InsParamNames {
+    acc_id: String,
+    acc_offs: [String; 3],
+    acc_scal: [String; 3],
+    tcal_enable: String,
+    tcal_tmin: String,
+    tcal_tmax: String,
+    tcal_acc: Vec<String>,
+    tcal_gyr: Vec<String>,
+}
+
+fn ins_param_names(index: usize) -> InsParamNames {
+    let n = index + 1;
+    let (prefix, num, tcal_num) = match n {
+        1 => ("INS".to_string(), String::new(), "1".to_string()),
+        2 | 3 => ("INS".to_string(), n.to_string(), n.to_string()),
+        _ => (format!("INS{n}"), String::new(), String::new()),
+    };
+    let acc = format!("{prefix}_ACC{num}");
+    let tcal = format!("{prefix}_TCAL{tcal_num}_");
+    let xyz = |base: &str| ["X", "Y", "Z"].map(|a| format!("{base}{a}"));
+    let coeffs = |kind: &str| (1..=3).flat_map(|k| xyz(&format!("{tcal}{kind}{k}_"))).collect();
+    InsParamNames {
+        acc_id: format!("{acc}_ID"),
+        acc_offs: xyz(&format!("{acc}OFFS_")),
+        acc_scal: xyz(&format!("{acc}SCAL_")),
+        tcal_enable: format!("{tcal}ENABLE"),
+        tcal_tmin: format!("{tcal}TMIN"),
+        tcal_tmax: format!("{tcal}TMAX"),
+        tcal_acc: coeffs("ACC"),
+        tcal_gyr: coeffs("GYR"),
+    }
+}
+
+/// What the IMU messages of one instance showed while armed, or in the whole log when it has no arming.
+#[derive(Clone, Copy, Default)]
+struct ImuSeen {
+    samples: usize,
+    temp_min: Option<(f64, u64)>,
+    temp_max: Option<(f64, u64)>,
+    acc_unhealthy: usize,
+    gyr_unhealthy: usize,
+    first_acc_unhealthy_us: u64,
+    first_gyr_unhealthy_us: u64,
+}
+
 pub fn audit_bytes(bytes: &[u8]) -> Value {
     let formats = parse_formats(bytes);
     if formats.is_empty() {
@@ -101,11 +156,43 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut errors: Vec<Value> = Vec::new();
     let mut modes: Vec<(u64, String)> = Vec::new();
 
+    // IMU temperature and health flags per instance
+    let mut imu_seen = [ImuSeen::default(); INS_INSTANCES];
+    // As for GPS: the figures before the first arming are dropped at that arming.
+    let mut imu_armed_from_start = false;
+
     let mut incomplete = false;
-    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "EKF4", "ERR", "EV", "GPS", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
+    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
         let us = time_us(fmt, values).unwrap_or(0);
 
-        if fmt.name == "MSG" {
+        if fmt.name.starts_with("IMU") {
+            // IMU.I is the instance; a log from before 4.1 writes IMU2 and IMU3 instead.
+            let inst = match fmt.name.as_str() {
+                "IMU2" => 1,
+                "IMU3" => 2,
+                _ => field_u64(fmt, values, "I").unwrap_or(0) as usize,
+            };
+            if first_armed_us > 0 && !imu_armed_from_start {
+                imu_armed_from_start = true;
+                imu_seen = [ImuSeen::default(); INS_INSTANCES];
+            }
+            if inst < INS_INSTANCES && (is_armed || first_armed_us == 0) {
+                let seen = &mut imu_seen[inst];
+                seen.samples += 1;
+                if let Some(t) = field_f64(fmt, values, "T") {
+                    if seen.temp_min.is_none_or(|(m, _)| t < m) { seen.temp_min = Some((t, us)); }
+                    if seen.temp_max.is_none_or(|(m, _)| t > m) { seen.temp_max = Some((t, us)); }
+                }
+                if field_u64(fmt, values, "AH") == Some(0) {
+                    if seen.acc_unhealthy == 0 { seen.first_acc_unhealthy_us = us; }
+                    seen.acc_unhealthy += 1;
+                }
+                if field_u64(fmt, values, "GH") == Some(0) {
+                    if seen.gyr_unhealthy == 0 { seen.first_gyr_unhealthy_us = us; }
+                    seen.gyr_unhealthy += 1;
+                }
+            }
+        } else if fmt.name == "MSG" {
             if let Some(msg) = field_str(fmt, values, "Message") {
                 if firmware_version.is_empty() && (msg.contains("Ardu") || msg.contains("V4.") || msg.contains("V3.")) {
                     firmware_version = msg.clone();
@@ -660,6 +747,95 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         }
     }
 
+    // 9. IMU calibration and health, as the INS section of WebTools HardwareReport reads them
+    let mut imu_report = Vec::new();
+    for (index, seen) in imu_seen.iter().enumerate() {
+        let names = ins_param_names(index);
+        let imu = index + 1;
+        let acc_present = parms.get(&names.acc_id).is_some_and(|id| *id != 0.0);
+        let get3 = |keys: &[String; 3]| -> Option<[f64; 3]> {
+            Some([*parms.get(&keys[0])?, *parms.get(&keys[1])?, *parms.get(&keys[2])?])
+        };
+        let offs = get3(&names.acc_offs);
+        let scal = get3(&names.acc_scal);
+        let mut acc_cal = Value::Null;
+        if let (true, Some(offs), Some(scal)) = (acc_present, offs, scal) {
+            // AP_InertialSensor::accel_calibrated_ok_all: offsets of exactly zero or a zero scale are no calibration.
+            let uncalibrated = offs.iter().all(|v| *v == 0.0) || scal.iter().all(|v| *v == 0.0);
+            let out_of_range = offs.iter().any(|v| v.abs() > ACC_OFFS_MAX) || scal.iter().any(|v| *v < ACC_SCAL_MIN || *v > ACC_SCAL_MAX);
+            acc_cal = json!(if uncalibrated { "none" } else if out_of_range { "out_of_range" } else { "ok" });
+            if uncalibrated {
+                issues.push(AuditIssue {
+                    severity: "warning".into(),
+                    category: "hardware".into(),
+                    message: format!("IMU {imu} accelerometer is not calibrated: {} are all 0.", names.acc_offs[0].trim_end_matches('X').to_string() + "X/Y/Z"),
+                    recommendation: "Do the accelerometer calibration. Without it the attitude estimate carries the sensor's own offset.".into(),
+                });
+            } else if out_of_range {
+                issues.push(AuditIssue {
+                    severity: "warning".into(),
+                    category: "hardware".into(),
+                    message: format!(
+                        "IMU {imu} accelerometer calibration is outside what ArduPilot's calibration accepts (offsets up to {ACC_OFFS_MAX} m/s², scale {ACC_SCAL_MIN}..{ACC_SCAL_MAX}): offsets {:.2}, {:.2}, {:.2}; scale {:.3}, {:.3}, {:.3}.",
+                        offs[0], offs[1], offs[2], scal[0], scal[1], scal[2]
+                    ),
+                    recommendation: "These values did not come from a successful accelerometer calibration on this board. Do the accelerometer calibration again.".into(),
+                });
+            }
+        }
+
+        // TCAL ENABLE 1 applies the correction; 2 is learning, which applies none (AP_InertialSensor_TCal::correct_sensor).
+        let tcal_on = parms.get(&names.tcal_enable).is_some_and(|v| *v == 1.0);
+        let configured = |keys: &[String]| keys.iter().any(|k| parms.get(k).is_some_and(|v| *v != 0.0));
+        let tcal_sensors: Vec<&str> = [("accelerometer", configured(&names.tcal_acc)), ("gyro", configured(&names.tcal_gyr))]
+            .into_iter().filter(|(_, on)| tcal_on && *on).map(|(s, _)| s).collect();
+        let tmin = parms.get(&names.tcal_tmin).copied();
+        let tmax = parms.get(&names.tcal_tmax).copied();
+        if let (false, Some(tmin), Some(tmax)) = (tcal_sensors.is_empty(), tmin, tmax) {
+            let below = seen.temp_min.filter(|(t, _)| *t < tmin);
+            let above = seen.temp_max.filter(|(t, _)| *t > tmax);
+            for (t, at) in below.into_iter().chain(above) {
+                issues.push(AuditIssue {
+                    severity: "warning".into(),
+                    category: "hardware".into(),
+                    message: format!(
+                        "IMU {imu} temperature was {t:.1} °C at TimeUS {at}, outside its temperature calibration range {tmin:.1}..{tmax:.1} °C ({}). Outside that range ArduPilot holds the {} correction at its value for the nearest end of the range.",
+                        names.tcal_enable.trim_end_matches("ENABLE").to_string() + "TMIN/TMAX",
+                        tcal_sensors.join(" and "),
+                    ),
+                    recommendation: "Repeat the IMU temperature calibration over a range that covers the temperatures this vehicle flies at.".into(),
+                });
+            }
+        }
+
+        for (sensor, count, first) in [("accelerometer", seen.acc_unhealthy, seen.first_acc_unhealthy_us), ("gyro", seen.gyr_unhealthy, seen.first_gyr_unhealthy_us)] {
+            if count > 0 {
+                issues.push(AuditIssue {
+                    severity: "warning".into(),
+                    category: "hardware".into(),
+                    message: format!("IMU {imu} {sensor} reported unhealthy in {count} of {} IMU records {}, first at TimeUS {first}.", seen.samples, if first_armed_us > 0 { "while armed" } else { "in the log" }),
+                    recommendation: format!(
+                        "ArduPilot marks a {sensor} unhealthy when it stops delivering samples or keeps reporting errors (IMU.{} counts them). Check the board mounting and the wiring of an external IMU; if it repeats, the sensor or the board is failing.",
+                        if sensor == "gyro" { "EG" } else { "EA" }
+                    ),
+                });
+            }
+        }
+
+        if acc_present || seen.samples > 0 {
+            imu_report.push(json!({
+                "imu": imu,
+                "accel_calibration": acc_cal,
+                "temp_cal": tcal_sensors,
+                "temp_cal_range_c": if tcal_sensors.is_empty() { Value::Null } else { json!([tmin, tmax]) },
+                "temp_min_c": seen.temp_min.map(|(t, _)| (t * 10.0).round() / 10.0),
+                "temp_max_c": seen.temp_max.map(|(t, _)| (t * 10.0).round() / 10.0),
+                "accel_unhealthy_records": seen.acc_unhealthy,
+                "gyro_unhealthy_records": seen.gyr_unhealthy,
+            }));
+        }
+    }
+
     // Compute deterministic Health Score (0..100)
     let mut score = 100i32;
     for issue in &issues {
@@ -826,7 +1002,8 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "firmware": if firmware_version.is_empty() { "ArduPilot (from log)" } else { &firmware_version },
             "frame": if frame_type.is_empty() { "Generic" } else { &frame_type },
             "board_type": parms.get("BRD_TYPE").copied().unwrap_or(0.0) as u32,
-            "servo_motors": servo_motors
+            "servo_motors": servo_motors,
+            "imu": imu_report
         },
         "vibrations": {
             "vibe_x_max": (max_vibe_x * 10.0).round() / 10.0,
@@ -901,6 +1078,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. ",
             "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. ",
             "verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. ",
+            "hardware.imu is per IMU instance: accel_calibration is none (offsets all 0, as ArduPilot's pre-arm check reads it), out_of_range (outside what ArduPilot's accelerometer calibration accepts) or ok; temp_cal names the sensors whose temperature correction is enabled; temperatures and unhealthy records count armed time only, or the whole log when it has no arming. ",
             "key_intervals are the moments around the worst value of each kind, for a chart.",
         ),
     })

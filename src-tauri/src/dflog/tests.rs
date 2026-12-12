@@ -1447,6 +1447,107 @@ mod tests {
         assert!(res["motors"]["saturation_count"].as_u64().unwrap() > 0, "{res}");
     }
 
+    /// PARM rows, ARM rows and IMU rows with ArduPilot's IMU format, for the IMU calibration rules of the audit.
+    fn imu_cal_log(params: &[(&str, f32)], imu_rows: &[(u64, u8, f32, u8, u8)], armed_from_us: u64) -> Vec<u8> {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        push_fmt(&mut buf, 141, "ARM", "QB", "TimeUS,ArmState");
+        push_fmt(&mut buf, 142, "IMU", "QBffffffIIfBBHH", "TimeUS,I,GyrX,GyrY,GyrZ,AccX,AccY,AccZ,EG,EA,T,GH,AH,GHz,AHz");
+        for (name, value) in params {
+            buf.extend_from_slice(&[HEAD1, HEAD2, 140]);
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            let mut bytes = [0u8; 16];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            buf.extend_from_slice(&bytes);
+            buf.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut armed = false;
+        for &(us, inst, temp, gh, ah) in imu_rows {
+            if !armed && us >= armed_from_us {
+                armed = true;
+                buf.extend_from_slice(&[HEAD1, HEAD2, 141]);
+                buf.extend_from_slice(&us.to_le_bytes());
+                buf.push(1);
+            }
+            buf.extend_from_slice(&[HEAD1, HEAD2, 142]);
+            buf.extend_from_slice(&us.to_le_bytes());
+            buf.push(inst);
+            for v in [0.0f32, 0.0, 0.0, 0.0, 0.0, -9.8] {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&temp.to_le_bytes());
+            buf.extend_from_slice(&[gh, ah]);
+            buf.extend_from_slice(&1000u16.to_le_bytes());
+            buf.extend_from_slice(&1000u16.to_le_bytes());
+        }
+        buf
+    }
+
+    fn issue_messages(res: &Value) -> Vec<String> {
+        res["verdict"]["issues"].as_array().unwrap().iter().map(|i| i["message"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn audit_reads_imu_calibration_temperature_range_and_health() {
+        let params = [
+            // IMU 1: no accelerometer calibration; a gyro temperature calibration for 10..40 °C.
+            ("INS_ACC_ID", 1.0), ("INS_ACCOFFS_X", 0.0), ("INS_ACCOFFS_Y", 0.0), ("INS_ACCOFFS_Z", 0.0),
+            ("INS_ACCSCAL_X", 1.0), ("INS_ACCSCAL_Y", 1.0), ("INS_ACCSCAL_Z", 1.0),
+            ("INS_TCAL1_ENABLE", 1.0), ("INS_TCAL1_TMIN", 10.0), ("INS_TCAL1_TMAX", 40.0), ("INS_TCAL1_GYR1_X", 5.0),
+            // IMU 2: a scale past what AccelCalibrator accepts; a temperature calibration still learning.
+            ("INS_ACC2_ID", 2.0), ("INS_ACC2OFFS_X", 0.1), ("INS_ACC2OFFS_Y", -0.2), ("INS_ACC2OFFS_Z", 0.3),
+            ("INS_ACC2SCAL_X", 1.3), ("INS_ACC2SCAL_Y", 1.0), ("INS_ACC2SCAL_Z", 1.0),
+            ("INS_TCAL2_ENABLE", 2.0), ("INS_TCAL2_TMIN", 10.0), ("INS_TCAL2_TMAX", 40.0), ("INS_TCAL2_ACC1_X", 5.0),
+        ];
+        let rows = [
+            // Before arming: IMU 1 below its range does not count.
+            (1_000_000, 0, 5.0, 1, 1), (1_000_000, 1, 45.0, 1, 1),
+            (3_000_000, 0, 30.0, 1, 1), (3_000_000, 1, 45.0, 1, 1),
+            (4_000_000, 0, 45.5, 1, 1), (4_000_000, 1, 46.0, 1, 0),
+            (5_000_000, 0, 44.0, 1, 1), (5_000_000, 1, 46.0, 1, 1),
+        ];
+        let res = audit_bytes(&imu_cal_log(&params, &rows, 2_000_000));
+        let messages = issue_messages(&res);
+        let fired = |part: &str| messages.iter().filter(|m| m.contains(part)).count();
+        assert_eq!(fired("IMU 1 accelerometer is not calibrated: INS_ACCOFFS_X/Y/Z are all 0"), 1, "{messages:?}");
+        assert_eq!(fired("IMU 2 accelerometer calibration is outside"), 1, "{messages:?}");
+        assert_eq!(fired("scale 1.300, 1.000, 1.000"), 1, "{messages:?}");
+        assert_eq!(fired("IMU 1 temperature was 45.5 °C at TimeUS 4000000, outside its temperature calibration range 10.0..40.0 °C (INS_TCAL1_TMIN/TMAX)"), 1, "{messages:?}");
+        assert_eq!(fired("holds the gyro correction"), 1, "{messages:?}");
+        // ENABLE 2 learns a calibration and applies none, so its range is not a finding.
+        assert_eq!(fired("IMU 2 temperature"), 0, "{messages:?}");
+        assert_eq!(fired("IMU 2 accelerometer reported unhealthy in 1 of 3 IMU records while armed, first at TimeUS 4000000"), 1, "{messages:?}");
+        assert_eq!(fired("gyro reported unhealthy"), 0, "{messages:?}");
+        assert!(res["verdict"]["issues"].as_array().unwrap().iter().filter(|i| i["message"].as_str().unwrap().starts_with("IMU")).all(|i| i["category"] == json!("hardware")), "{res}");
+
+        let imu = &res["hardware"]["imu"];
+        assert_eq!(imu[0]["accel_calibration"], json!("none"), "{imu}");
+        assert_eq!(imu[0]["temp_cal"], json!(["gyro"]), "{imu}");
+        assert_eq!(imu[0]["temp_min_c"], json!(30.0), "{imu}");
+        assert_eq!(imu[1]["accel_calibration"], json!("out_of_range"), "{imu}");
+        assert_eq!(imu[1]["temp_cal"], json!([]), "{imu}");
+        assert_eq!(imu[1]["accel_unhealthy_records"], json!(1), "{imu}");
+    }
+
+    #[test]
+    fn a_calibrated_healthy_imu_in_its_temperature_range_fires_no_imu_rule() {
+        let params = [
+            ("INS_ACC_ID", 1.0), ("INS_ACCOFFS_X", 0.12), ("INS_ACCOFFS_Y", -0.05), ("INS_ACCOFFS_Z", 0.4),
+            ("INS_ACCSCAL_X", 1.01), ("INS_ACCSCAL_Y", 0.99), ("INS_ACCSCAL_Z", 1.0),
+            ("INS_TCAL1_ENABLE", 1.0), ("INS_TCAL1_TMIN", 10.0), ("INS_TCAL1_TMAX", 50.0), ("INS_TCAL1_ACC1_X", 5.0),
+            // The fourth IMU is named INS4_..., with no number in its TCAL prefix.
+            ("INS4_ACC_ID", 4.0), ("INS4_ACCOFFS_X", 0.0), ("INS4_ACCOFFS_Y", 0.0), ("INS4_ACCOFFS_Z", 0.0),
+            ("INS4_ACCSCAL_X", 1.0), ("INS4_ACCSCAL_Y", 1.0), ("INS4_ACCSCAL_Z", 1.0),
+        ];
+        let rows = [(1_000_000, 0, 20.0, 1, 1), (2_000_000, 0, 48.0, 1, 1)];
+        let res = audit_bytes(&imu_cal_log(&params, &rows, 0));
+        assert_eq!(issue_messages(&res), vec!["IMU 4 accelerometer is not calibrated: INS4_ACCOFFS_X/Y/Z are all 0.".to_string()], "{res}");
+        assert_eq!(res["hardware"]["imu"][0]["accel_calibration"], json!("ok"), "{res}");
+        assert_eq!(res["hardware"]["imu"][0]["temp_cal"], json!(["accelerometer"]), "{res}");
+    }
+
     #[test]
     fn sitl_pid_review_reads_system_id_chirps() {
         // ArduCopter's System ID mode on the roll, then the pitch angle input, from Stabilize: the
