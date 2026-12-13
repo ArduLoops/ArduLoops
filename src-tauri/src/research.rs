@@ -1101,9 +1101,10 @@ const SEARCH_CONTEXT: usize = 40;
 const SEARCH_MIN_CONTEXT: usize = 20;
 /// Hits in all that come with their whole function, without `context`.
 const FEW_HITS: usize = 3;
+const NEAR_LINES: usize = 10;
 
 /// The lines of the function or block around line `i`: from its signature, a line at the left margin, to the `}` at
-/// the left margin that closes it; at most 150 lines, centred on `i` when the block is longer or has no such edges.
+/// the left margin that closes it, at most 150 lines; ten lines either side when the block is longer or has no such edges.
 fn enclosing_block(lines: &[&str], i: usize) -> (usize, usize) {
     let last = lines.len().saturating_sub(1);
     let at_margin = |line: &str| line.chars().next().is_some_and(|c| !c.is_whitespace());
@@ -1122,7 +1123,8 @@ fn enclosing_block(lines: &[&str], i: usize) -> (usize, usize) {
     let end = (i..=(i + MIN_WINDOW).min(last)).find(|&k| lines[k].starts_with('}'));
     match (start, end) {
         (Some(from), Some(to)) if to - from < MIN_WINDOW => (from, to),
-        _ => (i.saturating_sub(MIN_WINDOW / 2), (i + MIN_WINDOW / 2).min(last)),
+        // A declaration in a header, a table, or a function longer than the window: the lines near the hit.
+        _ => (i.saturating_sub(NEAR_LINES), (i + NEAR_LINES).min(last)),
     }
 }
 const SEARCH_LINES: usize = 300;
@@ -1160,9 +1162,15 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob), ("resolved", tag)], None),
         }
     }
+    let named = !files.is_empty() || glob.is_some();
     files.retain(|path| allowed_path(path));
     if files.is_empty() {
-        return render_doc(&[("ok", "false"), ("error", "pass path, paths, or a glob inside ArduCopter, ArduPlane, Rover, or libraries")], None);
+        let error = if named {
+            "the files to search are inside ArduCopter, ArduPlane, Rover, or libraries"
+        } else {
+            "a search needs where to look: the vehicle's folder such as `ArduPlane/` as `path`, or a library such as `libraries/AP_AHRS/`; a message is usually in the library named after its subsystem (AP_AHRS, AP_Arming, AP_GPS, AP_NavEKF3)"
+        };
+        return render_doc(&[("ok", "false"), ("error", error)], None);
     }
     let skipped: Vec<String> = files.split_off(files.len().min(SEARCH_FILES));
     let mut hits: Vec<String> = Vec::new();
@@ -1416,7 +1424,13 @@ fn folder_entries(tree: &[String], dir: &str) -> Vec<String> {
 
 fn list_dir(tag: &str, dir: &str) -> Result<Vec<String>, String> {
     match source_tree(tag) {
-        Ok(tree) => return Ok(folder_entries(&tree, dir).into_iter().filter(|path| allowed_path(path)).collect()),
+        Ok(tree) => {
+            let folder = format!("{}/", dir.trim_end_matches('/'));
+            if !tree.contains(&folder) {
+                return Err(format!("there is no folder {folder} in {tag}"));
+            }
+            return Ok(folder_entries(&tree, dir).into_iter().filter(|path| allowed_path(path)).collect());
+        }
         Err(error) if error == RATE_LIMITED => return Err(error),
         Err(_) => {}
     }
@@ -1961,6 +1975,9 @@ mod tests {
         let text = "int a;\n\nvoid AP_X::check()\n{\n    int b = 1;\n    if (b) {\n        fail(\"Bad fix\");\n    }\n}\n\nvoid AP_X::other()\n{\n}\n";
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(super::enclosing_block(&lines, 6), (2, 8));
+        let header: Vec<String> = (0..100).map(|n| format!("    void member_{n}();")).collect();
+        let header: Vec<&str> = header.iter().map(String::as_str).collect();
+        assert_eq!(super::enclosing_block(&header, 50), (40, 60), "a declaration has no function around it");
     }
 
     #[test]

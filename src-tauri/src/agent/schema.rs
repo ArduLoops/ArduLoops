@@ -807,7 +807,7 @@ fn tool_schema_static() -> Value {
                 "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files and folders without reading them; `*` is any run of characters and case does not matter.",
                 "With `pattern`, the result is the lines of those files, or of up to 150 files the glob or a folder `path` ending in `/` holds, that contain it: one `path:line: text` per hit, at most 80.",
                 "With `pattern` and `context`, each hit comes with that many lines before and after it, so a search also shows the code around each hit.",
-                "With `pattern` and no `context`, 3 hits or fewer in all come each with the whole function around it, up to 150 lines.",
+                "With `pattern` and no `context`, 3 hits or fewer in all come each with the whole function around it, up to 150 lines, or the ten lines either side of a hit outside a function.",
                 "One call reads at most 8 files; several files share 500 lines unless a file gives its own `end_line`.",
                 "`path` is a repository path a previous tool result already named, or a file a glob listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
                 "A guessed filename is not in the tree.",

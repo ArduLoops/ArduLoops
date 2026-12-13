@@ -538,6 +538,12 @@ fn round2(v: Option<&Value>) -> Value {
 /// The catalog for the assistant: ids the rows share said once, the repository url left out, and `boards` narrowed
 /// to `board_id` when the call names one. The MCP server and the app keep the service's own shape.
 pub(crate) fn catalog_brief(args: &Value, result: Value) -> Value {
+    // A release name or `stable` in place of a version id is a 404 from the catalog.
+    if result["ok"] == false && result["error"].as_str().is_some_and(|e| e.contains("/versions/") && e.contains("404")) {
+        let mut result = result;
+        result["note"] = json!("version_id is the `id` of a row from `versions`, such as ardupilot-93448b71…-1a3ca19e; a release name or `stable` is not one.");
+        return result;
+    }
     let Some(rows) = result.get("result").and_then(Value::as_array).or_else(|| result.as_array()) else {
         return result;
     };

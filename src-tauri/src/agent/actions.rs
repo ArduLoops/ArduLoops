@@ -694,13 +694,19 @@ fn source_read(frame: &str, args: &Value) -> Value {
         if let Some(path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
             paths.push(path.to_string());
         }
-        let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let mut glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        // A glob without `*` names one file or folder: it is read as a path.
+        if let Some(named) = glob.filter(|g| !g.contains('*')) {
+            paths.push(named.to_string());
+            glob = None;
+        }
         let context = args["context"].as_u64().unwrap_or(0) as usize;
         return crate::research::source_search(frame, &paths, glob, pattern, context);
     }
-    if let Some(glob) = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(glob) = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty() && (s.contains('*') || s.ends_with('/'))) {
         return crate::research::source_glob(frame, glob);
     }
+    let named_glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let mut paths: Vec<(String, i64, Option<i64>)> = Vec::new();
     if let Some(list) = args["paths"].as_array() {
         for item in list {
@@ -713,7 +719,7 @@ fn source_read(frame: &str, args: &Value) -> Value {
             }
         }
     }
-    if let Some(path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()).or(named_glob) {
         paths.push((path.to_string(), start, end));
     }
     if paths.is_empty() {
