@@ -802,7 +802,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "firmware_source_read",
             "description": doc!(
-                "Read a source file, or a line range of it, at the release the vehicle on the link runs, or the latest stable release with no vehicle; `firmware` in the result names it.",
+                "Read a source file, or a line range of it, at the release the vehicle on the link runs, or the latest stable release with no vehicle; a file in ArduPlane, ArduCopter or Rover is read at that vehicle's release. `firmware` in the result names it.",
                 "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
                 "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files and folders without reading them; `*` is any run of characters and case does not matter.",
                 "With `pattern`, the result is the lines of those files, or of up to 150 files the glob or a folder `path` ending in `/` holds, that contain it: one `path:line: text` per hit, at most 80.",
@@ -812,7 +812,7 @@ fn tool_schema_static() -> Value {
                 "`path` is a repository path a previous tool result already named, or a file a glob listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
                 "A guessed filename is not in the tree.",
                 "`start_line` and `end_line` are inclusive.",
-                "One file without `end_line` is read whole up to 1200 lines; `next_line` continues a longer file. A range shorter than 150 lines is widened to 150 lines around it.",
+                "One file without `end_line` is read whole up to 600 lines; `next_line` continues a longer file. A range shorter than 150 lines is widened to 150 lines around it.",
                 "The result is text.",
                 "`metadata` names the file, the tag, the line range, `next_line`, and `line_count`.",
                 "`content` is the file text.",
@@ -829,7 +829,7 @@ fn tool_schema_static() -> Value {
                     "context": { "type": "number", "description": "With `pattern`: lines shown before and after each hit, from 20 up to 40. Omit it for the hit lines only, or each hit's function when there are 3 hits or fewer." },
                     "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." },
                     "start_line": { "type": "number", "description": "First line, inclusive. Defaults to 1." },
-                    "end_line": { "type": "number", "description": "Last line, inclusive. Omit it to read one file whole, up to 1200 lines." }
+                    "end_line": { "type": "number", "description": "Last line, inclusive. Omit it to read one file whole, up to 600 lines." }
                 }
             }
         },

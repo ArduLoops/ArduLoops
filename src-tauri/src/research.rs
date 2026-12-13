@@ -943,7 +943,7 @@ pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -
             ("error", "path must stay inside ArduCopter, ArduPlane, Rover, or libraries"),
         ], None);
     }
-    let (tag, vehicle) = source_tag(frame);
+    let (tag, vehicle) = source_tag(path_frame(frame, path));
     let tag = tag.as_str();
     let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
     let text = match get_source(&url) {
@@ -988,7 +988,7 @@ fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSli
 }
 
 /// Lines one file read returns at most: most ArduPilot source files fit whole.
-const SOURCE_LINES: usize = 1200;
+const SOURCE_LINES: usize = 600;
 const MIN_WINDOW: usize = 150;
 
 struct LineSlice {
@@ -1057,7 +1057,7 @@ pub fn source_many(frame: &str, paths: &[(String, i64, Option<i64>)]) -> Value {
 }
 
 pub fn source_glob(frame: &str, pattern: &str) -> Value {
-    let (tag, _) = source_tag(frame);
+    let (tag, _) = source_tag(path_frame(frame, pattern));
     let tag = tag.as_str();
     let (dir, file_glob) = match split_glob(pattern) {
         Ok(parts) => parts,
@@ -1133,7 +1133,8 @@ const SEARCH_LINES: usize = 300;
 /// alternatives. Each hit is `path:line: text`, so the model reads around a line instead of paging through a file.
 pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str, context: usize) -> Value {
     let context = if context == 0 { 0 } else { context.clamp(SEARCH_MIN_CONTEXT, SEARCH_CONTEXT) };
-    let (tag, _) = source_tag(frame);
+    let first = paths.first().map(String::as_str).or(glob).unwrap_or("");
+    let (tag, _) = source_tag(path_frame(frame, first));
     let tag = tag.as_str();
     let needles: Vec<String> = pattern.split('|').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
     if needles.is_empty() {
@@ -1300,6 +1301,21 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
 fn source_tag(frame: &str) -> (String, &'static str) {
     let kind = vehicle_kind(frame);
     (target(kind).tag, kind)
+}
+
+/// A vehicle folder names its vehicle: `ArduPlane/...` is read from the plane release whatever vehicle is linked.
+/// A path in `libraries` keeps the frame's vehicle.
+fn path_frame<'a>(frame: &'a str, path: &str) -> &'a str {
+    let path = path.trim().trim_start_matches('/');
+    if path.starts_with("ArduPlane/") {
+        "plane"
+    } else if path.starts_with("Rover/") {
+        "rover"
+    } else if path.starts_with("ArduCopter/") {
+        "copter"
+    } else {
+        frame
+    }
 }
 
 fn split_glob(pattern: &str) -> Result<(String, String), String> {
@@ -1884,8 +1900,8 @@ mod tests {
         let long: Vec<&str> = owned_long.iter().map(String::as_str).collect();
         let chunk = line_window(&long, 1, None);
         assert_eq!(chunk.start, 1);
-        assert_eq!(chunk.end, 1200);
-        assert_eq!(chunk.next_line, Some(1201));
+        assert_eq!(chunk.end, 600);
+        assert_eq!(chunk.next_line, Some(601));
         let wide: Vec<String> = (0..40).map(|_| "y".repeat(1_000)).collect();
         let wide_lines: Vec<&str> = wide.iter().map(String::as_str).collect();
         let wide_slice = line_window(&wide_lines, 1, None);
@@ -2000,6 +2016,9 @@ mod tests {
         assert!(split_glob("libraries/**/*.cpp").is_err());
         assert!(split_glob("libraries/AP_HAL_ChibiOS/hwdef/*Matek*/hwdef.dat").is_ok());
         assert!(split_glob("*/hwdef.dat").is_err());
+        assert_eq!(super::path_frame("copter", "ArduPlane/tailsitter.cpp"), "plane");
+        assert_eq!(super::path_frame("plane", "libraries/AP_GPS/AP_GPS.cpp"), "plane");
+        assert_eq!(super::path_frame("copter", "Rover/mode.cpp"), "rover");
         assert!(split_glob("*.cpp").is_err());
         // A board folder by part of its name, whatever the case.
         let (_, board) = split_glob("libraries/AP_HAL_ChibiOS/hwdef/*stellar*").unwrap();
