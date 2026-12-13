@@ -407,11 +407,16 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
             )),
         ], None),
     };
-    let titled = best_page(&pages, query);
+    // A title with every word first, then the page whose text has them, then a title with most of them:
+    // "bi-directional dshot" is a section of DShot ESCs, not the FrSky page titled Bi-Directional.
+    let mut titled = best_page(&pages, query, true);
     let found = match &titled {
         Some(_) => None,
         None => fulltext_page(site, query),
     };
+    if titled.is_none() && found.is_none() {
+        titled = best_page(&pages, query, false);
+    }
     let Some((docname, title)) = titled.clone().or_else(|| found.as_ref().map(|(d, t, _)| (d.clone(), t.clone()))) else {
         let near = near_pages(&pages, query, 6);
         if near.is_empty() {
@@ -491,7 +496,7 @@ fn wiki_terms(site: &str) -> Result<TermIndex, String> {
             return Ok(hit.clone());
         }
     }
-    let path = data_dir().join("cache").join(format!("wiki-{site}-terms.json"));
+    let path = data_dir().join("cache").join(format!("wiki-{site}-terms-v2.json"));
     let fresh = fs::metadata(&path)
         .and_then(|meta| meta.modified())
         .ok()
@@ -525,18 +530,29 @@ fn term_index(raw: &str) -> Result<TermIndex, String> {
     let strings = |key: &str| -> Vec<String> {
         index[key].as_array().map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
     };
-    let terms = index["terms"]
+    let page_list = |pages: &Value| -> Vec<usize> {
+        match pages {
+            Value::Array(items) => items.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect(),
+            other => other.as_u64().map(|n| vec![n as usize]).unwrap_or_default(),
+        }
+    };
+    let mut terms: HashMap<String, Vec<usize>> = index["terms"]
         .as_object()
         .ok_or_else(|| "docs index has no term table".to_string())?
         .iter()
-        .map(|(term, pages)| {
-            let pages = match pages {
-                Value::Array(items) => items.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect(),
-                other => other.as_u64().map(|n| vec![n as usize]).unwrap_or_default(),
-            };
-            (term.clone(), pages)
-        })
+        .map(|(term, pages)| (term.clone(), page_list(pages)))
         .collect();
+    // Sphinx keeps the words of titles and headings apart: "DShot ESCs" is under `dshot` only in `titleterms`.
+    if let Some(titled) = index["titleterms"].as_object() {
+        for (term, pages) in titled {
+            let list = terms.entry(term.clone()).or_default();
+            for page in page_list(pages) {
+                if !list.contains(&page) {
+                    list.push(page);
+                }
+            }
+        }
+    }
     Ok(TermIndex { docnames: strings("docnames"), titles: strings("titles"), terms })
 }
 
@@ -597,7 +613,21 @@ fn fulltext_candidates(index: &TermIndex, query: &str, n: usize) -> Vec<usize> {
     let need = best.saturating_sub(1).max(used.div_ceil(3) * 2).clamp(1, best);
     let mut ranked: Vec<(usize, f64)> = cover.into_iter().filter(|(_, (hits, _))| *hits >= need).map(|(page, (_, weight))| (page, weight)).collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
-    ranked.into_iter().take(n).map(|(page, _)| page).collect()
+    // Many pages mention "bi-directional DShot" in passing and one is titled DShot ESCs: up to 8 pages whose title has
+    // a query word come first and win a tie of text scores; the rarest-word pages follow, so a message text still
+    // finds the page that quotes it.
+    let titled: Vec<usize> = ranked
+        .iter()
+        .filter(|(page, _)| {
+            let title = tokens(index.titles.get(*page).map(String::as_str).unwrap_or(""));
+            words.iter().any(|word| title.iter().any(|t| t == word || (word.len() >= 4 && t.starts_with(word.as_str()))))
+        })
+        .take(8)
+        .map(|(page, _)| *page)
+        .collect();
+    let mut picked = titled.clone();
+    picked.extend(ranked.iter().map(|(page, _)| *page).filter(|page| !titled.contains(page)).take(n));
+    picked
 }
 
 static ARTICLES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -742,10 +772,13 @@ fn compact_index(text: &str) -> Result<String, String> {
     Ok(json!({ "docnames": docs, "titles": titles }).to_string())
 }
 
-fn best_page(pages: &[(String, String)], query: &str) -> Option<(String, String)> {
+/// The page whose title (or docname) has the query's words. `all` asks for every word; without it most of them do.
+/// A tie goes to the shorter title: "ESC Telemetry" before "ESC Telemetry Based Harmonic Notch Setup".
+fn best_page(pages: &[(String, String)], query: &str, all: bool) -> Option<(String, String)> {
     let q = query.to_ascii_lowercase();
     let words: Vec<&str> = q.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 1).collect();
     let mut best: Option<(i32, usize)> = None;
+    let mut matched_all = false;
     for (i, (doc, title)) in pages.iter().enumerate() {
         let hay = format!("{title} {doc}").to_ascii_lowercase();
         // Whole words: `rat` from ATC_RAT_RLL_SMAX is not inside `configuration`. A word of four letters or more
@@ -756,17 +789,25 @@ fn best_page(pages: &[(String, String)], query: &str) -> Option<(String, String)
         if hay.contains(&q) {
             score += 40;
         }
-        for word in &words {
-            if has(word) {
-                score += 8;
-            }
+        if title.eq_ignore_ascii_case(query) {
+            score += 20;
         }
+        let found = words.iter().filter(|word| has(word)).count();
+        score += 8 * found as i32;
         if doc.contains("mode") && words.iter().any(|word| has(word)) {
             score += 12;
         }
-        if score > best.map(|(s, _)| s).unwrap_or(0) {
-            best = Some((score, i));
+        if all && found < words.len() {
+            continue;
         }
+        let shorter = best.is_some_and(|(s, at)| s == score && title.len() < pages[at].1.len());
+        if score > best.map(|(s, _)| s).unwrap_or(0) || shorter {
+            best = Some((score, i));
+            matched_all = found == words.len();
+        }
+    }
+    if all && !matched_all {
+        return None;
     }
     // Most of the words: "lua battery" is not a page about some battery that never says Lua.
     let need = 8 * (words.len() / 2 + 1) as i32;
@@ -1813,10 +1854,12 @@ mod tests {
     #[test]
     fn search_index_arrays_match_a_mode_title() {
         let raw = r#"Search.setIndex({"docnames": ["docs/stabilize-mode", "docs/acro-mode"], "titles": ["Stabilize Mode", "Acro Mode"], "terms": {"a": [1]}})"#;
+        let index = super::term_index(r#"Search.setIndex({"docnames": ["a", "b"], "titles": ["A", "DShot"], "terms": {"dshot": 0}, "titleterms": {"dshot": 1}})"#).unwrap();
+        assert_eq!(index.terms["dshot"], vec![0, 1], "a title word counts as a page word");
         let docs = json_string_array(raw, "docnames").unwrap();
         let titles = json_string_array(raw, "titles").unwrap();
         let pages: Vec<(String, String)> = docs.into_iter().zip(titles).collect();
-        let (doc, title) = best_page(&pages, "STABILIZE").unwrap();
+        let (doc, title) = best_page(&pages, "STABILIZE", false).unwrap();
         assert_eq!(doc, "docs/stabilize-mode");
         assert_eq!(title, "Stabilize Mode");
     }
@@ -1828,15 +1871,15 @@ mod tests {
             ("docs/loiter-mode".to_string(), "Loiter Mode".to_string()),
         ];
         // `rat` is inside `configuration`; no page is about ATC_RAT_RLL_SMAX.
-        assert!(best_page(&pages, "ATC_RAT_RLL_SMAX").is_none());
-        assert_eq!(best_page(&pages, "loiter").unwrap().0, "docs/loiter-mode");
+        assert!(best_page(&pages, "ATC_RAT_RLL_SMAX", false).is_none());
+        assert_eq!(best_page(&pages, "loiter", false).unwrap().0, "docs/loiter-mode");
         let pages = vec![
             ("docs/common-aerotate-dronecan-battery".to_string(), "Aerotate DroneCAN Battery".to_string()),
             ("docs/common-lua-scripts".to_string(), "Lua Scripts".to_string()),
         ];
-        assert!(best_page(&pages, "lua battery").is_none());
-        assert_eq!(best_page(&pages, "lua scripts").unwrap().0, "docs/common-lua-scripts");
-        assert!(best_page(&pages, "smart battery health telemetry").is_none());
+        assert!(best_page(&pages, "lua battery", false).is_none());
+        assert_eq!(best_page(&pages, "lua scripts", false).unwrap().0, "docs/common-lua-scripts");
+        assert!(best_page(&pages, "smart battery health telemetry", false).is_none());
     }
 
     #[test]
@@ -1846,11 +1889,25 @@ mod tests {
             ("docs/common-prearm-safety-checks".to_string(), "Pre-Arm Safety Checks".to_string()),
             ("docs/loiter-mode".to_string(), "Loiter Mode".to_string()),
         ];
-        assert!(best_page(&pages, "Compass not calibrated arming").is_none());
+        assert!(best_page(&pages, "Compass not calibrated arming", false).is_none());
         let near = near_pages(&pages, "Compass not calibrated arming", 6);
         assert_eq!(near.first().map(String::as_str), Some("Compass Calibration"));
         assert!(!near.iter().any(|t| t == "Loiter Mode"));
-        assert_eq!(best_page(&pages, "Pre-Arm Safety Checks").unwrap().0, "docs/common-prearm-safety-checks");
+        assert_eq!(best_page(&pages, "Pre-Arm Safety Checks", false).unwrap().0, "docs/common-prearm-safety-checks");
+    }
+
+    #[test]
+    fn a_title_with_every_word_wins_and_a_tie_goes_to_the_shorter_title() {
+        let pages = vec![
+            ("docs/common-esc-telem-based-notch".to_string(), "ESC Telemetry Based Harmonic Notch Setup".to_string()),
+            ("docs/common-esc-telemetry".to_string(), "ESC Telemetry".to_string()),
+            ("docs/common-frsky-yaapu".to_string(), "Yaapu FrSky GCS using FrSky Bi-Directional Telemetry".to_string()),
+            ("docs/common-dshot-escs".to_string(), "DShot ESCs".to_string()),
+        ];
+        assert_eq!(best_page(&pages, "esc telemetry", true).unwrap().0, "docs/common-esc-telemetry");
+        // Two of three words in a title are not enough before the page text has been searched.
+        assert!(best_page(&pages, "bi-directional dshot", true).is_none());
+        assert!(best_page(&pages, "bi-directional dshot", false).is_some());
     }
 
     #[test]
