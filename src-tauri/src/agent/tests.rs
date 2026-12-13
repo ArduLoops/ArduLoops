@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod link_wait_tests {
-        use super::{arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
+        use super::{arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
     use crate::link::Sample;
     use rusqlite::Connection;
     use serde_json::{json, Value};
@@ -627,7 +627,11 @@ print(default_api.recent_status(limit=10))
     fn a_stopped_turn_releases_the_next_message() {
         let first = begin_live("stopped-chat");
         assert!(turn_is_live("stopped-chat"));
-        halt_turn();
+        let other = begin_live("other-chat");
+        halt_turn("stopped-chat");
+        assert!(!gen_halted(other), "stopping one chat leaves the other running");
+        end_live(other);
+        adopt_live(first);
         assert!(turn_is_live("stopped-chat"));
         assert!(turn_halted());
         end_live(first);

@@ -1513,6 +1513,36 @@ function ChatPane({
   const [filterOpen, setFilterOpen] = useState(false);
   const narrow = useNarrow();
   const [chatsOpen, setChatsOpen] = useState(() => !window.matchMedia("(max-width: 768px)").matches);
+  // Chats whose turn is still running, such as a chat left while it answers, and chats whose turn ended while
+  // another chat was open: marked in the list until the user opens them.
+  const [running, setRunning] = useState<string[]>([]);
+  const [unread, setUnread] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("ai-unread-chats") || "[]") as string[]; } catch { return []; }
+  });
+  const shownChat = useRef(chatId);
+  shownChat.current = chatId;
+  const wasRunning = useRef<string[]>([]);
+  useEffect(() => {
+    let gone = false;
+    const poll = () => void ai.liveChats().then((row) => {
+      if (gone) return;
+      const ended = wasRunning.current.filter((id) => !row.chats.includes(id) && id !== shownChat.current);
+      wasRunning.current = row.chats;
+      if (ended.length) setUnread((was) => [...new Set([...was, ...ended])]);
+      setRunning((was) => (was.join() === row.chats.join() ? was : row.chats));
+    }, () => {});
+    poll();
+    const timer = window.setInterval(poll, 2000);
+    return () => { gone = true; window.clearInterval(timer); };
+  }, []);
+  useEffect(() => {
+    setUnread((was) => (was.includes(chatId) ? was.filter((id) => id !== chatId) : was));
+  }, [chatId]);
+  useEffect(() => {
+    // Deleted chats drop out once the list has loaded.
+    const kept = chats.length ? unread.filter((id) => chats.some((chat) => chat.id === id)) : unread;
+    localStorage.setItem("ai-unread-chats", JSON.stringify(kept));
+  }, [unread, chats]);
   useEffect(() => {
     if (narrow) setChatsOpen(false);
   }, [narrow]);
@@ -1774,8 +1804,8 @@ function ChatPane({
               ) : (
                 <button
                   type="button"
-                  className={chat.id === chatId ? "on" : ""}
-                  title={chat.title}
+                  className={`${chat.id === chatId ? "on" : ""}${running.includes(chat.id) ? " running" : unread.includes(chat.id) ? " unread" : ""}`.trim()}
+                  title={running.includes(chat.id) ? `${chat.title} · ${t("Answering")}` : unread.includes(chat.id) ? `${chat.title} · ${t("New answer")}` : chat.title}
                   onClick={() => { onPick(chat.id); if (narrow) setChatsOpen(false); }}
                   onDoubleClick={() => setRenaming(chat.id)}
                 >

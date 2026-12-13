@@ -91,6 +91,7 @@ pub fn route(
         ("POST", "/ai/chats") => Ok(create_chat(&c, body)),
         ("POST", "/ai/chats/rename") => rename_chat(&c, body),
         ("GET", "/ai/messages") => messages(&c, query.get("chat").map(String::as_str).unwrap_or("")),
+        ("GET", "/ai/live/chats") => Ok(live_chats()),
         ("GET", "/ai/live") => Ok(live_status(query.get("chat").map(String::as_str).unwrap_or(""))),
         ("POST", "/ai/send") => send(&c, body, sample, tx),
         ("POST", "/ai/proposal") => decide(&c, body, sample, tx),
@@ -105,7 +106,7 @@ pub fn route(
         ("POST", "/ai/bench") => bench(&c, body),
         ("POST", "/ai/bench/stop") => Ok(bench_stop(&c, "Emergency stop")),
         ("POST", "/ai/stop") => {
-            halt_turn();
+            halt_turn(body["chat"].as_str().unwrap_or(""));
             Ok(json!({"ok": true}))
         }
         _ => Err((404, "Unknown assistant route".into())),

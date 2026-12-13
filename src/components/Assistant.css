@@ -233,6 +233,14 @@
   .ai-chats button:hover { background: #222831; color: var(--ink); }
   .ai-chats button.on { color: var(--ink); background: #222831; box-shadow: none; filter: none; }
   .ai-chats li input { margin: 0; }
+  .ai-chats button.running, .ai-chats button.unread { color: var(--ink); }
+  .ai-chats button.running::before, .ai-chats button.unread::before {
+    content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 7px 1px 0; border-radius: 50%;
+    background: var(--cyan); vertical-align: middle; animation: ai-chat-running 1.2s ease-in-out infinite;
+  }
+  .ai-chats button.unread::before { background: var(--amber); animation: none; }
+  @keyframes ai-chat-running { 50% { opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .ai-chats button.running::before { animation: none; } }
   .ai-thread { position: relative; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
   .ai-mesh { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: var(--bg); opacity: 0; transition: opacity 300ms ease; }
   .ai-mesh.on { opacity: 1; }

@@ -93,6 +93,7 @@ export const ai = {
   feedback: (body: { id: string; rating: "up" | "down"; chat?: string; turn_at?: number; model?: string; }) =>
     json<{ ok: boolean }>("/ai/feedback", { method: "POST", body: JSON.stringify(body) }),
   live: (chat: string) => json<LiveTurn>(`/ai/live?chat=${encodeURIComponent(chat)}`),
+  liveChats: () => json<{ chats: string[] }>("/ai/live/chats"),
   send: (chat: string, text: string, lang: string, model: string, reasoning: string, log = "", script: LuaQuote | null = null, signal?: AbortSignal, view: SetupView | null = null, images: string[] = []) =>
     json<{ ok: boolean; status?: string; message?: string; proposal?: Proposal | null }>("/ai/send", {
       method: "POST",

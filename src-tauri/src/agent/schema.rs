@@ -444,7 +444,7 @@ fn tool_schema_static() -> Value {
                 "Show buttons under the reply for what the user may do next.",
                 "A button puts its full `prompt` into the message box. The user edits it or sends it; nothing is sent by the call.",
                 "Pass `items`, at most 4 in all.",
-                "`kind: ask` is a question the user may want to ask about what this reply found.",
+                "`kind: ask` is a question the user may want to ask about what this reply found, such as why a point holds, an alternative, or a detail the reply left out.",
                 "`kind: offer` is a next step you recommend, such as a further measurement. A parameter change is proposed by `set_param` itself: its card shows the values and the user approves or rejects them there, while an offer button only puts a request into the message box.",
                 "A mix of both kinds usually serves the user best.",
                 "The buttons replace such questions at the end of the reply text.",
@@ -749,7 +749,8 @@ fn tool_schema_static() -> Value {
                             { "type": "string" },
                             { "type": "array", "items": { "type": "string" } }
                         ]
-                    }
+                    },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." }
                 },
                 "required": ["names"]
             }
@@ -769,26 +770,15 @@ fn tool_schema_static() -> Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "A few words, such as a flight-mode name. Not a URL and not a file path." },
+                    "query": { "type": "string", "description": "A few words, such as a flight-mode name, or a message text as the vehicle printed it. A query that matches no page title opens the page whose text has those words. Not a URL and not a file path." },
                     "offset": { "type": "number", "description": doc!(
                         "Character index into this page.",
                         "Omit it to start at the matching paragraph.",
                         "0 is the beginning.",
                         "`next_offset` continues.",
-                    ) }
+                    ) },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." }
                 },
-                "required": ["query"]
-            }
-        },
-        {
-            "name": "web_search",
-            "description": doc!(
-                "Search the public web.",
-                "Returns titles and URLs.",
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": { "query": { "type": "string", "description": "The words to search for." } },
                 "required": ["query"]
             }
         },
@@ -814,14 +804,15 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Read a source file, or a line range of it, at the release the vehicle on the link runs, or the latest stable release with no vehicle; `firmware` in the result names it.",
                 "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
-                "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files without reading them.",
+                "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files and folders without reading them; `*` is any run of characters and case does not matter.",
                 "With `pattern`, the result is the lines of those files, or of up to 12 files the glob matches, that contain it: one `path:line: text` per hit, at most 80.",
                 "With `pattern` and `context`, each hit comes with that many lines before and after it, so a search also shows the code around each hit.",
+                "With `pattern` and no `context`, 3 hits or fewer in all come each with the whole function around it, up to 150 lines.",
                 "One call reads at most 8 files; several files share 500 lines unless a file gives its own `end_line`.",
                 "`path` is a repository path a previous tool result already named, or a file a glob listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
                 "A guessed filename is not in the tree.",
                 "`start_line` and `end_line` are inclusive.",
-                "One file without `end_line` is read whole up to 1200 lines; `next_line` continues a longer file.",
+                "One file without `end_line` is read whole up to 1200 lines; `next_line` continues a longer file. A range shorter than 150 lines is widened to 150 lines around it.",
                 "The result is text.",
                 "`metadata` names the file, the tag, the line range, `next_line`, and `line_count`.",
                 "`content` is the file text.",
@@ -833,9 +824,10 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "path": { "type": "string", "description": "One repository path a previous result already named, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`." },
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Several of those paths. One call reads at most 8 files." },
-                    "glob": { "type": "string", "description": "One directory pattern, such as `libraries/AP_Motors/*.cpp`. It lists the files." },
+                    "glob": { "type": "string", "description": "One directory and a name pattern, such as `libraries/AP_Motors/*.cpp` or `libraries/AP_HAL_ChibiOS/hwdef/*matek*`. It lists the files, and the folders with a trailing `/`." },
                     "pattern": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`. Searches `path`, `paths`, or the `glob` files." },
-                    "context": { "type": "number", "description": "With `pattern`: lines shown before and after each hit, up to 40. Omit it for the hit lines only." },
+                    "context": { "type": "number", "description": "With `pattern`: lines shown before and after each hit, from 20 up to 40. Omit it for the hit lines only, or each hit's function when there are 3 hits or fewer." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." },
                     "start_line": { "type": "number", "description": "First line, inclusive. Defaults to 1." },
                     "end_line": { "type": "number", "description": "Last line, inclusive. Omit it to read one file whole, up to 1200 lines." }
                 }

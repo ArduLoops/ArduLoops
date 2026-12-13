@@ -407,7 +407,12 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
             )),
         ], None),
     };
-    let Some((docname, title)) = best_page(&pages, query) else {
+    let titled = best_page(&pages, query);
+    let found = match &titled {
+        Some(_) => None,
+        None => fulltext_page(site, query),
+    };
+    let Some((docname, title)) = titled.clone().or_else(|| found.as_ref().map(|(d, t, _)| (d.clone(), t.clone()))) else {
         let near = near_pages(&pages, query, 6);
         if near.is_empty() {
             return render_doc(&[
@@ -428,20 +433,22 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
 ")));
     };
     let url = format!("https://ardupilot.org/{site}/{docname}.html");
-    let html = match get_text(&url) {
-        Ok(html) => html,
-        Err(error) => return render_doc(&[
-            ("ok", "false"),
-            ("query", query),
-            ("title", &title),
-            ("error", &error),
-            ("note", concat!(
-                "The page did not load. ",
-                "The text is unknown.",
-            )),
-        ], None),
+    let article = match found {
+        Some((_, _, article)) => article,
+        None => match get_text(&url) {
+            Ok(html) => html_article(&html),
+            Err(error) => return render_doc(&[
+                ("ok", "false"),
+                ("query", query),
+                ("title", &title),
+                ("error", &error),
+                ("note", concat!(
+                    "The page did not load. ",
+                    "The text is unknown.",
+                )),
+            ], None),
+        },
     };
-    let article = html_article(&html);
     let slice = article_window(&article, query, offset);
     let offset_s = slice.offset.to_string();
     let next_s = opt_num(slice.next_offset);
@@ -452,6 +459,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
         ("title", &title),
         ("site", site),
         ("match", "docs_unversioned"),
+        ("found_by", if titled.is_some() { "page title" } else { "page text" }),
         ("source", &url),
         ("offset", &offset_s),
         ("next_offset", &next_s),
@@ -465,6 +473,178 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
             "offset 0 is the beginning of the page.",
         )),
     ], Some(&slice.text))
+}
+
+/// Page names and the Sphinx term table of one docs site: each stemmed word and the pages that have it.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct TermIndex {
+    docnames: Vec<String>,
+    titles: Vec<String>,
+    terms: HashMap<String, Vec<usize>>,
+}
+
+static WIKI_TERMS: Mutex<Option<HashMap<String, TermIndex>>> = Mutex::new(None);
+
+fn wiki_terms(site: &str) -> Result<TermIndex, String> {
+    if let Ok(guard) = WIKI_TERMS.lock() {
+        if let Some(hit) = guard.as_ref().and_then(|map| map.get(site)) {
+            return Ok(hit.clone());
+        }
+    }
+    let path = data_dir().join("cache").join(format!("wiki-{site}-terms.json"));
+    let fresh = fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < 7 * 24 * 3600);
+    let cached = if fresh { fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<TermIndex>(&text).ok()) } else { None };
+    let index = match cached {
+        Some(index) => index,
+        None => {
+            let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+            let response = agent.get(&format!("https://ardupilot.org/{site}/searchindex.js")).call().map_err(|e| e.to_string())?;
+            let index = term_index(&read_body(response, 48 * 1024 * 1024)?)?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).ok();
+            }
+            fs::write(&path, serde_json::to_string(&index).unwrap_or_default()).ok();
+            index
+        }
+    };
+    if let Ok(mut guard) = WIKI_TERMS.lock() {
+        guard.get_or_insert_with(HashMap::new).insert(site.to_string(), index.clone());
+    }
+    Ok(index)
+}
+
+/// `Search.setIndex({...})` to the page names, titles, and term table. A term maps to one page number or a list.
+fn term_index(raw: &str) -> Result<TermIndex, String> {
+    let from = raw.find('(').map(|i| i + 1).unwrap_or(0);
+    let to = raw.rfind(')').filter(|&i| i > from).unwrap_or(raw.len());
+    let index: Value = serde_json::from_str(&raw[from..to]).map_err(|e| format!("docs index: {e}"))?;
+    let strings = |key: &str| -> Vec<String> {
+        index[key].as_array().map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    let terms = index["terms"]
+        .as_object()
+        .ok_or_else(|| "docs index has no term table".to_string())?
+        .iter()
+        .map(|(term, pages)| {
+            let pages = match pages {
+                Value::Array(items) => items.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect(),
+                other => other.as_u64().map(|n| vec![n as usize]).unwrap_or_default(),
+            };
+            (term.clone(), pages)
+        })
+        .collect();
+    Ok(TermIndex { docnames: strings("docnames"), titles: strings("titles"), terms })
+}
+
+const STOP_WORDS: &[&str] = &["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "not", "of", "on", "or", "the", "this", "to", "was", "with"];
+
+/// The term the index keeps for a word. Sphinx keeps Porter stems: the word itself, the word cut by a suffix of up
+/// to four letters, or with a last y as i (battery is batteri).
+fn index_term<'a>(terms: &'a HashMap<String, Vec<usize>>, word: &str) -> Option<&'a str> {
+    if let Some((term, _)) = terms.get_key_value(word) {
+        return Some(term);
+    }
+    if let Some(stem) = word.strip_suffix('y') {
+        if let Some((term, _)) = terms.get_key_value(&format!("{stem}i")) {
+            return Some(term);
+        }
+    }
+    let chars: Vec<char> = word.chars().collect();
+    for cut in 1..=4usize.min(chars.len().saturating_sub(2)) {
+        let stem: String = chars[..chars.len() - cut].iter().collect();
+        if let Some((term, _)) = terms.get_key_value(&stem) {
+            return Some(term);
+        }
+    }
+    None
+}
+
+/// Pages that have all or all but one of the query's words, rarer words counting more. Words on most pages say nothing.
+fn fulltext_candidates(index: &TermIndex, query: &str, n: usize) -> Vec<usize> {
+    let total = index.docnames.len().max(1) as f64;
+    let mut words: Vec<String> = query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| w.len() > 1 && !STOP_WORDS.contains(w))
+        .map(str::to_string)
+        .collect();
+    words.dedup();
+    let mut cover: HashMap<usize, (usize, f64)> = HashMap::new();
+    let mut used = 0usize;
+    for word in &words {
+        let Some(term) = index_term(&index.terms, word) else { continue };
+        let pages = &index.terms[term];
+        if pages.is_empty() || pages.len() as f64 > total * 0.6 {
+            continue;
+        }
+        used += 1;
+        let weight = (total / pages.len() as f64).ln();
+        for &page in pages {
+            let entry = cover.entry(page).or_insert((0, 0.0));
+            entry.0 += 1;
+            entry.1 += weight;
+        }
+    }
+    let Some(best) = cover.values().map(|(hits, _)| *hits).max() else { return Vec::new() };
+    if used == 0 || best * 3 < used * 2 {
+        return Vec::new();
+    }
+    // The term table misses words now and then (a page that says "AHRS type" may lack `type`), so a page may miss one.
+    let need = best.saturating_sub(1).max(used.div_ceil(3) * 2).clamp(1, best);
+    let mut ranked: Vec<(usize, f64)> = cover.into_iter().filter(|(_, (hits, _))| *hits >= need).map(|(page, (_, weight))| (page, weight)).collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+    ranked.into_iter().take(n).map(|(page, _)| page).collect()
+}
+
+static ARTICLES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The text of a docs page, kept for the last pages read: a text search reads the same few pages again.
+fn cached_article(url: &str) -> Option<String> {
+    if let Some((_, article)) = ARTICLES.lock().ok()?.iter().find(|(u, _)| u == url) {
+        return Some(article.clone());
+    }
+    let article = html_article(&get_text(url).ok()?);
+    if let Ok(mut kept) = ARTICLES.lock() {
+        if kept.len() >= 64 {
+            kept.remove(0);
+        }
+        kept.push((url.to_string(), article.clone()));
+    }
+    Some(article)
+}
+
+/// A page whose text has the query, when no title does: the term table picks a few pages, and the page whose own text
+/// holds the whole phrase, or else the paragraph with the most of its words, is the one opened.
+fn fulltext_page(site: &str, query: &str) -> Option<(String, String, String)> {
+    let index = wiki_terms(site).ok()?;
+    let picked = fulltext_candidates(&index, query, 24);
+    let fetched: Vec<Option<(i32, usize, String)>> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = picked
+            .iter()
+            .map(|&page| {
+                let docname = index.docnames.get(page).cloned();
+                scope.spawn(move || {
+                    let docname = docname?;
+                    let article = cached_article(&format!("https://ardupilot.org/{site}/{docname}.html"))?;
+                    let (score, _) = best_line(&article, query)?;
+                    Some((score, page, article))
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|job| job.join().ok().flatten()).collect()
+    });
+    // The first candidate wins a tie: candidates come with the rarest words first.
+    let (_, page, article) = fetched.into_iter().flatten().fold(None::<(i32, usize, String)>, |best, next| match best {
+        Some(top) if top.0 >= next.0 => Some(top),
+        _ => Some(next),
+    })?;
+    let docname = index.docnames.get(page)?.clone();
+    let title = index.titles.get(page).cloned().unwrap_or_else(|| docname.clone());
+    Some((docname, title, article))
 }
 
 static WIKI_PAGES: Mutex<Option<HashMap<String, Vec<(String, String)>>>> = Mutex::new(None);
@@ -683,15 +863,7 @@ fn article_window(article: &str, query: &str, offset: Option<usize>) -> DocSlice
     let total = article.chars().count();
     let start = match offset {
         Some(at) => at.min(total),
-        None => paragraph_spans(article)
-            .into_iter()
-            .filter_map(|(at, text)| {
-                let score = query_score(&text, query);
-                (score > 0).then_some((score, at))
-            })
-            .max_by_key(|(score, _)| *score)
-            .map(|(_, at)| at)
-            .unwrap_or(0),
+        None => best_line(article, query).map(|(_, at)| at).unwrap_or(0),
     };
     let end = (start + EXCERPT_CAP).min(total);
     let text: String = article.chars().skip(start).take(end - start).collect();
@@ -702,32 +874,65 @@ fn article_window(article: &str, query: &str, offset: Option<usize>) -> DocSlice
     }
 }
 
-fn query_score(text: &str, query: &str) -> i32 {
-    let words: Vec<String> = query
-        .to_ascii_lowercase()
+fn tokens(text: &str) -> Vec<String> {
+    text.to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| word.len() > 2)
-        .map(|word| word.to_string())
-        .collect();
-    if words.is_empty() {
-        return 0;
-    }
-    let hay = text.to_ascii_lowercase();
-    words.iter().filter(|word| hay.contains(word.as_str())).count() as i32
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
-fn paragraph_spans(article: &str) -> Vec<(usize, String)> {
-    let mut spans = Vec::new();
-    let mut cursor = 0usize;
-    for para in article.split("\n\n") {
-        let lead = para.chars().count() - para.trim_start().chars().count();
-        let text = para.trim();
-        if !text.is_empty() {
-            spans.push((cursor + lead, text.to_string()));
-        }
-        cursor += para.chars().count() + 2;
+/// How well three lines of a page hold the query: each query word they have, and twice the longest run of query
+/// words in the query's order ("GPS x: Bad fix" has the run "bad fix" of "GPS 1: Bad fix").
+fn lines_score(lines: &[String], query: &[String]) -> i32 {
+    let words: Vec<&String> = query.iter().filter(|w| w.len() > 1 && !STOP_WORDS.contains(&w.as_str())).collect();
+    let have: Vec<String> = lines.iter().flat_map(|line| tokens(line)).collect();
+    let found = words.iter().filter(|w| have.contains(w)).count() as i32;
+    if found == 0 {
+        return 0;
     }
-    spans
+    let mut run = 0;
+    for line in lines {
+        let line = tokens(line);
+        for from in 0..query.len() {
+            for to in (from + run + 1)..=query.len() {
+                if line.windows(to - from).any(|w| w == &query[from..to]) {
+                    run = to - from;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    found + 2 * run as i32
+}
+
+/// The line of the page that best holds the query, with its score and its character offset, starting up to two short
+/// lines before it for context. The page text has a line per cell or sentence, so a line is a better unit than a paragraph.
+fn best_line(article: &str, query: &str) -> Option<(i32, usize)> {
+    let query = tokens(query);
+    let lines: Vec<&str> = article.lines().collect();
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0usize;
+    for line in &lines {
+        starts.push(at);
+        at += line.chars().count() + 1;
+    }
+    let mut best: Option<(i32, usize)> = None;
+    for i in 0..lines.len() {
+        // A window starts at a line that has a query word, so the excerpt does not open on text before the match.
+        if lines_score(&[lines[i].to_string()], &query) == 0 {
+            continue;
+        }
+        let window: Vec<String> = lines[i..(i + 3).min(lines.len())].iter().map(|l| l.to_string()).collect();
+        let score = lines_score(&window, &query);
+        if score > 0 && best.is_none_or(|(top, _)| score > top) {
+            // Up to two lines before it, unless they are long: the match stays near the top of the excerpt.
+            let from = (i.saturating_sub(2)..=i).find(|&j| starts[i] - starts[j] <= 300).unwrap_or(i);
+            best = Some((score, starts[from]));
+        }
+    }
+    best
 }
 
 pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -> Value {
@@ -784,6 +989,7 @@ fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSli
 
 /// Lines one file read returns at most: most ArduPilot source files fit whole.
 const SOURCE_LINES: usize = 1200;
+const MIN_WINDOW: usize = 150;
 
 struct LineSlice {
     start: usize,
@@ -798,11 +1004,18 @@ fn line_window(lines: &[&str], start_line: i64, end_line: Option<i64>) -> LineSl
     if line_count == 0 {
         return LineSlice { start: 1, end: 0, text: String::new(), next_line: None, line_count: 0 };
     }
-    let start = (start_line.max(1) as usize).min(line_count);
-    let requested_end = end_line
+    let mut start = (start_line.max(1) as usize).min(line_count);
+    let mut requested_end = end_line
         .map(|line| (line.max(start_line.max(1)) as usize).max(start))
         .unwrap_or(start + SOURCE_LINES - 1)
         .min(line_count);
+    // A narrow range is widened around its middle: reading a function 40 lines at a time costs a call per window.
+    if requested_end + 1 - start < MIN_WINDOW {
+        let middle = (start + requested_end) / 2;
+        start = middle.saturating_sub(MIN_WINDOW / 2).max(1);
+        requested_end = (start + MIN_WINDOW - 1).min(line_count);
+        start = requested_end.saturating_sub(MIN_WINDOW - 1).max(1);
+    }
     let end = (start + SOURCE_LINES - 1).min(requested_end);
     let text = lines[start - 1..end].join("\n");
     let next_line = (end < line_count).then_some(end + 1);
@@ -877,7 +1090,7 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
         ("glob", pattern),
         ("resolved", tag),
         ("count", &count),
-        ("note", "content lists the matching files, one repository path per line. Each is a `path` for this tool."),
+        ("note", "content lists the matching files, one repository path per line. Each is a `path` for this tool. A path ending in `/` is a folder: list it with a glob of that folder."),
     ], Some(&names))
 }
 
@@ -885,12 +1098,39 @@ const SEARCH_FILES: usize = 12;
 const SEARCH_HITS: usize = 80;
 /// Lines shown around each hit at most, and lines a search with context returns in all.
 const SEARCH_CONTEXT: usize = 40;
+const SEARCH_MIN_CONTEXT: usize = 20;
+/// Hits in all that come with their whole function, without `context`.
+const FEW_HITS: usize = 3;
+
+/// The lines of the function or block around line `i`: from its signature, a line at the left margin, to the `}` at
+/// the left margin that closes it; at most 150 lines, centred on `i` when the block is longer or has no such edges.
+fn enclosing_block(lines: &[&str], i: usize) -> (usize, usize) {
+    let last = lines.len().saturating_sub(1);
+    let at_margin = |line: &str| line.chars().next().is_some_and(|c| !c.is_whitespace());
+    let mut start = None;
+    for j in (i.saturating_sub(MIN_WINDOW)..=i).rev() {
+        let line = lines[j];
+        if j < i && line.starts_with('}') {
+            start = Some(j + 1);
+            break;
+        }
+        if at_margin(line) && !line.starts_with(['#', '/', '{', '}', '*']) && line.contains('(') {
+            start = Some(j);
+            break;
+        }
+    }
+    let end = (i..=(i + MIN_WINDOW).min(last)).find(|&k| lines[k].starts_with('}'));
+    match (start, end) {
+        (Some(from), Some(to)) if to - from < MIN_WINDOW => (from, to),
+        _ => (i.saturating_sub(MIN_WINDOW / 2), (i + MIN_WINDOW / 2).min(last)),
+    }
+}
 const SEARCH_LINES: usize = 500;
 
 /// The lines of these files, or of the files a glob lists, that contain the pattern: case-insensitive text, `|` between
 /// alternatives. Each hit is `path:line: text`, so the model reads around a line instead of paging through a file.
 pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str, context: usize) -> Value {
-    let context = context.min(SEARCH_CONTEXT);
+    let context = if context == 0 { 0 } else { context.clamp(SEARCH_MIN_CONTEXT, SEARCH_CONTEXT) };
     let (tag, _) = source_tag(frame);
     let tag = tag.as_str();
     let needles: Vec<String> = pattern.split('|').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
@@ -904,7 +1144,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob)], None),
         };
         match list_dir(tag, &dir) {
-            Ok(listed) => files.extend(listed.into_iter().filter(|path| glob_name(path, &file_glob))),
+            Ok(listed) => files.extend(listed.into_iter().filter(|path| !path.ends_with('/') && glob_name(path, &file_glob))),
             Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob), ("resolved", tag)], None),
         }
     }
@@ -917,15 +1157,15 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     let mut found = 0usize;
     let mut more = 0usize;
     let mut failed: Vec<String> = Vec::new();
+    let mut read: Vec<(String, String, Vec<usize>)> = Vec::new();
     for path in &files {
         let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
         let Ok(text) = get_source(&url) else {
             failed.push(path.clone());
             continue;
         };
-        let lines: Vec<&str> = text.lines().collect();
-        let matched: Vec<usize> = lines
-            .iter()
+        let matched: Vec<usize> = text
+            .lines()
             .enumerate()
             .filter(|(_, line)| {
                 let low = line.to_ascii_lowercase();
@@ -933,7 +1173,14 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             })
             .map(|(i, _)| i)
             .collect();
-        if context == 0 {
+        read.push((path.clone(), text, matched));
+    }
+    // A few hits come with the function around each: the model read that function with a second call anyway.
+    let whole = context == 0 && (1..=FEW_HITS).contains(&read.iter().map(|(_, _, m)| m.len()).sum::<usize>());
+    for (path, text, matched) in &read {
+        let lines: Vec<&str> = text.lines().collect();
+        let matched = matched.clone();
+        if context == 0 && !whole {
             for i in matched {
                 if found >= SEARCH_HITS {
                     more += 1;
@@ -954,8 +1201,12 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
                 continue;
             }
             found += 1;
-            let from = i.saturating_sub(context).max(last_end.map_or(0, |e| e + 1));
-            let to = (i + context).min(lines.len().saturating_sub(1));
+            let (from, to) = if whole {
+                enclosing_block(&lines, i)
+            } else {
+                (i.saturating_sub(context), (i + context).min(lines.len().saturating_sub(1)))
+            };
+            let from = from.max(last_end.map_or(0, |e| e + 1));
             if last_end.is_some_and(|e| from > e + 1) || (last_end.is_none() && !hits.is_empty()) {
                 hits.push("--".into());
             }
@@ -993,7 +1244,10 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
         meta.push(("unreadable", failed_text.as_str()));
     }
     let context_text = context.to_string();
-    if context > 0 {
+    if whole {
+        meta.push(("shown", "each hit with the function around it"));
+        meta.push(("note", "content is each hit with the function around it, up to 150 lines: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
+    } else if context > 0 {
         meta.push(("context", context_text.as_str()));
         meta.push(("note", "content is each hit with the lines around it: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
     } else {
@@ -1010,22 +1264,39 @@ fn source_tag(frame: &str) -> (String, &'static str) {
 
 fn split_glob(pattern: &str) -> Result<(String, String), String> {
     let pattern = pattern.trim().trim_start_matches('/');
-    if pattern.contains("**") || pattern.matches('*').count() != 1 || pattern.contains('\\') || pattern.contains("..") {
-        return Err("glob is one directory and one * in the file name, such as libraries/AP_Motors/*.cpp".into());
+    if pattern.contains("**") || pattern.contains('\\') || pattern.contains("..") {
+        return Err("glob is one directory and a name pattern, such as libraries/AP_Motors/*.cpp".into());
     }
     let Some((dir, file)) = pattern.rsplit_once('/') else {
         return Err("glob needs a directory, such as libraries/AP_Motors/*.cpp".into());
     };
-    if file.is_empty() || !allowed_path(&format!("{dir}/file")) {
+    if file.is_empty() || dir.contains('*') || !file.contains('*') || !allowed_path(&format!("{dir}/file")) {
         return Err("glob must stay inside ArduCopter, ArduPlane, Rover, or libraries".into());
     }
     Ok((dir.to_string(), file.to_string()))
 }
 
+/// The last part of a path against a name pattern: `*` is any run of characters, and case does not matter, so
+/// `*stellar*` finds the `StellarH7V2` board folder.
 fn glob_name(path: &str, file_glob: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let Some((prefix, suffix)) = file_glob.split_once('*') else { return name == file_glob };
-    name.starts_with(prefix) && name.ends_with(suffix) && name.len() >= prefix.len() + suffix.len()
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let glob = file_glob.to_ascii_lowercase();
+    let parts: Vec<&str> = glob.split('*').collect();
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if parts.len() == 1 {
+        return name == glob;
+    }
+    if !name.starts_with(first) || !name[first.len()..].ends_with(last) || name.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 fn list_dir(tag: &str, dir: &str) -> Result<Vec<String>, String> {
@@ -1033,9 +1304,16 @@ fn list_dir(tag: &str, dir: &str) -> Result<Vec<String>, String> {
     let text = get_text(&url)?;
     let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let rows = value.as_array().ok_or_else(|| "directory listing was not a list of files".to_string())?;
+    // A folder is listed with a trailing `/`, so a board folder under hwdef/ can be found and then listed itself.
     Ok(rows.iter()
-        .filter(|row| row["type"].as_str() == Some("file"))
-        .filter_map(|row| row["path"].as_str().map(|path| path.to_string()))
+        .filter_map(|row| {
+            let path = row["path"].as_str()?;
+            match row["type"].as_str() {
+                Some("file") => Some(path.to_string()),
+                Some("dir") => Some(format!("{path}/")),
+                _ => None,
+            }
+        })
         .filter(|path| allowed_path(path))
         .collect())
 }
@@ -1161,51 +1439,12 @@ fn field(block: &str, name: &str) -> String {
     rest.split('<').next().unwrap_or("").trim().to_string()
 }
 
-fn url_encode(text: &str) -> String {
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
-            out.push(b as char);
-        } else if b == b' ' {
-            out.push('+');
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-pub fn web_search(query: &str) -> Value {
-    let query = query.trim();
-    if query.is_empty() || query.chars().count() > 200 {
-        return json!({ "ok": false, "error": "query is required and at most 200 characters" });
-    }
-    let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(query));
-    match http_text(&url) {
-        Ok(html) => {
-            let results = ddg_results(&html);
-            json!({ "ok": true, "query": query, "results": results })
-        }
-        Err(error) => json!({ "ok": false, "error": error }),
-    }
-}
-
 pub fn web_fetch(raw: &str) -> Value {
     let raw = raw.trim();
     match jina_read(raw) {
         Ok((url, text)) => render_doc(&[("ok", "true"), ("url", &url)], Some(&text)),
         Err(error) => render_doc(&[("ok", "false"), ("error", &error)], None),
     }
-}
-
-fn http_text(url: &str) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).redirects(2).build();
-    let response = agent
-        .get(url)
-        .set("User-Agent", "ArduLoops")
-        .call()
-        .map_err(|e| e.to_string())?;
-    read_capped(response)
 }
 
 fn jina_read(raw: &str) -> Result<(String, String), String> {
@@ -1244,10 +1483,6 @@ fn checked_public(raw: &str) -> Result<(), String> {
         return Err("only ports 80 and 443".into());
     }
     Ok(())
-}
-
-fn read_capped(response: ureq::Response) -> Result<String, String> {
-    read_body(response, 200_000)
 }
 
 fn read_body(response: ureq::Response, limit: u64) -> Result<String, String> {
@@ -1339,56 +1574,6 @@ fn is_cgnat(v4: Ipv4Addr) -> bool {
 
 fn is_ula(v6: Ipv6Addr) -> bool {
     (v6.segments()[0] & 0xfe00) == 0xfc00
-}
-
-fn ddg_results(html: &str) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(at) = rest.find("uddg=") {
-        let after = &rest[at + 5..];
-        let raw = after.split(['&', '"', '\'']).next().unwrap_or("");
-        let url = percent_decode(raw);
-        rest = &after[raw.len()..];
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            continue;
-        }
-        if out.iter().any(|item: &Value| item["url"].as_str() == Some(url.as_str())) {
-            continue;
-        }
-        let title = link_title(after).unwrap_or_else(|| url.split('/').nth(2).unwrap_or(&url).to_string());
-        out.push(json!({ "title": title, "url": url }));
-        if out.len() == 8 {
-            break;
-        }
-    }
-    out
-}
-
-fn link_title(after_uddg: &str) -> Option<String> {
-    let body = after_uddg.get(after_uddg.find('>')? + 1..)?;
-    let end = body.to_ascii_lowercase().find("</a>")?;
-    let text = html_text(&body[..end]).split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = text.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">");
-    (!text.is_empty()).then_some(text)
-}
-
-fn percent_decode(text: &str) -> String {
-    let text = text.replace('+', " ");
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn html_text(input: &str) -> String {
@@ -1527,7 +1712,7 @@ mod tests {
         let filler = "x".repeat(5_000);
         let article = format!("{filler}\n\nALT_HOLD oscillates when the altitude controller is too stiff.\n\n{filler}");
         let first = article_window(&article, "altitude hold oscillation", None);
-        assert!(first.text.starts_with("ALT_HOLD"));
+        assert!(first.text.trim_start().starts_with("ALT_HOLD"));
         assert_eq!(first.text.chars().count(), super::EXCERPT_CAP);
         let next = first.next_offset.expect("the page continues");
         assert_eq!(next, first.offset + first.text.chars().count());
@@ -1540,16 +1725,20 @@ mod tests {
 
     #[test]
     fn a_line_range_is_inclusive_and_names_the_following_line() {
+        let owned: Vec<String> = (1..=400).map(|n| format!("line {n}")).collect();
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let slice = line_window(&lines, 10, Some(199));
+        assert_eq!(slice.start, 10);
+        assert_eq!(slice.end, 199);
+        assert_eq!(slice.text.lines().count(), 190);
+        assert!(slice.text.contains("line 10"));
+        assert!(slice.text.contains("line 199"));
+        assert_eq!(slice.next_line, Some(200));
+        assert_eq!(slice.line_count, 400);
+        let tail = line_window(&lines, 396, None);
+        assert_eq!(tail.end, 400);
         let owned: Vec<String> = (1..=100).map(|n| format!("line {n}")).collect();
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let slice = line_window(&lines, 10, Some(14));
-        assert_eq!(slice.start, 10);
-        assert_eq!(slice.end, 14);
-        assert_eq!(slice.text.lines().count(), 5);
-        assert!(slice.text.contains("line 10"));
-        assert!(slice.text.contains("line 14"));
-        assert_eq!(slice.next_line, Some(15));
-        assert_eq!(slice.line_count, 100);
         let tail = line_window(&lines, 96, None);
         assert_eq!(tail.end, 100);
         assert_eq!(tail.next_line, None);
@@ -1624,12 +1813,30 @@ mod tests {
     }
 
     #[test]
-    fn web_search_keeps_the_link_title() {
-        let html = r#"<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fardupilot.org%2Fcopter%2Fdocs%2Floiter%2Dmode.html&amp;rut=abc">Loiter Mode - Copter documentation</a><a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fardupilot.org%2Fcopter%2Fdocs%2Floiter%2Dmode.html&amp;rut=abc"></a>"#;
-        let rows = super::ddg_results(html);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["url"], "https://ardupilot.org/copter/docs/loiter-mode.html");
-        assert_eq!(rows[0]["title"], "Loiter Mode - Copter documentation");
+    fn a_message_text_finds_the_page_that_has_its_words() {
+        let raw = r#"Search.setIndex({"docnames":["docs/arming","docs/common-prearm-safety-checks","docs/loiter-mode"],"titles":["Arming","Pre-Arm Safety Checks","Loiter Mode"],"terms":{"ekf3":[0,1],"yaw":[1,2],"inconsist":1,"us":[0,1,2],"batteri":0}})"#;
+        let index = super::term_index(raw).unwrap();
+        assert_eq!(super::index_term(&index.terms, "inconsistent"), Some("inconsist"));
+        assert_eq!(super::index_term(&index.terms, "battery"), Some("batteri"));
+        assert_eq!(super::fulltext_candidates(&index, "EKF3 Yaw inconsistent", 6), vec![1]);
+        assert!(super::fulltext_candidates(&index, "using", 6).is_empty(), "a word on every page picks nothing");
+    }
+
+    #[test]
+    fn a_hit_comes_with_its_function() {
+        let text = "int a;\n\nvoid AP_X::check()\n{\n    int b = 1;\n    if (b) {\n        fail(\"Bad fix\");\n    }\n}\n\nvoid AP_X::other()\n{\n}\n";
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(super::enclosing_block(&lines, 6), (2, 8));
+    }
+
+    #[test]
+    fn a_narrow_source_range_is_widened() {
+        let lines: Vec<String> = (1..=1000).map(|n| n.to_string()).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let slice = super::line_window(&lines, 500, Some(540));
+        assert_eq!((slice.start, slice.end), (445, 594));
+        let head = super::line_window(&lines, 1, Some(20));
+        assert_eq!((head.start, head.end), (1, 150));
     }
 
     #[test]
@@ -1641,5 +1848,10 @@ mod tests {
         assert!(!glob_name("libraries/AP_Motors/README.md", &file));
         assert!(split_glob("libraries/**/*.cpp").is_err());
         assert!(split_glob("*.cpp").is_err());
+        // A board folder by part of its name, whatever the case.
+        let (_, board) = split_glob("libraries/AP_HAL_ChibiOS/hwdef/*stellar*").unwrap();
+        assert!(glob_name("libraries/AP_HAL_ChibiOS/hwdef/StellarH7V2/", &board));
+        assert!(!glob_name("libraries/AP_HAL_ChibiOS/hwdef/MatekH743/", &board));
+        assert!(glob_name("libraries/AP_HAL_ChibiOS/hwdef/StellarH7V2/hwdef.dat", "hwdef*.dat"));
     }
 }

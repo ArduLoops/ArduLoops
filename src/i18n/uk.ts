@@ -119,6 +119,8 @@ export const uk: Record<string, string> = {
   "more…": "ще…",
   "Show earlier": "Показати раніші",
   "Hide chats": "Сховати чати",
+  "Answering": "Відповідає",
+  "New answer": "Нова відповідь",
   "Show chats": "Показати чати",
   "less": "менше",
   "Approve": "Підтвердити",

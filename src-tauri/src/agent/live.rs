@@ -11,11 +11,10 @@ static HOLD_SEQ: AtomicU64 = AtomicU64::new(0);
 fn note_hold() {
     HOLD_SEQ.fetch_add(1, Ordering::Relaxed);
 }
-/// Generation of the turn the user stopped. A later turn has a different generation.
-static HALT: AtomicU64 = AtomicU64::new(0);
-
 struct LiveTurn {
     gen: u64,
+    /// The user stopped this turn; it ends at its next check.
+    halted: bool,
     chat: String,
     tool: String,
     input: String,
@@ -33,7 +32,8 @@ struct LiveTurn {
     step_cost: f64,
 }
 
-static LIVE: Mutex<Option<LiveTurn>> = Mutex::new(None);
+/// The turns now running, one per chat at most: chats run their turns side by side.
+static LIVE: Mutex<Vec<LiveTurn>> = Mutex::new(Vec::new());
 
 fn adopt_live(gen: u64) {
     THIS_TURN.with(|cell| cell.set(gen));
@@ -43,8 +43,10 @@ fn begin_live(chat: &str) -> u64 {
     let gen = TURN_SEQ.fetch_add(1, Ordering::Relaxed);
     adopt_live(gen);
     if let Ok(mut guard) = LIVE.lock() {
-        *guard = Some(LiveTurn {
+        guard.retain(|live| live.chat != chat);
+        guard.push(LiveTurn {
             gen,
+            halted: false,
             chat: chat.to_string(),
             tool: String::new(),
             input: String::new(),
@@ -70,31 +72,24 @@ fn end_live(gen: u64) {
         }
     });
     if let Ok(mut guard) = LIVE.lock() {
-        if guard.as_ref().is_some_and(|live| live.gen == gen) {
-            *guard = None;
-        }
+        guard.retain(|live| live.gen != gen);
     }
 }
 
-fn halt_turn() {
+/// Stops the turn of `chat`, or every running turn when `chat` is empty.
+fn halt_turn(chat: &str) {
     // Leave the live row up until the turn thread notices and calls end_live.
     // Clearing it here let a new message start a second turn while this one was still blocked.
-    if let Ok(guard) = LIVE.lock() {
-        if let Some(live) = guard.as_ref() {
-            HALT.store(live.gen, Ordering::Relaxed);
+    if let Ok(mut guard) = LIVE.lock() {
+        for live in guard.iter_mut().filter(|live| chat.is_empty() || live.chat == chat) {
+            live.halted = true;
         }
     }
 }
 
+/// Whether a running turn was stopped; read off the turn's thread, so any stopped turn counts.
 pub(crate) fn turn_stop_requested() -> bool {
-    let halt = HALT.load(Ordering::Relaxed);
-    if halt == 0 {
-        return false;
-    }
-    LIVE.lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|live| live.gen == halt))
-        .unwrap_or(false)
+    LIVE.lock().map(|guard| guard.iter().any(|live| live.halted)).unwrap_or(false)
 }
 
 fn turn_gen() -> u64 {
@@ -106,14 +101,11 @@ fn turn_halted() -> bool {
 }
 
 fn gen_halted(gen: u64) -> bool {
-    gen != 0 && HALT.load(Ordering::Relaxed) == gen
+    gen != 0 && LIVE.lock().map(|guard| guard.iter().any(|live| live.gen == gen && live.halted)).unwrap_or(false)
 }
 
 fn turn_is_live(chat: &str) -> bool {
-    LIVE.lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|live| live.chat == chat))
-        .unwrap_or(false)
+    LIVE.lock().map(|guard| guard.iter().any(|live| live.chat == chat)).unwrap_or(false)
 }
 
 fn live_mut(f: impl FnOnce(&mut LiveTurn)) {
@@ -122,10 +114,8 @@ fn live_mut(f: impl FnOnce(&mut LiveTurn)) {
         return;
     }
     if let Ok(mut guard) = LIVE.lock() {
-        if let Some(live) = guard.as_mut() {
-            if live.gen == gen {
-                f(live);
-            }
+        if let Some(live) = guard.iter_mut().find(|live| live.gen == gen) {
+            f(live);
         }
     }
 }
@@ -285,12 +275,15 @@ fn live_document(doc: &Value) {
     }
 }
 
+/// The chats whose turn is running now, for the chat list.
+fn live_chats() -> Value {
+    let chats: Vec<String> = LIVE.lock().map(|guard| guard.iter().map(|live| live.chat.clone()).collect()).unwrap_or_default();
+    json!({ "chats": chats })
+}
+
 fn live_status(chat: &str) -> Value {
     let guard = LIVE.lock().ok();
-    let Some(live) = guard.as_ref().and_then(|guard| guard.as_ref()) else {
-        return json!({ "active": false });
-    };
-    if live.chat != chat {
+    let Some(live) = guard.as_ref().and_then(|guard| guard.iter().find(|live| live.chat == chat)) else {
         return json!({ "active": false });
     };
     json!({ "active": true, "tool": live.tool, "input": live.input, "thought": thought_text(live), "reply": live.reply, "note": live.note, "docs": live.docs, "holds": HOLD_SEQ.load(Ordering::Relaxed), "started_ms": live.started_ms, "step_ms": live.step_ms, "now_ms": now_ms(), "cost": live.cost, "tokens": live.tokens, "step_cost": live.step_cost })

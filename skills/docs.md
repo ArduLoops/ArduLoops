@@ -19,6 +19,8 @@ tools: ardupilot_doc, firmware_source_read, web_fetch, frame_layout
 
 ## Facts
 
+- A board's hardware definition is `libraries/AP_HAL_ChibiOS/hwdef/<board>/hwdef.dat` (and `hwdef-bl.dat` for its bootloader), the folder named as the firmware target, such as `MatekH743`: pins, ADC inputs with their voltage and current scales, UART order, where logs are stored (an SD card, or a `DATAFLASH` flash chip, which leaves the SD card unused), default parameters. A `*` glob of `hwdef/` with part of the name finds the folder.
+- Lua scripts in the source are `libraries/AP_Scripting/applets/` (ready-made scripts with their `.md` documentation) and `libraries/AP_Scripting/examples/`.
 - The docs are not versioned. The source is one release tag. Neither is a measurement of this vehicle. A doc page can be older than the code: where a page and the source read in this conversation differ, the source is what that tag's firmware does.
 
 ## Reading the source

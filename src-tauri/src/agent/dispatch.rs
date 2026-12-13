@@ -1097,7 +1097,7 @@ fn run_tool(
                 json!("<metadata>\nok: false\nerror: Pass names: one exact parameter name, or a list of them, at most 40.\n</metadata>\n")
             } else {
                 let blocks: Vec<String> = names.iter().map(|name| {
-                    crate::research::param_doc(&sample.frame, name).as_str().unwrap_or("").to_string()
+                    crate::research::param_doc(&doc_frame(args, sample), name).as_str().unwrap_or("").to_string()
                 }).collect();
                 let mut text = format!("<metadata>\nok: true\ncount: {}\n</metadata>\n", blocks.len());
                 for block in blocks {
@@ -1108,15 +1108,14 @@ fn run_tool(
         },
         "frame_layout" => crate::frames::frame_layout(args, &sample.params),
         "ardupilot_doc" => crate::research::wiki(
-            &sample.frame,
+            &doc_frame(args, sample),
             args["query"].as_str().unwrap_or(""),
             args.get("offset").and_then(|v| v.as_u64()).map(|n| n as usize),
         ),
-        "web_search" => crate::research::web_search(args["query"].as_str().unwrap_or("")),
         "web_fetch" => crate::research::web_fetch(args["url"].as_str().unwrap_or("")),
         "firmware_source_read" => {
             sync_board_firmware(sample);
-            source_read(&sample.frame, args)
+            source_read(&doc_frame(args, sample), args)
         }
         "firmware_catalog" => catalog_brief(args, firmware_call("catalog", args)),
         "firmware_build" => match args["action"].as_str() {
@@ -2101,4 +2100,13 @@ fn suggestions(args: &Value) -> Value {
         return json!({ "ok": false, "error": "items needs an ask or offer item with label and prompt" });
     }
     json!({ "ok": true, "ask": ask, "offer": offer, "note": "The buttons are under the reply. Nothing was sent." })
+}
+
+/// The vehicle type the docs, parameter metadata and source tools read for: the `vehicle` the call names, or the
+/// vehicle on the link (the last one seen with no link). A question about a plane with no plane linked names it.
+fn doc_frame(args: &Value, sample: &Sample) -> String {
+    match args["vehicle"].as_str() {
+        Some(kind @ ("copter" | "plane" | "rover")) => kind.to_string(),
+        _ => sample.frame.clone(),
+    }
 }
