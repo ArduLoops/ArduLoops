@@ -93,19 +93,6 @@ mod link_wait_tests {
     }
 
     #[test]
-    fn every_declared_tool_has_a_case_in_the_tool_test() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../eval/tools/cases.json");
-        let cases: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("eval/tools/cases.json")).expect("cases.json parses");
-        let covered: std::collections::HashSet<&str> = cases.as_array().unwrap().iter().filter_map(|c| c["tool"].as_str()).collect();
-        let tools = tool_schema();
-        let declared: Vec<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        let missing: Vec<&&str> = declared.iter().filter(|name| !covered.contains(**name)).collect();
-        assert!(missing.is_empty(), "add a case to eval/tools/cases.json for: {missing:?}");
-        let unknown: Vec<&&str> = covered.iter().filter(|name| !declared.contains(name)).collect();
-        assert!(unknown.is_empty(), "eval/tools/cases.json names tools that are not declared: {unknown:?}");
-    }
-
-    #[test]
     fn a_number_from_an_f32_is_its_shortest_decimal_a_unix_time_whole_seconds_and_others_stay() {
         let mut v = json!({"p": 0.13500000536441803, "d": [0.003599999938160181], "lat": 47.3977419, "half": 0.5, "n": 3, "row": {"received_at": 1796412891.4668863, "duration_at": 2.5}});
         clean_f32(&mut v);
@@ -1252,7 +1239,7 @@ mod eval_dump {
             || name == "show_chart" || name == "show_spectrum" || name == "show_spectrogram" || name == "show_pid_response" || name == "suggest_next"
     }
 
-    /// Local log tools over stdin for arduloops-api/eval/diagnose.ts. Run with LOCALAPPDATA set to a scratch dir.
+    /// Local log tools over stdin, for driving them from another process. Run with LOCALAPPDATA set to a scratch dir.
     /// One JSON request per line; one `EVAL>`-prefixed JSON reply per line.
     ///   {"op":"import","path":...}  {"op":"prompt","lang":"uk","log_id":...}  {"op":"call","name":...,"args":{},"log_id":...}
     #[test]

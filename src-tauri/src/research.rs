@@ -1,5 +1,6 @@
 //! Official ArduPilot parameter, wiki, and source lookups.
-//! Missing fields stay unknown. Stable tags are a fallback, not proof of the installed firmware.
+//! Missing fields stay unknown. Source and parameter metadata follow the firmware of the vehicle on the link;
+//! with no vehicle, the latest stable release.
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,9 +13,136 @@ use serde_json::{json, Map, Value};
 
 use crate::db::data_dir;
 
-const COPTER_TAG: &str = "Copter-4.6.2";
-const PLANE_TAG: &str = "Plane-4.6.2";
-const ROVER_TAG: &str = "Rover-4.6.2";
+/// The release used when neither the vehicle nor the network says which: offline only.
+const OFFLINE_VERSION: (u32, u32, u32) = (4, 6, 2);
+
+/// Firmware the vehicle on the link reported (AUTOPILOT_VERSION.flight_sw_version) and its kind; None with no vehicle.
+static BOARD_FW: Mutex<Option<(&'static str, u32)>> = Mutex::new(None);
+
+/// The link calls this when the vehicle reports its version, and with 0 when no vehicle is on the link.
+pub fn note_board_firmware(frame: &str, flight_sw_version: u32) {
+    if let Ok(mut guard) = BOARD_FW.lock() {
+        *guard = (flight_sw_version > 0).then(|| (vehicle_kind(frame), flight_sw_version));
+    }
+}
+
+/// Names one vehicle kind goes by: release tag prefix, the moving stable tag and its version file, the metadata folder.
+fn kind_names(kind: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    match kind {
+        "plane" => ("Plane", "ArduPlane-stable", "ArduPlane/version.h", "ArduPlane"),
+        "rover" => ("Rover", "APMrover2-stable", "Rover/version.h", "Rover"),
+        _ => ("Copter", "ArduCopter-stable", "ArduCopter/version.h", "ArduCopter"),
+    }
+}
+
+/// A small text cache with an age limit, for lookups that change rarely (the stable version, the metadata listing).
+fn fresh_cached(key: &str, max_age_s: u64, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+    use std::time::Instant;
+    static CACHE: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((at, text)) = guard.as_ref().and_then(|map| map.get(key)) {
+            if at.elapsed().as_secs() < max_age_s {
+                return Some(text.clone());
+            }
+        }
+    }
+    let text = fetch()?;
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.get_or_insert_with(HashMap::new).insert(key.to_string(), (Instant::now(), text.clone()));
+    }
+    Some(text)
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let at = text.find(" V").map(|i| i + 2)?;
+    let mut parts = text[at..].split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).take(3).map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// The latest stable release of this kind, from the version file at ArduPilot's moving stable tag.
+fn latest_stable(kind: &str) -> Option<(u32, u32, u32)> {
+    let (_, stable_tag, version_file, _) = kind_names(kind);
+    let text = fresh_cached(&format!("stable-{kind}"), 24 * 3600, || {
+        let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{stable_tag}/{version_file}");
+        get_text(&url).ok().and_then(|t| t.lines().find(|l| l.contains("THISFIRMWARE")).map(str::to_string))
+    })?;
+    parse_version(&text)
+}
+
+/// The versioned parameter metadata of the newest stable release of the same major.minor at or below `version`.
+/// The site publishes some releases late or not at all; None means there is none for that series.
+fn versioned_pdef(kind: &str, version: (u32, u32, u32)) -> Option<(String, (u32, u32, u32))> {
+    let folder = match kind {
+        "plane" => "Plane",
+        "rover" => "Rover",
+        _ => "Copter",
+    };
+    let listing = fresh_cached(&format!("versioned-{kind}"), 24 * 3600, || {
+        get_text(&format!("https://autotest.ardupilot.org/Parameters/versioned/{folder}/")).ok()
+    })?;
+    let best = listing
+        .split("href=\"stable-")
+        .skip(1)
+        .filter_map(|rest| {
+            let v: Vec<u32> = rest.split('/').next()?.split('.').filter_map(|p| p.parse().ok()).collect();
+            (v.len() == 3).then(|| (v[0], v[1], v[2]))
+        })
+        .filter(|v| v.0 == version.0 && v.1 == version.1 && *v <= version)
+        .max()?;
+    Some((format!("https://autotest.ardupilot.org/Parameters/versioned/{folder}/stable-{}.{}.{}/apm.pdef.xml", best.0, best.1, best.2), best))
+}
+
+/// What the lookups read: the source tag, the parameter metadata, and a line saying which firmware that is and why.
+struct Target {
+    tag: String,
+    pdef: String,
+    pdef_key: String,
+    label: String,
+}
+
+fn target(kind: &str) -> Target {
+    let (prefix, _, _, master_dir) = kind_names(kind);
+    let master_pdef = format!("https://autotest.ardupilot.org/Parameters/{master_dir}/apm.pdef.xml");
+    let release = |v: (u32, u32, u32), why: String| -> Target {
+        let (pdef, pdef_key, note) = match versioned_pdef(kind, v) {
+            Some((url, m)) if m == v => (url, format!("stable-{}.{}.{}", m.0, m.1, m.2), String::new()),
+            Some((url, m)) => (url, format!("stable-{}.{}.{}", m.0, m.1, m.2), format!("; parameter metadata of {}.{}.{}, the newest published for that series", m.0, m.1, m.2)),
+            None => (master_pdef.clone(), "master".to_string(), "; no versioned parameter metadata for that series, so the development metadata".to_string()),
+        };
+        Target { tag: format!("{prefix}-{}.{}.{}", v.0, v.1, v.2), pdef, pdef_key, label: format!("{why}{note}") }
+    };
+    let board = BOARD_FW.lock().ok().and_then(|g| *g).filter(|(k, _)| *k == kind);
+    if let Some((_, sw)) = board {
+        let v = ((sw >> 24) & 0xff, (sw >> 16) & 0xff, (sw >> 8) & 0xff);
+        return match sw & 0xff {
+            255 => release(v, format!("the vehicle's firmware {}.{}.{}", v.0, v.1, v.2)),
+            0 => Target {
+                tag: "master".into(),
+                pdef: master_pdef,
+                pdef_key: "master".into(),
+                label: format!("the vehicle runs a development build ({}.{}.{}-dev): the master branch", v.0, v.1, v.2),
+            },
+            _ => Target {
+                tag: "master".into(),
+                pdef: master_pdef,
+                pdef_key: "master".into(),
+                label: format!("the vehicle runs a pre-release of {}.{}.{}: the master branch, which can differ from it", v.0, v.1, v.2),
+            },
+        };
+    }
+    match latest_stable(kind) {
+        Some(v) => release(v, format!("no vehicle version on the link: the latest stable release {}.{}.{}", v.0, v.1, v.2)),
+        None => {
+            let v = OFFLINE_VERSION;
+            Target {
+                tag: format!("{prefix}-{}.{}.{}", v.0, v.1, v.2),
+                pdef: format!("https://autotest.ardupilot.org/Parameters/versioned/{}/stable-{}.{}.{}/apm.pdef.xml", if prefix == "Copter" { "Copter" } else { prefix }, v.0, v.1, v.2),
+                pdef_key: format!("stable-{}.{}.{}", v.0, v.1, v.2),
+                label: format!("the stable release could not be looked up: {}.{}.{}", v.0, v.1, v.2),
+            }
+        }
+    }
+}
 
 /// A document result is text. metadata names what the call resolved. content is the body, and only when there is one.
 fn render_doc(lines: &[(&str, &str)], content: Option<&str>) -> Value {
@@ -92,10 +220,11 @@ pub fn param_doc(frame: &str, name: &str) -> Value {
             ("name", &name),
             ("known", "false"),
             ("vehicle", kind),
-            ("match", "stable_fallback"),
+            ("match", "firmware_target"),
+            ("firmware", &firmware_basis(kind)),
             ("source", &pdef_url(kind)),
             ("note", concat!(
-                "This spelling is not in the stable parameter metadata. ",
+                "This spelling is not in the parameter metadata of that firmware. ",
                 "It does not say whether the vehicle has the name.",
             )),
         ], None);
@@ -108,26 +237,32 @@ pub fn param_doc(frame: &str, name: &str) -> Value {
     let range = field(block, "Range");
     let units = field(block, "Units");
     let reboot = field(block, "RebootRequired");
+    // What each bit or each value means, as the metadata lists it: `bit:label` and `code:label`, comma-separated.
+    let bitmask = unescape_xml(&field(block, "Bitmask"));
+    let mut coded: Vec<(String, Value)> = value_list(block).into_iter().collect();
+    coded.sort_by(|a, b| a.0.parse::<f64>().unwrap_or(f64::MAX).total_cmp(&b.0.parse::<f64>().unwrap_or(f64::MAX)));
+    let values = coded.iter().map(|(code, label)| format!("{code}:{}", label.as_str().unwrap_or(""))).collect::<Vec<_>>().join(", ");
     let mut lines = vec![
         ("ok", "true".to_string()),
         ("name", name.clone()),
         ("known", "true".to_string()),
         ("vehicle", kind.to_string()),
-        ("match", "stable_fallback".to_string()),
-        ("source", pdef_url(kind).to_string()),
+        ("match", "firmware_target".to_string()),
+        ("firmware", firmware_basis(kind)),
+        ("source", pdef_url(kind)),
     ];
     let (default, default_from) = sitl_default(kind, &name).unwrap_or_default();
-    for (key, value) in [("human", human), ("range", range), ("units", units), ("reboot", reboot), ("default", default), ("default_from", default_from)] {
+    for (key, value) in [("human", human), ("range", range), ("units", units), ("reboot", reboot), ("bitmask", bitmask), ("values", values), ("default", default), ("default_from", default_from)] {
         if !value.is_empty() {
             lines.push((key, value));
         }
     }
     lines.push(("note", concat!(
-        "Stable metadata, not a proof that this firmware build uses the same default. ",
+        "Metadata of the release named in `firmware`, not a reading of this board. ",
         "`default` is the value a fresh SITL of `default_from` holds; a board's hwdef can set its own. ",
         "The documentation may scale this value against another parameter. ",
         "The magnitude alone does not say the value is low or high. ",
-        "A metadata key that is absent was not in the stable metadata.",
+        "A metadata key that is absent was not in that metadata.",
     ).to_string()));
     let pairs: Vec<(&str, &str)> = lines.iter().map(|(key, value)| (*key, value.as_str())).collect();
     render_doc(&pairs, Some(&documentation))
@@ -141,8 +276,9 @@ pub fn param_index(kind: &str) -> Vec<u8> {
         "plane" | "rover" => kind,
         _ => "copter",
     };
+    let key = format!("{kind}-{}", target(kind).pdef_key);
     if let Ok(guard) = PARAM_INDEX.lock() {
-        if let Some(hit) = guard.as_ref().and_then(|map| map.get(kind)) {
+        if let Some(hit) = guard.as_ref().and_then(|map| map.get(&key)) {
             return hit.clone();
         }
     }
@@ -150,7 +286,7 @@ pub fn param_index(kind: &str) -> Vec<u8> {
     let ok = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("ok")?.as_bool()).unwrap_or(false);
     if ok {
         if let Ok(mut guard) = PARAM_INDEX.lock() {
-            guard.get_or_insert_with(HashMap::new).insert(kind.to_string(), body.clone());
+            guard.get_or_insert_with(HashMap::new).insert(key, body.clone());
         }
     }
     body
@@ -603,6 +739,7 @@ pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -
         ], None);
     }
     let (tag, vehicle) = source_tag(frame);
+    let tag = tag.as_str();
     let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
     let text = match get_source(&url) {
         Ok(text) => text,
@@ -629,15 +766,15 @@ fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSli
         ("requested", path),
         ("resolved", tag),
         ("vehicle", vehicle),
-        ("match", "stable_fallback"),
+        ("match", "firmware_target"),
+        ("firmware", &firmware_basis(vehicle)),
         ("source", url),
         ("start_line", &start),
         ("end_line", &end),
         ("next_line", &next),
         ("line_count", &count),
         ("note", concat!(
-            "Stable tag. ",
-            "This is not proof the connected firmware matches this commit. ",
+            "`firmware` says which release this tag is and why. A custom build on the vehicle can differ from it. ",
             "next_line is the following line in this file, or null at the end. ",
             "line_count is the whole file. ",
             "start_line and end_line are inclusive.",
@@ -645,7 +782,8 @@ fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSli
     ], Some(&slice.text))
 }
 
-const SOURCE_LINES: usize = 500;
+/// Lines one file read returns at most: most ArduPilot source files fit whole.
+const SOURCE_LINES: usize = 1200;
 
 struct LineSlice {
     start: usize,
@@ -707,6 +845,7 @@ pub fn source_many(frame: &str, paths: &[(String, i64, Option<i64>)]) -> Value {
 
 pub fn source_glob(frame: &str, pattern: &str) -> Value {
     let (tag, _) = source_tag(frame);
+    let tag = tag.as_str();
     let (dir, file_glob) = match split_glob(pattern) {
         Ok(parts) => parts,
         Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", pattern)], None),
@@ -744,11 +883,16 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
 
 const SEARCH_FILES: usize = 12;
 const SEARCH_HITS: usize = 80;
+/// Lines shown around each hit at most, and lines a search with context returns in all.
+const SEARCH_CONTEXT: usize = 40;
+const SEARCH_LINES: usize = 500;
 
 /// The lines of these files, or of the files a glob lists, that contain the pattern: case-insensitive text, `|` between
 /// alternatives. Each hit is `path:line: text`, so the model reads around a line instead of paging through a file.
-pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str) -> Value {
+pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str, context: usize) -> Value {
+    let context = context.min(SEARCH_CONTEXT);
     let (tag, _) = source_tag(frame);
+    let tag = tag.as_str();
     let needles: Vec<String> = pattern.split('|').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
     if needles.is_empty() {
         return render_doc(&[("ok", "false"), ("error", "pattern is empty")], None);
@@ -770,6 +914,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     }
     let skipped: Vec<String> = files.split_off(files.len().min(SEARCH_FILES));
     let mut hits: Vec<String> = Vec::new();
+    let mut found = 0usize;
     let mut more = 0usize;
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
@@ -778,20 +923,55 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             failed.push(path.clone());
             continue;
         };
-        for (i, line) in text.lines().enumerate() {
-            let low = line.to_ascii_lowercase();
-            if !needles.iter().any(|n| low.contains(n.as_str())) {
-                continue;
+        let lines: Vec<&str> = text.lines().collect();
+        let matched: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                let low = line.to_ascii_lowercase();
+                needles.iter().any(|n| low.contains(n.as_str()))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if context == 0 {
+            for i in matched {
+                if found >= SEARCH_HITS {
+                    more += 1;
+                    continue;
+                }
+                found += 1;
+                let shown: String = lines[i].trim().chars().take(200).collect();
+                hits.push(format!("{path}:{}: {shown}", i + 1));
             }
-            if hits.len() >= SEARCH_HITS {
+            continue;
+        }
+        // With context: each hit with the lines around it; ranges that touch are one block, `--` between blocks.
+        // Hit lines read `path:N: text`, the lines around them `path:N- text`, as grep prints them.
+        let mut last_end: Option<usize> = None;
+        for i in matched {
+            if found >= SEARCH_HITS || hits.len() >= SEARCH_LINES {
                 more += 1;
                 continue;
             }
-            let shown: String = line.trim().chars().take(200).collect();
-            hits.push(format!("{path}:{}: {shown}", i + 1));
+            found += 1;
+            let from = i.saturating_sub(context).max(last_end.map_or(0, |e| e + 1));
+            let to = (i + context).min(lines.len().saturating_sub(1));
+            if last_end.is_some_and(|e| from > e + 1) || (last_end.is_none() && !hits.is_empty()) {
+                hits.push("--".into());
+            }
+            for (j, line) in lines.iter().enumerate().take(to + 1).skip(from) {
+                if hits.len() >= SEARCH_LINES {
+                    break;
+                }
+                let low = line.to_ascii_lowercase();
+                let mark = if needles.iter().any(|n| low.contains(n.as_str())) { ':' } else { '-' };
+                let shown: String = line.trim_end().chars().take(200).collect();
+                hits.push(format!("{path}:{}{mark} {shown}", j + 1));
+            }
+            last_end = Some(to.max(last_end.unwrap_or(0)));
         }
     }
-    let count = hits.len().to_string();
+    let count = found.to_string();
     let searched = files.len().to_string();
     let more_text = more.to_string();
     let skipped_text = skipped.join(", ");
@@ -812,17 +992,20 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     if !failed.is_empty() {
         meta.push(("unreadable", failed_text.as_str()));
     }
-    meta.push(("note", "content is one hit per line: path:line: text. `path` with `start_line` reads around a hit."));
+    let context_text = context.to_string();
+    if context > 0 {
+        meta.push(("context", context_text.as_str()));
+        meta.push(("note", "content is each hit with the lines around it: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
+    } else {
+        meta.push(("note", "content is one hit per line: path:line: text. `path` with `start_line` reads around a hit."));
+    }
     render_doc(&meta, Some(&hits.join("
 ")))
 }
 
-fn source_tag(frame: &str) -> (&'static str, &'static str) {
-    match vehicle_kind(frame) {
-        "plane" => (PLANE_TAG, "plane"),
-        "rover" => (ROVER_TAG, "rover"),
-        _ => (COPTER_TAG, "copter"),
-    }
+fn source_tag(frame: &str) -> (String, &'static str) {
+    let kind = vehicle_kind(frame);
+    (target(kind).tag, kind)
 }
 
 fn split_glob(pattern: &str) -> Result<(String, String), String> {
@@ -865,7 +1048,8 @@ fn allowed_path(path: &str) -> bool {
 }
 
 fn cached_pdef(kind: &str) -> Result<String, String> {
-    let path = data_dir().join("cache").join(format!("pdef-{kind}.xml"));
+    let t = target(kind);
+    let path = data_dir().join("cache").join(format!("pdef-{kind}-{}.xml", t.pdef_key));
     if let Ok(meta) = fs::metadata(&path) {
         if let Ok(modified) = meta.modified() {
             if modified.elapsed().map(|d| d.as_secs() < 7 * 24 * 3600).unwrap_or(false) {
@@ -873,7 +1057,7 @@ fn cached_pdef(kind: &str) -> Result<String, String> {
             }
         }
     }
-    let xml = get_text(pdef_url(kind))?;
+    let xml = get_text(&t.pdef)?;
     if !xml.contains("<param") {
         return Err("parameter metadata did not look like a PDEF file".into());
     }
@@ -881,6 +1065,8 @@ fn cached_pdef(kind: &str) -> Result<String, String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(&path, &xml).map_err(|e| e.to_string())?;
+    // The last metadata read for this kind, for reboot_required, which reads the cache only.
+    let _ = fs::write(data_dir().join("cache").join(format!("pdef-{kind}.xml")), &xml);
     Ok(xml)
 }
 
@@ -913,12 +1099,13 @@ fn reboot_set(xml: &str) -> std::collections::HashSet<String> {
     out
 }
 
-fn pdef_url(kind: &str) -> &'static str {
-    match kind {
-        "plane" => "https://autotest.ardupilot.org/Parameters/ArduPlane/apm.pdef.xml",
-        "rover" => "https://autotest.ardupilot.org/Parameters/Rover/apm.pdef.xml",
-        _ => "https://autotest.ardupilot.org/Parameters/ArduCopter/apm.pdef.xml",
-    }
+fn pdef_url(kind: &str) -> String {
+    target(kind).pdef
+}
+
+/// Which firmware the source and metadata are for, and why: a line for the result metadata.
+pub fn firmware_basis(frame: &str) -> String {
+    target(vehicle_kind(frame)).label
 }
 
 const GET_TEXT_LIMIT: u64 = 8 * 1024 * 1024;
@@ -1366,12 +1553,12 @@ mod tests {
         let tail = line_window(&lines, 96, None);
         assert_eq!(tail.end, 100);
         assert_eq!(tail.next_line, None);
-        let owned_long: Vec<String> = (1..=600).map(|n| format!("line {n}")).collect();
+        let owned_long: Vec<String> = (1..=1300).map(|n| format!("line {n}")).collect();
         let long: Vec<&str> = owned_long.iter().map(String::as_str).collect();
         let chunk = line_window(&long, 1, None);
         assert_eq!(chunk.start, 1);
-        assert_eq!(chunk.end, 500);
-        assert_eq!(chunk.next_line, Some(501));
+        assert_eq!(chunk.end, 1200);
+        assert_eq!(chunk.next_line, Some(1201));
         let wide: Vec<String> = (0..40).map(|_| "y".repeat(1_000)).collect();
         let wide_lines: Vec<&str> = wide.iter().map(String::as_str).collect();
         let wide_slice = line_window(&wide_lines, 1, None);

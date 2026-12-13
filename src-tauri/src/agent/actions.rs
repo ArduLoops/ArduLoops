@@ -695,7 +695,8 @@ fn source_read(frame: &str, args: &Value) -> Value {
             paths.push(path.to_string());
         }
         let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
-        return crate::research::source_search(frame, &paths, glob, pattern);
+        let context = args["context"].as_u64().unwrap_or(0) as usize;
+        return crate::research::source_search(frame, &paths, glob, pattern, context);
     }
     if let Some(glob) = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         return crate::research::source_glob(frame, glob);

@@ -1,5 +1,5 @@
 // Log corpus dump for regression checks: every log tool on every log, one JSON file per log.
-// Run by eval/logs/run.mjs; see eval/logs/README.md.
+// Ignored test; ARDULOOPS_CORPUS names the folders (label=dir;...) and ARDULOOPS_CORPUS_OUT the output folder.
 
 #[cfg(test)]
 mod corpus_dump {

@@ -3071,17 +3071,17 @@
   {
    "suffix": "-catapult",
    "label": "Catapult launch",
-   "does": "Servo output 7 above 1700 µs fires the launcher: 15 m/s² forward for 2 s."
+   "does": "Servo output 7 above 1700 µs fires the launcher: 15 m/s² forward for 2 s. A DO_SET_SERVO command sets output 7 while SERVO7_FUNCTION is 0. In an AUTO takeoff, TKOFF_THR_MINACC above 0 holds the motor until that forward acceleration is measured."
   },
   {
    "suffix": "-bungee",
    "label": "Bungee launch",
-   "does": "Servo output 7 above 1700 µs fires the launcher: 7 m/s² forward for 4 s."
+   "does": "Servo output 7 above 1700 µs fires the launcher: 7 m/s² forward for 4 s. A DO_SET_SERVO command sets output 7 while SERVO7_FUNCTION is 0. In an AUTO takeoff, TKOFF_THR_MINACC above 0 holds the motor until that forward acceleration is measured."
   },
   {
    "suffix": "-throw",
    "label": "Hand launch",
-   "does": "Servo output 7 above 1700 µs fires the launcher: 25 m/s² forward for 0.4 s."
+   "does": "Servo output 7 above 1700 µs fires the launcher: 25 m/s² forward for 0.4 s. A DO_SET_SERVO command sets output 7 while SERVO7_FUNCTION is 0. In an AUTO takeoff, TKOFF_THR_MINACC above 0 holds the motor until that forward acceleration is measured."
   },
   {
    "suffix": "-heavy",

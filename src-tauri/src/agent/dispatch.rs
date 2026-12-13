@@ -1091,6 +1091,7 @@ fn run_tool(
         "live_fields" => live_fields(args),
         "live_buffer" => live_buffer(args),
         "param_doc" => {
+            sync_board_firmware(sample);
             let names = param_names(args);
             if names.is_empty() {
                 json!("<metadata>\nok: false\nerror: Pass names: one exact parameter name, or a list of them, at most 40.\n</metadata>\n")
@@ -1113,7 +1114,10 @@ fn run_tool(
         ),
         "web_search" => crate::research::web_search(args["query"].as_str().unwrap_or("")),
         "web_fetch" => crate::research::web_fetch(args["url"].as_str().unwrap_or("")),
-        "firmware_source_read" => source_read(&sample.frame, args),
+        "firmware_source_read" => {
+            sync_board_firmware(sample);
+            source_read(&sample.frame, args)
+        }
         "firmware_catalog" => catalog_brief(args, firmware_call("catalog", args)),
         "firmware_build" => match args["action"].as_str() {
             Some("submit") => {
@@ -1907,6 +1911,12 @@ const LIVE_LINES: usize = 8;
 
 /// The bridge's `/diagnostics` for the model: the same facts, each once. The raw reply repeats the telemetry inside
 /// `state`, keeps every STATUSTEXT and COMMAND_ACK with link bookkeeping, and spells sensor masks in full.
+/// The firmware the docs and source lookups follow: the vehicle on the link, or none (then the latest stable release).
+fn sync_board_firmware(sample: &Sample) {
+    let version = sample.telemetry.get("AUTOPILOT_VERSION").and_then(|v| v["data"]["flight_sw_version"].as_u64()).unwrap_or(0);
+    crate::research::note_board_firmware(&sample.frame, if sample.ok { version as u32 } else { 0 });
+}
+
 fn diagnostics_brief(raw: &Value) -> Value {
     if raw.get("state").is_none() {
         return raw.clone();

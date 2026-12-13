@@ -84,11 +84,9 @@ pub fn route(
         ("POST", "/ai/doc") => fetch_doc(body).map_err(|e| (502, e)),
         ("POST", "/ai/doc/share") => share_doc(body).map_err(|e| (502, e)),
         ("POST", "/ai/doc/unshare") => unshare_doc(body).map_err(|e| (502, e)),
-        // Tool tests (eval/tools): the declared tools, and one tool run as a turn runs it. Debug builds only.
+        // Tool checks: the declared tools, and one tool run as a turn runs it. Debug builds only.
         ("GET", "/ai/tools") if cfg!(debug_assertions) => Ok(tool_schema()),
         ("POST", "/ai/tool") if cfg!(debug_assertions) => Ok(test_tool(&c, body, sample, tx)),
-        // Answer tests (eval/answers --judge): one completion with no tools from the model the app uses. Debug builds only.
-        ("POST", "/ai/judge") if cfg!(debug_assertions) => judge_text(&c, body),
         ("GET", "/ai/chats") => Ok(list_chats(&c)),
         ("POST", "/ai/chats") => Ok(create_chat(&c, body)),
         ("POST", "/ai/chats/rename") => rename_chat(&c, body),
@@ -115,7 +113,7 @@ pub fn route(
 }
 
 /// The one Cloud model. Users ask it to download a log and investigate it, and on real crash logs
-/// Flash found the evidence where Luna stopped early (arduloops-api/eval/diagnose.ts, November 2026).
+/// Flash found the evidence where Luna stopped early (crash-log comparison, November 2026).
 /// Every plan includes it.
 const HOSTED_MODEL: (&str, &str) = ("gemini", "gemini-3.8-flash");
 
@@ -446,6 +444,9 @@ fn create_chat(c: &Connection, body: &Value) -> Value {
         "INSERT INTO ai_chat (id, title, created_at, updated_at, vehicle_key) VALUES (?1, ?2, ?3, ?3, ?4)",
         params![id, title, t, vehicle],
     );
+    if cfg!(debug_assertions) && body["test"].as_bool() == Some(true) {
+        mark_test_chat(&id);
+    }
     json!({"id": id, "title": title, "vehicle_key": vehicle})
 }
 
@@ -743,27 +744,6 @@ fn complete_turn(
 
 /// One tool as the assistant would run it: the same guard (a change on a real vehicle with safe mode off is held as a
 /// card), the same size fitting, and the same chat rows. `chat` is optional; the result says which chat it used.
-/// Grades a reply for the answer tests: `prompt` goes to the app's model with no tools, and its text comes back.
-fn judge_text(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
-    let prompt = body["prompt"].as_str().unwrap_or("").trim();
-    if prompt.is_empty() {
-        return Err((400, "prompt is required".into()));
-    }
-    let (provider, model, key) = active_key(c, body["model"].as_str())?;
-    let (provider, model) = turn_model(provider, model, key.is_empty());
-    let messages = vec![genai::chat::ChatMessage::user(prompt.to_string())];
-    let none = json!([]);
-    let system = "You grade answers. Reply with the JSON object asked for and nothing else.";
-    let turn = if key.is_empty() {
-        let mut slot = None;
-        hosted_turn(&provider, &model, "", system, "en", &messages, &none, "turn", "", &mut slot)
-    } else {
-        provider_turn(&provider, &model, &key, "", system, &messages, &none)
-    }
-    .map_err(|e| (502, e))?;
-    Ok(json!({ "text": turn.text, "usd": turn.cost, "model": format!("{provider}/{model}") }))
-}
-
 fn test_tool(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Value {
     let name = body["name"].as_str().unwrap_or("").trim();
     if name.is_empty() {

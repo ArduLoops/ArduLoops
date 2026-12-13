@@ -525,9 +525,23 @@ fn apply_sse(buf: &mut String, text: &mut String, thought: &mut String, calls: &
     Ok(())
 }
 
+/// Chats a local test made through the debug bridge (`POST /ai/chats` with `test: true`). Their turns tell the server
+/// so, and it keeps their first messages out of the questions people asked; usage and spend count as usual.
+static TEST_CHATS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn mark_test_chat(id: &str) {
+    if let Ok(mut list) = TEST_CHATS.lock() {
+        list.push(id.to_string());
+    }
+}
+
+fn is_test_chat(id: &str) -> bool {
+    !id.is_empty() && TEST_CHATS.lock().map(|list| list.iter().any(|c| c == id)).unwrap_or(false)
+}
+
 fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], tools: &Value, quota: &str, chat_id: &str, turn_id: &Option<String>) -> Value {
     let wire: Vec<Value> = messages.iter().map(wire_message).collect();
-    json!({
+    let mut body = json!({
         "provider": provider,
         "model": model,
         "reasoning": reasoning,
@@ -538,7 +552,11 @@ fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, la
         "turn_id": turn_id,
         "messages": wire,
         "tools": tools,
-    })
+    });
+    if is_test_chat(chat_id) {
+        body["test"] = json!(true);
+    }
+    body
 }
 
 async fn read_hosted(resp: reqwest::Response, gen: u64, turn_slot: &mut Option<String>) -> Result<ProviderTurn, String> {
@@ -605,6 +623,10 @@ mod cloud_and_own_key {
         let body = super::hosted_request("gemini", "gemini-2.5-flash", "", "sys", "uk", &messages, &super::turn_tools(&[]), "turn", "c1", &None);
         assert_eq!(body["lang"], "uk");
         assert_eq!(body["provider"], "gemini");
+        assert!(body.get("test").is_none());
+        super::mark_test_chat("c1");
+        let body = super::hosted_request("gemini", "gemini-2.5-flash", "", "sys", "uk", &messages, &super::turn_tools(&[]), "turn", "c1", &None);
+        assert_eq!(body["test"], true);
         assert!(body.get("key").is_none());
         assert!(body.get("api_key").is_none());
     }

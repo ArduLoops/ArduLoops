@@ -445,7 +445,7 @@ fn tool_schema_static() -> Value {
                 "A button puts its full `prompt` into the message box. The user edits it or sends it; nothing is sent by the call.",
                 "Pass `items`, at most 4 in all.",
                 "`kind: ask` is a question the user may want to ask about what this reply found.",
-                "`kind: offer` is a next step you recommend, such as a further measurement.",
+                "`kind: offer` is a next step you recommend, such as a further measurement. A parameter change is proposed by `set_param` itself: its card shows the values and the user approves or rejects them there, while an offer button only puts a request into the message box.",
                 "A mix of both kinds usually serves the user best.",
                 "The buttons replace such questions at the end of the reply text.",
                 "For example, after a detailed analysis, an offer can be an interactive HTML report made with `save_document`, when that tool is in this conversation.",
@@ -691,7 +691,7 @@ fn tool_schema_static() -> Value {
             "name": "frame_layout",
             "description": doc!(
                 "ArduPilot's motor layout of a multicopter frame, and what its mixer does on the real geometry.",
-                "For a built-in FRAME_CLASS and FRAME_TYPE it gives each motor's number, output function, side, spin, motor test letter, and mixer factors, from AP_MotorsMatrix at the stable tag.",
+                "For a built-in FRAME_CLASS and FRAME_TYPE it gives each motor's number, output function, side, spin, motor test letter, and mixer factors, from AP_MotorsMatrix at the stable tag its result names.",
                 "With `motors` it takes real positions: arm lengths or x and y for the built-in motors, or a whole custom frame with spin, as a Lua matrix would have.",
                 "It computes what each command adds on the other axes, the thrust each motor carries at hover, and factors that give each axis alone, with the Lua lines for them.",
                 "It lists the source lines that define the layout and the mix.",
@@ -730,7 +730,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "param_doc",
             "description": doc!(
-                "The official description, range, and units for exact parameter names.",
+                "The official description, range, units, and the meaning of each bit or value for exact parameter names.",
                 "Pass `names`: one exact name, or a list of them, at most 40.",
                 "The result is text.",
                 "Each name is its own metadata section, after one metadata section with `count`.",
@@ -812,16 +812,16 @@ fn tool_schema_static() -> Value {
         {
             "name": "firmware_source_read",
             "description": doc!(
-                "Read a line range from a pinned stable tag.",
+                "Read a source file, or a line range of it, at the release the vehicle on the link runs, or the latest stable release with no vehicle; `firmware` in the result names it.",
                 "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
                 "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files without reading them.",
                 "With `pattern`, the result is the lines of those files, or of up to 12 files the glob matches, that contain it: one `path:line: text` per hit, at most 80.",
-                "One call reads at most 8 files; several files share the 500 lines unless a file gives its own `end_line`.",
+                "With `pattern` and `context`, each hit comes with that many lines before and after it, so a search also shows the code around each hit.",
+                "One call reads at most 8 files; several files share 500 lines unless a file gives its own `end_line`.",
                 "`path` is a repository path a previous tool result already named, or a file a glob listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
                 "A guessed filename is not in the tree.",
                 "`start_line` and `end_line` are inclusive.",
-                "When `end_line` is omitted the slice is 500 lines.",
-                "One call returns at most 500 lines.",
+                "One file without `end_line` is read whole up to 1200 lines; `next_line` continues a longer file.",
                 "The result is text.",
                 "`metadata` names the file, the tag, the line range, `next_line`, and `line_count`.",
                 "`content` is the file text.",
@@ -835,8 +835,9 @@ fn tool_schema_static() -> Value {
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Several of those paths. One call reads at most 8 files." },
                     "glob": { "type": "string", "description": "One directory pattern, such as `libraries/AP_Motors/*.cpp`. It lists the files." },
                     "pattern": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`. Searches `path`, `paths`, or the `glob` files." },
+                    "context": { "type": "number", "description": "With `pattern`: lines shown before and after each hit, up to 40. Omit it for the hit lines only." },
                     "start_line": { "type": "number", "description": "First line, inclusive. Defaults to 1." },
-                    "end_line": { "type": "number", "description": "Last line, inclusive. Omit it for 500 lines. One call returns at most 500." }
+                    "end_line": { "type": "number", "description": "Last line, inclusive. Omit it to read one file whole, up to 1200 lines." }
                 }
             }
         },

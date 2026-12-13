@@ -8,18 +8,18 @@ tools: ardupilot_doc, firmware_source_read, web_fetch, frame_layout
 ## Reach
 
 - `ardupilot_doc` — the official docs for the vehicle type, found by page title. It takes a short topic, such as the flight mode from `vehicle_state`, not a URL or a source path. A miss lists the closest titles.
-- `firmware_source_read` — the ArduPilot source at a pinned stable tag: a file listing, a line range, or the lines that match a `pattern`.
+- `firmware_source_read` — the ArduPilot source at the release the vehicle on the link runs, or the latest stable release with no vehicle: a file listing, a line range, or the lines that match a `pattern`, with the code around each match when `context` is given.
 - `web_fetch` — one public page by its address.
 - `frame_layout` — ArduPilot's motor table of a built-in frame at the same tag, and computed results on real positions: the coupling between axes, hover thrust, and decoupled factors with their Lua lines.
 
 ## Out of reach
 
-- The source of the exact build on the board: the pinned tag stands in for it.
+- The source of a custom or development build on the board: the release tag or the master branch stands in for it.
 - Docs of another firmware version, and pages behind a login.
 
 ## Facts
 
-- The docs are not versioned. The source is one stable tag. Neither is a measurement of this vehicle.
+- The docs are not versioned. The source is one release tag. Neither is a measurement of this vehicle. A doc page can be older than the code: where a page and the source read in this conversation differ, the source is what that tag's firmware does.
 
 ## Reading the source
 

@@ -51,5 +51,5 @@ include!("share.rs");
 // Tests.
 include!("tests.rs");
 
-// Log corpus dump for regression checks (eval/logs).
+// Log corpus dump for regression checks.
 include!("corpus.rs");

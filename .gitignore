@@ -20,6 +20,3 @@ release/google-play/
 *.jks
 *.keystore
 
-# Evals: logs on this computer
-eval/logs.local.json
-eval/logs/corpus.local.json
