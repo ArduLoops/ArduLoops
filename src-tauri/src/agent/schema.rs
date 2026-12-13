@@ -791,7 +791,7 @@ fn tool_schema_static() -> Value {
                 "The result is text.",
                 "`metadata` names the url.",
                 "`content` is the article, at most 8000 characters.",
-                "An error is metadata only.",
+                "An error is metadata only; a page the site answers as missing (http 404) is an error.",
             ),
             "parameters": {
                 "type": "object",
@@ -805,7 +805,7 @@ fn tool_schema_static() -> Value {
                 "Read a source file, or a line range of it, at the release the vehicle on the link runs, or the latest stable release with no vehicle; `firmware` in the result names it.",
                 "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
                 "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files and folders without reading them; `*` is any run of characters and case does not matter.",
-                "With `pattern`, the result is the lines of those files, or of up to 12 files the glob matches, that contain it: one `path:line: text` per hit, at most 80.",
+                "With `pattern`, the result is the lines of those files, or of up to 150 files the glob or a folder `path` ending in `/` holds, that contain it: one `path:line: text` per hit, at most 80.",
                 "With `pattern` and `context`, each hit comes with that many lines before and after it, so a search also shows the code around each hit.",
                 "With `pattern` and no `context`, 3 hits or fewer in all come each with the whole function around it, up to 150 lines.",
                 "One call reads at most 8 files; several files share 500 lines unless a file gives its own `end_line`.",
@@ -824,7 +824,7 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "path": { "type": "string", "description": "One repository path a previous result already named, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`." },
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Several of those paths. One call reads at most 8 files." },
-                    "glob": { "type": "string", "description": "One directory and a name pattern, such as `libraries/AP_Motors/*.cpp` or `libraries/AP_HAL_ChibiOS/hwdef/*matek*`. It lists the files, and the folders with a trailing `/`." },
+                    "glob": { "type": "string", "description": "A path with `*` in a name, such as `libraries/AP_Motors/*.cpp`, `libraries/AP_HAL_ChibiOS/hwdef/*matek*`, or `libraries/AP_HAL_ChibiOS/hwdef/*Matek*/hwdef.dat` (a `*` matches within one name, not across `/`). It lists the files, and the folders with a trailing `/`." },
                     "pattern": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`. Searches `path`, `paths`, or the `glob` files." },
                     "context": { "type": "number", "description": "With `pattern`: lines shown before and after each hit, from 20 up to 40. Omit it for the hit lines only, or each hit's function when there are 3 hits or fewer." },
                     "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." },

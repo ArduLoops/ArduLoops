@@ -1063,7 +1063,7 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
         Ok(parts) => parts,
         Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", pattern)], None),
     };
-    let listed = match list_dir(tag, &dir) {
+    let matched = match glob_files(tag, &dir, &file_glob) {
         Ok(paths) => paths,
         Err(error) => return render_doc(&[
             ("ok", "false"),
@@ -1072,7 +1072,6 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
             ("resolved", tag),
         ], None),
     };
-    let matched: Vec<String> = listed.into_iter().filter(|path| glob_name(path, &file_glob)).collect();
     if matched.is_empty() {
         return render_doc(&[
             ("ok", "false"),
@@ -1094,7 +1093,8 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
     ], Some(&names))
 }
 
-const SEARCH_FILES: usize = 12;
+/// Files one search reads, fetched side by side: a vehicle folder such as `ArduCopter/` has about a hundred.
+const SEARCH_FILES: usize = 150;
 const SEARCH_HITS: usize = 80;
 /// Lines shown around each hit at most, and lines a search with context returns in all.
 const SEARCH_CONTEXT: usize = 40;
@@ -1137,14 +1137,26 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     if needles.is_empty() {
         return render_doc(&[("ok", "false"), ("error", "pattern is empty")], None);
     }
-    let mut files: Vec<String> = paths.iter().map(|p| p.trim().trim_start_matches('/').to_string()).collect();
+    let mut files: Vec<String> = Vec::new();
+    for path in paths.iter().map(|p| p.trim().trim_start_matches('/').to_string()) {
+        // A folder given as a path is searched as its files.
+        if path.ends_with('/') {
+            match list_dir(tag, &path) {
+                Ok(listed) if listed.iter().any(|p| !p.ends_with('/')) => files.extend(listed.into_iter().filter(|p| !p.ends_with('/'))),
+                Ok(_) => return render_doc(&[("ok", "false"), ("error", "this folder holds only folders; a glob such as `folder/*/name` searches inside them"), ("path", &path), ("resolved", tag)], None),
+                Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("path", &path), ("resolved", tag)], None),
+            }
+        } else {
+            files.push(path);
+        }
+    }
     if let Some(glob) = glob {
         let (dir, file_glob) = match split_glob(glob) {
             Ok(parts) => parts,
             Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob)], None),
         };
-        match list_dir(tag, &dir) {
-            Ok(listed) => files.extend(listed.into_iter().filter(|path| !path.ends_with('/') && glob_name(path, &file_glob))),
+        match glob_files(tag, &dir, &file_glob) {
+            Ok(listed) => files.extend(listed.into_iter().filter(|path| !path.ends_with('/'))),
             Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob), ("resolved", tag)], None),
         }
     }
@@ -1158,9 +1170,22 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     let mut more = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut read: Vec<(String, String, Vec<usize>)> = Vec::new();
-    for path in &files {
-        let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
-        let Ok(text) = get_source(&url) else {
+    let fetched: Vec<(String, Result<String, String>)> = std::thread::scope(|scope| {
+        let mut out = Vec::new();
+        for chunk in files.chunks(16) {
+            let jobs: Vec<_> = chunk
+                .iter()
+                .map(|path| {
+                    let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
+                    (path.clone(), scope.spawn(move || get_source(&url)))
+                })
+                .collect();
+            out.extend(jobs.into_iter().map(|(path, job)| (path, job.join().unwrap_or_else(|_| Err("read failed".into())))));
+        }
+        out
+    });
+    for (path, text) in fetched {
+        let Ok(text) = text else {
             failed.push(path.clone());
             continue;
         };
@@ -1173,7 +1198,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             })
             .map(|(i, _)| i)
             .collect();
-        read.push((path.clone(), text, matched));
+        read.push((path, text, matched));
     }
     // A few hits come with the function around each: the model read that function with a second call anyway.
     let whole = context == 0 && (1..=FEW_HITS).contains(&read.iter().map(|(_, _, m)| m.len()).sum::<usize>());
@@ -1270,10 +1295,31 @@ fn split_glob(pattern: &str) -> Result<(String, String), String> {
     let Some((dir, file)) = pattern.rsplit_once('/') else {
         return Err("glob needs a directory, such as libraries/AP_Motors/*.cpp".into());
     };
-    if file.is_empty() || dir.contains('*') || !file.contains('*') || !allowed_path(&format!("{dir}/file")) {
-        return Err("glob must stay inside ArduCopter, ArduPlane, Rover, or libraries".into());
+    if !allowed_path(&format!("{dir}/file")) || dir.split('/').next().is_some_and(|root| root.contains('*')) {
+        return Err("glob starts in ArduCopter, ArduPlane, Rover, or libraries".into());
+    }
+    if file.is_empty() || !pattern.contains('*') {
+        return Err("glob needs a `*` in a name, such as libraries/AP_Motors/*.cpp".into());
     }
     Ok((dir.to_string(), file.to_string()))
+}
+
+/// The files and folders a glob names. A `*` in a folder name, such as `hwdef/*Matek*/hwdef.dat`, is matched against
+/// the source tree one name per level; otherwise the one folder is listed.
+fn glob_files(tag: &str, dir: &str, file_glob: &str) -> Result<Vec<String>, String> {
+    if !dir.contains('*') {
+        return Ok(list_dir(tag, dir)?.into_iter().filter(|path| glob_name(path, file_glob)).collect());
+    }
+    let tree = source_tree(tag)?;
+    let globs: Vec<&str> = dir.split('/').chain(std::iter::once(file_glob)).collect();
+    Ok(tree
+        .into_iter()
+        .filter(|path| {
+            let names: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+            names.len() == globs.len() && names.iter().zip(&globs).all(|(name, glob)| glob_name(name, glob))
+        })
+        .filter(|path| allowed_path(path))
+        .collect())
 }
 
 /// The last part of a path against a name pattern: `*` is any run of characters, and case does not matter, so
@@ -1299,9 +1345,76 @@ fn glob_name(path: &str, file_glob: &str) -> bool {
     true
 }
 
+static SOURCE_TREES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+
+/// Every file and folder of a release tag, folders with a trailing `/`. GitHub lists a whole tree in one request and
+/// allows 60 requests an hour without sign-in, so the tree is read once per tag and kept on disk: a tag does not change.
+fn source_tree(tag: &str) -> Result<Vec<String>, String> {
+    if let Some(tree) = SOURCE_TREES.lock().ok().and_then(|map| map.as_ref().and_then(|m| m.get(tag).cloned())) {
+        return Ok(tree);
+    }
+    let name: String = tag.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    let path = data_dir().join("cache").join(format!("source-tree-{name}.json"));
+    let cached = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok());
+    let tree = match cached {
+        Some(tree) => tree,
+        None => {
+            let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+            let url = format!("https://api.github.com/repos/ArduPilot/ardupilot/git/trees/{tag}?recursive=1");
+            let response = match agent.get(&url).call() {
+                Ok(response) => response,
+                Err(ureq::Error::Status(403 | 429, _)) => return Err(RATE_LIMITED.into()),
+                Err(err) => return Err(err.to_string()),
+            };
+            let value: Value = serde_json::from_str(&read_body(response, 64 * 1024 * 1024)?).map_err(|e| e.to_string())?;
+            if value["truncated"].as_bool() == Some(true) {
+                return Err("the source tree listing was cut short".into());
+            }
+            let tree: Vec<String> = value["tree"]
+                .as_array()
+                .ok_or_else(|| "the source tree listing has no entries".to_string())?
+                .iter()
+                .filter_map(|row| match (row["path"].as_str(), row["type"].as_str()) {
+                    (Some(path), Some("blob")) => Some(path.to_string()),
+                    (Some(path), Some("tree")) => Some(format!("{path}/")),
+                    _ => None,
+                })
+                .collect();
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).ok();
+            }
+            fs::write(&path, serde_json::to_string(&tree).unwrap_or_default()).ok();
+            tree
+        }
+    };
+    if let Ok(mut map) = SOURCE_TREES.lock() {
+        map.get_or_insert_with(HashMap::new).insert(tag.to_string(), tree.clone());
+    }
+    Ok(tree)
+}
+
+const RATE_LIMITED: &str = "GitHub allows 60 folder listings an hour without sign-in, and that limit is reached. A file read by its path still works.";
+
+/// The entries of one folder of the tree: its files, and its folders with a trailing `/`.
+fn folder_entries(tree: &[String], dir: &str) -> Vec<String> {
+    let dir = dir.trim_end_matches('/');
+    tree.iter()
+        .filter(|path| {
+            let path = path.trim_end_matches('/');
+            path.rsplit_once('/').map_or(dir.is_empty(), |(parent, _)| parent == dir)
+        })
+        .cloned()
+        .collect()
+}
+
 fn list_dir(tag: &str, dir: &str) -> Result<Vec<String>, String> {
+    match source_tree(tag) {
+        Ok(tree) => return Ok(folder_entries(&tree, dir).into_iter().filter(|path| allowed_path(path)).collect()),
+        Err(error) if error == RATE_LIMITED => return Err(error),
+        Err(_) => {}
+    }
     let url = format!("https://api.github.com/repos/ArduPilot/ardupilot/contents/{dir}?ref={tag}");
-    let text = get_text(&url)?;
+    let text = get_text(&url).map_err(|error| if error.starts_with("http 403") { RATE_LIMITED.to_string() } else { error })?;
     let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let rows = value.as_array().ok_or_else(|| "directory listing was not a list of files".to_string())?;
     // A folder is listed with a trailing `/`, so a board folder under hwdef/ can be found and then listed itself.
@@ -1398,7 +1511,7 @@ fn get_source(url: &str) -> Result<String, String> {
     }
     let text = get_text(url)?;
     if let Ok(mut map) = cache.lock() {
-        if map.len() >= 300 {
+        if map.len() >= 1000 {
             map.clear();
         }
         map.insert(url.to_string(), text.clone());
@@ -1464,6 +1577,10 @@ fn jina_read(raw: &str) -> Result<(String, String), String> {
     if parsed["code"].as_u64().is_some_and(|code| code != 200) {
         let message = parsed["message"].as_str().unwrap_or("the reader returned no page text");
         return Err(message.to_string());
+    }
+    // The reader answers 200 for a page the site says is missing; its own status says so.
+    if let Some(code) = parsed["data"]["httpStatus"].as_u64().filter(|code| *code >= 400) {
+        return Err(format!("the site answered http {code}: no page at this address"));
     }
     let content = parsed["data"]["content"].as_str().map(str::trim).filter(|text| !text.is_empty())
         .ok_or_else(|| "the reader returned no page text".to_string())?;
@@ -1823,6 +1940,16 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_lists_its_own_entries() {
+        let tree: Vec<String> = ["ArduCopter/", "ArduCopter/mode.cpp", "ArduCopter/mode.h", "ArduCopter/sub/", "ArduCopter/sub/x.cpp", "libraries/"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(super::folder_entries(&tree, "ArduCopter/"), vec!["ArduCopter/mode.cpp", "ArduCopter/mode.h", "ArduCopter/sub/"]);
+        assert_eq!(super::folder_entries(&tree, ""), vec!["ArduCopter/", "libraries/"]);
+    }
+
+    #[test]
     fn a_hit_comes_with_its_function() {
         let text = "int a;\n\nvoid AP_X::check()\n{\n    int b = 1;\n    if (b) {\n        fail(\"Bad fix\");\n    }\n}\n\nvoid AP_X::other()\n{\n}\n";
         let lines: Vec<&str> = text.lines().collect();
@@ -1847,6 +1974,8 @@ mod tests {
         assert!(glob_name("libraries/AP_Motors/AP_MotorsMulticopter.cpp", &file));
         assert!(!glob_name("libraries/AP_Motors/README.md", &file));
         assert!(split_glob("libraries/**/*.cpp").is_err());
+        assert!(split_glob("libraries/AP_HAL_ChibiOS/hwdef/*Matek*/hwdef.dat").is_ok());
+        assert!(split_glob("*/hwdef.dat").is_err());
         assert!(split_glob("*.cpp").is_err());
         // A board folder by part of its name, whatever the case.
         let (_, board) = split_glob("libraries/AP_HAL_ChibiOS/hwdef/*stellar*").unwrap();
