@@ -1205,7 +1205,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
         }
     }
     let named = !files.is_empty() || glob.is_some();
-    files.retain(|path| allowed_path(path));
+    files.retain(|path| allowed_path(path) && !binary_path(path));
     if files.is_empty() {
         let error = if named {
             "the files to search are inside ArduCopter, ArduPlane, Rover, or libraries"
@@ -1580,7 +1580,17 @@ pub fn firmware_basis(frame: &str) -> String {
 const GET_TEXT_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// A file at a pinned tag never changes, so one read serves the rest of the session.
+/// Pictures, archives and firmware images sit beside the source (a board's photo in its hwdef folder): no text to read.
+fn binary_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico" | "webp" | "pdf" | "zip" | "gz" | "bin" | "apj" | "hex" | "elf" | "abin" | "so" | "a" | "o" | "dfu" | "ttf" | "woff" | "woff2")
+}
+
 fn get_source(url: &str) -> Result<String, String> {
+    if binary_path(url) {
+        return Err("a binary file (a picture or an image), not text".into());
+    }
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -1588,6 +1598,9 @@ fn get_source(url: &str) -> Result<String, String> {
         return Ok(text);
     }
     let text = get_text(url)?;
+    if text.contains('\0') || text.chars().take(2000).filter(|c| *c == '\u{FFFD}').count() > 20 {
+        return Err("a binary file, not text".into());
+    }
     if let Ok(mut map) = cache.lock() {
         if map.len() >= 1000 {
             map.clear();
@@ -2073,6 +2086,8 @@ mod tests {
         assert!(split_glob("libraries/**/*.cpp").is_err());
         assert!(split_glob("libraries/AP_HAL_ChibiOS/hwdef/*Matek*/hwdef.dat").is_ok());
         assert!(split_glob("*/hwdef.dat").is_err());
+        assert!(super::binary_path("libraries/AP_HAL_ChibiOS/hwdef/StellarF4/StellarF4-bot.png"));
+        assert!(!super::binary_path("libraries/AP_HAL_ChibiOS/hwdef/StellarF4/hwdef.dat"));
         assert_eq!(super::path_frame("copter", "ArduPlane/tailsitter.cpp"), "plane");
         assert_eq!(super::path_frame("plane", "libraries/AP_GPS/AP_GPS.cpp"), "plane");
         assert_eq!(super::path_frame("copter", "Rover/mode.cpp"), "rover");
