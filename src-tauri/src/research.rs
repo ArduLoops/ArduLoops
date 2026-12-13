@@ -1125,7 +1125,7 @@ fn enclosing_block(lines: &[&str], i: usize) -> (usize, usize) {
         _ => (i.saturating_sub(MIN_WINDOW / 2), (i + MIN_WINDOW / 2).min(last)),
     }
 }
-const SEARCH_LINES: usize = 500;
+const SEARCH_LINES: usize = 300;
 
 /// The lines of these files, or of the files a glob lists, that contain the pattern: case-insensitive text, `|` between
 /// alternatives. Each hit is `path:line: text`, so the model reads around a line instead of paging through a file.
@@ -1202,6 +1202,8 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     }
     // A few hits come with the function around each: the model read that function with a second call anyway.
     let whole = context == 0 && (1..=FEW_HITS).contains(&read.iter().map(|(_, _, m)| m.len()).sum::<usize>());
+    // Three whole functions fit; a search with context over many hits stops sooner and says how many it left out.
+    let line_cap = if whole { FEW_HITS * MIN_WINDOW } else { SEARCH_LINES };
     for (path, text, matched) in &read {
         let lines: Vec<&str> = text.lines().collect();
         let matched = matched.clone();
@@ -1221,7 +1223,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
         // Hit lines read `path:N: text`, the lines around them `path:N- text`, as grep prints them.
         let mut last_end: Option<usize> = None;
         for i in matched {
-            if found >= SEARCH_HITS || hits.len() >= SEARCH_LINES {
+            if found >= SEARCH_HITS || hits.len() >= line_cap {
                 more += 1;
                 continue;
             }
@@ -1236,7 +1238,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
                 hits.push("--".into());
             }
             for (j, line) in lines.iter().enumerate().take(to + 1).skip(from) {
-                if hits.len() >= SEARCH_LINES {
+                if hits.len() >= line_cap {
                     break;
                 }
                 let low = line.to_ascii_lowercase();
@@ -1250,7 +1252,12 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     let count = found.to_string();
     let searched = files.len().to_string();
     let more_text = more.to_string();
-    let skipped_text = skipped.join(", ");
+    // A wide glob can leave hundreds of files out: their count and a few names, not the whole list.
+    let skipped_text = if skipped.len() > 8 {
+        format!("{} files, such as {}; a narrower glob or `paths` reaches them", skipped.len(), skipped[..3].join(", "))
+    } else {
+        skipped.join(", ")
+    };
     let failed_text = failed.join(", ");
     let mut meta = vec![
         ("ok", "true"),
