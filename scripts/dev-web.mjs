@@ -226,11 +226,16 @@ watch(tauriDir, { recursive: true }, (_event, filename) => {
   if (!changed(join(tauriDir, filename))) return;
   scheduleBridgeRestart(filename);
 });
-const skillFile = join(root, "skills", "ROOT.md");
-if (existsSync(skillFile)) {
-  seen.set(skillFile, contentHash(skillFile));
-  watch(skillFile, () => {
-    if (stopping || !changed(skillFile)) return;
-    scheduleBridgeRestart("skills/ROOT.md");
+// build.rs embeds every skills/*.md, so a change to any of them needs a new bridge.
+const skillDir = join(root, "skills");
+if (existsSync(skillDir)) {
+  for (const name of readdirSync(skillDir).filter((n) => n.endsWith(".md"))) {
+    seen.set(join(skillDir, name), contentHash(join(skillDir, name)));
+  }
+  watch(skillDir, (_event, filename) => {
+    if (stopping || !filename?.endsWith(".md")) return;
+    const file = join(skillDir, filename);
+    if (!existsSync(file) || !changed(file)) return;
+    scheduleBridgeRestart(`skills/${filename}`);
   });
 }
