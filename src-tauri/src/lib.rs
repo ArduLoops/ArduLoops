@@ -19,6 +19,7 @@ mod migrate;
 mod ports;
 mod frames;
 mod research;
+mod source_archive;
 #[cfg(not(target_os = "android"))]
 mod serial_link;
 mod sitl;

@@ -687,12 +687,47 @@ fn fresh_calls(planned: &[(String, Value)], seen: &HashMap<String, Value>) -> u3
 }
 
 fn source_read(frame: &str, args: &Value) -> Value {
+    if let Some(name) = args["find"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let under = args["in"].as_str().unwrap_or("");
+        let progress = |label: &str| {
+            live_tool("source_browser", &json!({ "action": label }));
+            !turn_halted()
+        };
+        return crate::research::source_find(frame, under, name, &progress);
+    }
+    // The model's arguments are shell commands (`ls`, `cat`, `grep`); the readers below take the older names.
+    let mut args = args.clone();
+    if let Some(obj) = args.as_object_mut() {
+        if let Some(ls) = obj.remove("ls") {
+            obj.insert("glob".into(), ls);
+        }
+        if let Some(grep) = obj.remove("grep") {
+            obj.insert("pattern".into(), grep);
+        }
+        match obj.remove("cat") {
+            Some(Value::Array(list)) if list.len() == 1 && list[0].is_string() => {
+                obj.insert("path".into(), list[0].clone());
+            }
+            Some(Value::Array(list)) => {
+                obj.insert("paths".into(), Value::Array(list));
+            }
+            Some(Value::String(one)) => {
+                obj.insert("path".into(), Value::String(one));
+            }
+            _ => {}
+        }
+    }
+    let args = &args;
     let start = args["start_line"].as_i64().unwrap_or(1);
     let end = args["end_line"].as_i64();
     if let Some(pattern) = args["pattern"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         let mut paths: Vec<String> = args["paths"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         if let Some(path) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
             paths.push(path.to_string());
+        }
+        // `in` scopes a `grep` as it scopes a `find`.
+        if let Some(under) = args["in"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            paths.push(format!("{}/", under.trim_end_matches('/')));
         }
         let mut glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
         // A glob without `*` names one file or folder: it is read as a path.
@@ -701,7 +736,11 @@ fn source_read(frame: &str, args: &Value) -> Value {
             glob = None;
         }
         let context = args["context"].as_u64().unwrap_or(0) as usize;
-        return crate::research::source_search(frame, &paths, glob, pattern, context);
+        let progress = |label: &str| {
+            live_tool("source_browser", &json!({ "action": label }));
+            !turn_halted()
+        };
+        return crate::research::source_search(frame, &paths, glob, pattern, context, &progress);
     }
     if let Some(glob) = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty() && (s.contains('*') || s.ends_with('/'))) {
         return crate::research::source_glob(frame, glob);
@@ -723,7 +762,7 @@ fn source_read(frame: &str, args: &Value) -> Value {
         paths.push((path.to_string(), start, end));
     }
     if paths.is_empty() {
-        return json!({ "ok": false, "error": "pass path, paths, or a glob such as libraries/AP_Motors/*.cpp" });
+        return json!({ "ok": false, "error": "pass `find`, `ls` such as libraries/AP_Motors/*.cpp, or `cat` with the paths to read" });
     }
     if paths.len() == 1 && args.get("paths").is_none() {
         return crate::research::source(frame, &paths[0].0, paths[0].1, paths[0].2);

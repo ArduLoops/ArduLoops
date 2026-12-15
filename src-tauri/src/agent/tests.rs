@@ -298,7 +298,7 @@ print(default_api.recent_status(limit=10))
         assert_eq!(tool_text(&json!({"ok": true})), r#"{"ok":true}"#);
         let tools = tool_schema();
         let desc = tools.as_array().unwrap().iter()
-            .find(|tool| tool["name"] == "firmware_source_read")
+            .find(|tool| tool["name"] == "source_browser")
             .and_then(|tool| tool["description"].as_str())
             .unwrap();
         assert!(desc.contains("`content` is the file text."));
@@ -538,7 +538,7 @@ print(default_api.recent_status(limit=10))
         let kept = fit_result("log_compute", full.clone());
         assert!(kept.get("truncated").is_none(), "{kept}");
         assert_eq!(kept["results"][5]["holds"][0]["command"], json!(15.0), "{kept}");
-        let cut = fit_result("firmware_source_read", full.clone());
+        let cut = fit_result("source_browser", full.clone());
         assert_eq!(cut["truncated"], json!(true), "{cut}");
         let schema = fit_result("log_schema", full.clone());
         assert!(schema.get("truncated").is_none(), "{schema}");
@@ -1270,7 +1270,7 @@ mod eval_dump {
                     // This harness runs only log and doc reads, so those two skills are declared from the start.
                     let skills = vec!["logs".to_string(), "docs".to_string()];
                     json!({
-                        "system": system_prompt(req["lang"].as_str().unwrap_or("en"), &sample, false, req["log_id"].as_str().unwrap_or(""), false, &skills),
+                        "system": system_prompt(req["lang"].as_str().unwrap_or("en"), &sample, false, req["log_id"].as_str().unwrap_or(""), false, &skills, req["detailed"].as_bool().unwrap_or(false)),
                         "tools": turn_tools(&skills),
                     })
                 }

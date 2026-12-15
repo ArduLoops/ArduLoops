@@ -215,11 +215,15 @@ fn api_block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
 }
 
 fn post_json(url: &str, token: Option<&str>, body: &Value) -> Result<Value, String> {
+    post_json_within(url, token, body, 30)
+}
+
+fn post_json_within(url: &str, token: Option<&str>, body: &Value, timeout_s: u64) -> Result<Value, String> {
     let url = url.to_string();
     let token = token.map(str::to_string);
     let body = body.to_string();
     api_block_on(async move {
-        let mut req = api_http(30).post(url).header("content-type", "application/json").body(body);
+        let mut req = api_http(timeout_s).post(url).header("content-type", "application/json").body(body);
         if let Some(token) = token {
             req = req.header("authorization", format!("Bearer {token}"));
         }
@@ -662,6 +666,12 @@ mod cloud_and_own_key {
 /// Signed-in account calls for log sync (crate::cloud). The same session and API as the assistant.
 pub(crate) fn cloud_post(path: &str, body: &Value) -> Result<Value, String> {
     api_post(path, body)
+}
+
+/// `cloud_post` for a call that may take minutes on the server, such as preparing a release's source.
+pub(crate) fn cloud_post_within(path: &str, body: &Value, timeout_s: u64) -> Result<Value, String> {
+    let token = session_id_token()?;
+    post_json_within(&format!("{}{path}", api_base()), Some(&token), body, timeout_s)
 }
 
 /// PUT a body to a signed upload URL, reporting bytes sent.

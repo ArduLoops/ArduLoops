@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Writes src-tauri/resources/motor-layouts.json: every built-in motor matrix of ArduPilot's AP_MotorsMatrix at the
-// stable tag `firmware_source_read` reads (COPTER_TAG in src-tauri/src/research.rs). `frame_layout` reads this file.
+// stable tag `source_browser` reads (COPTER_TAG in src-tauri/src/research.rs). `frame_layout` reads this file.
 //
 // For each FRAME_CLASS and FRAME_TYPE it keeps the rows as the source has them: an angle row {roll angle, pitch angle,
 // yaw factor, test order} or a raw row {roll factor, pitch factor, yaw factor, test order}. The row order is the motor

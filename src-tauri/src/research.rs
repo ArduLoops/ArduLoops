@@ -2,6 +2,7 @@
 //! Missing fields stay unknown. Source and parameter metadata follow the firmware of the vehicle on the link;
 //! with no vehicle, the latest stable release.
 
+use crate::source_archive;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -215,19 +216,28 @@ pub fn param_doc(frame: &str, name: &str) -> Value {
         ], None),
     };
     let Some(at) = pdef_param_at(&xml, &name) else {
-        return render_doc(&[
+        let near = near_names(&xml, &name).join(", ");
+        let firmware = firmware_basis(kind);
+        let source = pdef_url(kind);
+        let mut rows = vec![
             ("ok", "true"),
-            ("name", &name),
+            ("name", name.as_str()),
             ("known", "false"),
             ("vehicle", kind),
             ("match", "firmware_target"),
-            ("firmware", &firmware_basis(kind)),
-            ("source", &pdef_url(kind)),
-            ("note", concat!(
-                "This spelling is not in the parameter metadata of that firmware. ",
-                "It does not say whether the vehicle has the name.",
-            )),
-        ], None);
+            ("firmware", firmware.as_str()),
+            ("source", source.as_str()),
+        ];
+        if !near.is_empty() {
+            rows.push(("near", near.as_str()));
+        }
+        rows.push(("note", concat!(
+            "This spelling is not in the parameter metadata of that firmware. ",
+            "It does not say whether the vehicle has the name. ",
+            "`near` lists names in that metadata spelled like it; each is a parameter of its own, and its description says whether it is the one meant. ",
+            "A name renamed in a later release is listed in the `legacy` skill with the name now and how its value maps.",
+        )));
+        return render_doc(&rows, None);
     };
     let start = xml[..at].rfind("<param").unwrap_or(at);
     let end = xml[at..].find("</param>").map(|n| at + n).unwrap_or(xml.len().min(at + 4000));
@@ -332,6 +342,71 @@ fn build_param_index(kind: &str) -> Value {
 
 /// Where the `<param>` named `name` is in apm.pdef.xml. Vehicle parameters carry the vehicle's
 /// prefix there, such as "ArduCopter:FLTMODE1"; library parameters, such as INS_GYRO_FILTER, do not.
+/// Every parameter name in apm.pdef.xml, without the `ArduCopter:` style prefix of vehicle parameters.
+fn pdef_names(xml: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (at, _) in xml.match_indices("<param ") {
+        let head = &xml[at..xml[at..].find('>').map(|n| at + n).unwrap_or(xml.len())];
+        let Some(start) = head.find(" name=\"") else { continue };
+        let rest = &head[start + 7..];
+        let Some(end) = rest.find('"') else { continue };
+        let full = &rest[..end];
+        out.push(full.rsplit(':').next().unwrap_or(full));
+    }
+    out
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != b[j])).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// Up to five names of the metadata that share the first word of `name` and are spelled like it: a few letters
+/// apart, the same letters in another order (PSC_POSD_P, PSC_D_POS_P), one a shortening of the other
+/// (COMPASS_PMOT_ENABLE, COMPASS_PMOT_EN), or all words but one in common (MOT_THST_BAT_MAX, MOT_BAT_VOLT_MAX).
+fn near_names(xml: &str, name: &str) -> Vec<String> {
+    let words: Vec<&str> = name.split('_').filter(|w| !w.is_empty()).collect();
+    let Some(first) = words.first() else { return Vec::new() };
+    let letters = |s: &str| {
+        let mut v: Vec<char> = s.chars().filter(|c| *c != '_').collect();
+        v.sort_unstable();
+        v
+    };
+    let mine = letters(name);
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for other in pdef_names(xml) {
+        if other == name || found.iter().any(|(_, n)| n == other) {
+            continue;
+        }
+        let theirs: Vec<&str> = other.split('_').collect();
+        if theirs.first() != Some(first) {
+            continue;
+        }
+        let distance = edit_distance(name, other);
+        let shared = words.iter().filter(|w| theirs.contains(w)).count();
+        let shortened = (other.starts_with(name) || name.starts_with(other)) && name.len().abs_diff(other.len()) <= 6;
+        let near = distance <= (name.len() / 4).max(2)
+            || letters(other) == mine
+            || shortened
+            || (words.len() >= 3 && shared + 1 >= words.len() && theirs.len() <= words.len() + 1);
+        if near {
+            found.push((distance, other.to_string()));
+        }
+    }
+    found.sort();
+    found.into_iter().take(5).map(|(_, n)| n).collect()
+}
+
 fn pdef_param_at(xml: &str, name: &str) -> Option<usize> {
     if let Some(at) = xml.find(&format!("name=\"{name}\"")) {
         return Some(at);
@@ -407,6 +482,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
             )),
         ], None),
     };
+    let pages = current_pages(pages, query);
     // A title with every word first, then the page whose text has them, then a title with most of them:
     // "bi-directional dshot" is a section of DShot ESCs, not the FrSky page titled Bi-Directional.
     let mut titled = best_page(&pages, query, true);
@@ -475,7 +551,8 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
             "next_offset is the rest of this same page. ",
             "Pass it as offset with the same query. ",
             "null means this slice reached the end of the page. ",
-            "offset 0 is the beginning of the page.",
+            "offset 0 is the beginning of the page. ",
+            "A page can name a parameter, a unit or a value as an older release did; the `legacy` skill lists the renamed parameters.",
         )),
     ], Some(&slice.text))
 }
@@ -651,7 +728,11 @@ fn cached_article(url: &str) -> Option<String> {
 /// holds the whole phrase, or else the paragraph with the most of its words, is the one opened.
 fn fulltext_page(site: &str, query: &str) -> Option<(String, String, String)> {
     let index = wiki_terms(site).ok()?;
-    let picked = fulltext_candidates(&index, query, 24);
+    let keep_archived = wants_archived(query);
+    let picked: Vec<usize> = fulltext_candidates(&index, query, 24)
+        .into_iter()
+        .filter(|page| keep_archived || !index.titles.get(*page).is_some_and(|title| archived(title)))
+        .collect();
     let fetched: Vec<Option<(i32, usize, String)>> = std::thread::scope(|scope| {
         let jobs: Vec<_> = picked
             .iter()
@@ -770,6 +851,24 @@ fn compact_index(text: &str) -> Result<String, String> {
         return Err("docs index has no pages".into());
     }
     Ok(json!({ "docnames": docs, "titles": titles }).to_string())
+}
+
+/// An "Archived:" page describes hardware or firmware ArduPilot no longer supports.
+fn archived(title: &str) -> bool {
+    title.trim_start().to_ascii_lowercase().starts_with("archived")
+}
+
+/// A query that names the archive may open archived pages.
+fn wants_archived(query: &str) -> bool {
+    query.to_ascii_lowercase().contains("archive")
+}
+
+/// The pages a query may open: archived pages only when the query asks for them.
+fn current_pages(pages: Vec<(String, String)>, query: &str) -> Vec<(String, String)> {
+    if wants_archived(query) {
+        return pages;
+    }
+    pages.into_iter().filter(|(_, title)| !archived(title)).collect()
 }
 
 /// The page whose title (or docname) has the query's words. `all` asks for every word; without it most of them do.
@@ -891,7 +990,7 @@ fn html_article(html: &str) -> String {
     html_text(&slice[..end])
 }
 
-const EXCERPT_CAP: usize = 4_000;
+const EXCERPT_CAP: usize = 8_000;
 
 struct DocSlice {
     text: String,
@@ -986,20 +1085,79 @@ pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -
     }
     let (tag, vehicle) = source_tag(path_frame(frame, path));
     let tag = tag.as_str();
+    let spelled = tree_spelling(tag, path);
+    let path = spelled.as_str();
     let url = format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}");
     let text = match get_source(&url) {
         Ok(text) => text,
-        Err(error) => return render_doc(&[
-            ("ok", "false"),
-            ("error", &error),
-            ("requested", path),
-            ("resolved", tag),
-            ("match", "unknown"),
-        ], None),
+        Err(error) => {
+            // A path that is not in the tree: the files of that name elsewhere, so the next call reads the right one.
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let stem = name.split('.').next().unwrap_or(name);
+            let near = source_tree(tag)
+                .map(|tree| tree.into_iter().filter(|p| allowed_path(p) && !p.ends_with('/') && glob_name(p, &format!("*{stem}*"))).take(10).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let near = near.join(", ");
+            let mut rows = vec![("ok", "false"), ("error", error.as_str()), ("requested", path), ("resolved", tag), ("match", "unknown")];
+            if !near.is_empty() {
+                rows.push(("same_name_elsewhere", near.as_str()));
+            }
+            return render_doc(&rows, None);
+        }
     };
     let lines: Vec<&str> = text.lines().collect();
     let slice = line_window(&lines, start_line, end_line);
     source_slice(path, tag, vehicle, &url, &slice)
+}
+
+const FIND_CAP: usize = 60;
+
+/// Like `find -iname`: the files and folders whose name matches, anywhere under a folder (or the whole source), from the
+/// tag's tree that is already cached, so a class or a feature is found by its name instead of a guessed path.
+/// With no file or folder of that name, a name that can be a function, a variable or a message (letters, digits,
+/// `_` and `::`) is searched for in the text, as `grep` would, and the result says so.
+pub fn source_find(frame: &str, under: &str, name: &str, progress: &dyn Fn(&str) -> bool) -> Value {
+    let under = under.trim().trim_start_matches('/');
+    let (tag, _) = source_tag(path_frame(frame, under));
+    let tag = tag.as_str();
+    let glob = if name.contains('*') { name.to_string() } else { format!("*{name}*") };
+    let tree = match source_tree(tag) {
+        Ok(tree) => tree,
+        Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("find", name), ("resolved", tag)], None),
+    };
+    let prefix = if under.is_empty() { String::new() } else { format!("{}/", under.trim_end_matches('/')) };
+    let found: Vec<String> = tree
+        .into_iter()
+        .filter(|p| allowed_path(p) && p.starts_with(&prefix) && glob_name(p, &glob))
+        .filter(|p| !p.contains("/examples/") && !p.contains("/tests/"))
+        .collect();
+    if found.is_empty() {
+        let symbol = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+        if symbol {
+            let place: Vec<String> = if prefix.is_empty() { Vec::new() } else { vec![prefix.clone()] };
+            let searched = source_search(frame, &place, None, name, 0, progress);
+            if let Some(text) = searched.as_str() {
+                let said = format!("<metadata>\nfind: {name}\nfound_by: grep, as no file or folder has that name\n");
+                return Value::String(text.replacen("<metadata>\n", &said, 1));
+            }
+            return searched;
+        }
+        return render_doc(&[
+            ("ok", "false"),
+            ("error", "no file or folder of that name"),
+            ("find", name),
+            ("under", under),
+            ("resolved", tag),
+        ], None);
+    }
+    let count = found.len().to_string();
+    let more = found.len() > FIND_CAP;
+    let names = found.into_iter().take(FIND_CAP).collect::<Vec<_>>().join("\n");
+    let mut rows = vec![("ok", "true"), ("find", name), ("resolved", tag), ("count", count.as_str())];
+    if more {
+        rows.push(("note", "only the first 60 are listed: a longer name or a folder narrows it"));
+    }
+    render_doc(&rows, Some(&names))
 }
 
 fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSlice) -> Value {
@@ -1172,7 +1330,8 @@ const SEARCH_LINES: usize = 300;
 
 /// The lines of these files, or of the files a glob lists, that contain the pattern: case-insensitive text, `|` between
 /// alternatives. Each hit is `path:line: text`, so the model reads around a line instead of paging through a file.
-pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str, context: usize) -> Value {
+/// `progress` gets a line to show while the release's source downloads, and returns false to stop waiting.
+pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str, context: usize, progress: &dyn Fn(&str) -> bool) -> Value {
     let context = if context == 0 { 0 } else { context.clamp(SEARCH_MIN_CONTEXT, SEARCH_CONTEXT) };
     let first = paths.first().map(String::as_str).or(glob).unwrap_or("");
     let (tag, _) = source_tag(path_frame(frame, first));
@@ -1181,17 +1340,28 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     if needles.is_empty() {
         return render_doc(&[("ok", "false"), ("error", "pattern is empty")], None);
     }
+    let shown = |bytes: u64, total: u64| match total {
+        0 => progress(&format!("preparing the source of {tag}, once for this release")),
+        _ => progress(&format!("downloading the source of {tag}: {} of about {total} MB", bytes / 1_000_000)),
+    };
     let mut files: Vec<String> = Vec::new();
     for path in paths.iter().map(|p| p.trim().trim_start_matches('/').to_string()) {
         // A folder given as a path is searched as its files.
         if path.ends_with('/') {
+            if let Some(all) = local_files(tag, &path) {
+                files.extend(all);
+                continue;
+            }
             match list_dir(tag, &path) {
                 Ok(listed) if listed.iter().any(|p| !p.ends_with('/')) => files.extend(listed.into_iter().filter(|p| !p.ends_with('/'))),
-                Ok(_) => return render_doc(&[("ok", "false"), ("error", "this folder holds only folders; a glob such as `folder/*/name` searches inside them"), ("path", &path), ("resolved", tag)], None),
+                Ok(_) => match source_archive::wait_ready(tag, WHOLE_TREE_WAIT, &shown).ok().and_then(|_| local_files(tag, &path)) {
+                    Some(all) => files.extend(all),
+                    None => return render_doc(&[("ok", "false"), ("error", "this folder holds only folders, and its files are not on this device yet; a glob such as `folder/*/name` searches inside them"), ("path", &path), ("resolved", tag)], None),
+                },
                 Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("path", &path), ("resolved", tag)], None),
             }
         } else {
-            files.push(path);
+            files.push(tree_spelling(tag, &path));
         }
     }
     if let Some(glob) = glob {
@@ -1205,22 +1375,38 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
         }
     }
     let named = !files.is_empty() || glob.is_some();
+    if !named {
+        match source_archive::wait_ready(tag, WHOLE_TREE_WAIT, &shown) {
+            Ok(_) => files = local_files(tag, "").unwrap_or_default(),
+            Err(error) => {
+                let error = format!("{error}; a folder in `in`, such as `libraries/AP_Motors/`, searches now");
+                return render_doc(&[("ok", "false"), ("error", &error), ("pattern", pattern), ("resolved", tag)], None);
+            }
+        }
+    }
     files.retain(|path| allowed_path(path) && !binary_path(path));
     if files.is_empty() {
-        let error = if named {
-            "the files to search are inside ArduCopter, ArduPlane, Rover, or libraries"
-        } else {
-            "a search needs where to look: the vehicle's folder such as `ArduPlane/` as `path`, or a library such as `libraries/AP_AHRS/`; a message is usually in the library named after its subsystem (AP_AHRS, AP_Arming, AP_GPS, AP_NavEKF3)"
-        };
-        return render_doc(&[("ok", "false"), ("error", error)], None);
+        return render_doc(&[("ok", "false"), ("error", "the files to search are inside ArduCopter, ArduPlane, Rover, or libraries")], None);
     }
-    let skipped: Vec<String> = files.split_off(files.len().min(SEARCH_FILES));
+    // Files on disk are searched all; files fetched one by one are capped.
+    let local = source_archive::ready(tag).is_some();
+    let skipped: Vec<String> = if local { Vec::new() } else { files.split_off(files.len().min(SEARCH_FILES)) };
     let mut hits: Vec<String> = Vec::new();
     let mut found = 0usize;
     let mut more = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut read: Vec<(String, String, Vec<usize>)> = Vec::new();
-    let fetched: Vec<(String, Result<String, String>)> = std::thread::scope(|scope| {
+    let fetched: Vec<(String, Result<String, String>)> = if local {
+        files
+            .iter()
+            .map(|path| {
+                let text = source_archive::read(tag, path)
+                    .map(Ok)
+                    .unwrap_or_else(|| get_source(&format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}")));
+                (path.clone(), text)
+            })
+            .collect()
+    } else { std::thread::scope(|scope| {
         let mut out = Vec::new();
         for chunk in files.chunks(16) {
             let jobs: Vec<_> = chunk
@@ -1233,7 +1419,7 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             out.extend(jobs.into_iter().map(|(path, job)| (path, job.join().unwrap_or_else(|_| Err("read failed".into())))));
         }
         out
-    });
+    }) };
     for (path, text) in fetched {
         let Ok(text) = text else {
             failed.push(path.clone());
@@ -1370,7 +1556,11 @@ fn split_glob(pattern: &str) -> Result<(String, String), String> {
     if !allowed_path(&format!("{dir}/file")) || dir.split('/').next().is_some_and(|root| root.contains('*')) {
         return Err("glob starts in ArduCopter, ArduPlane, Rover, or libraries".into());
     }
-    if file.is_empty() || !pattern.contains('*') {
+    // A folder alone lists the folder.
+    if file.is_empty() {
+        return Ok((dir.to_string(), "*".to_string()));
+    }
+    if !pattern.contains('*') {
         return Err("glob needs a `*` in a name, such as libraries/AP_Motors/*.cpp".into());
     }
     Ok((dir.to_string(), file.to_string()))
@@ -1421,8 +1611,48 @@ static SOURCE_TREES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(No
 
 /// Every file and folder of a release tag, folders with a trailing `/`. GitHub lists a whole tree in one request and
 /// allows 60 requests an hour without sign-in, so the tree is read once per tag and kept on disk: a tag does not change.
+/// The tree's spelling of a path given in another letter case, as `attitude.cpp` for `Attitude.cpp`: raw file reads are
+/// case-sensitive. The path as given when the tree has it, or has no other spelling of it.
+fn tree_spelling(tag: &str, path: &str) -> String {
+    match source_tree(tag) {
+        Ok(tree) if !tree.iter().any(|p| p == path) => tree.into_iter().find(|p| p.eq_ignore_ascii_case(path)).unwrap_or_else(|| path.to_string()),
+        _ => path.to_string(),
+    }
+}
+
+/// How long a search over the whole source waits for its first download.
+const WHOLE_TREE_WAIT: Duration = Duration::from_secs(90);
+
+/// The files of the tag on disk under a folder (`""` for all), at any depth. None when the tag is not on disk.
+fn local_files(tag: &str, folder: &str) -> Option<Vec<String>> {
+    let prefix = folder.trim_start_matches('/');
+    Some(source_archive::files(tag)?.into_iter().filter(|p| p.starts_with(prefix)).collect())
+}
+
+/// The files of the tag on disk with every folder above them, as the tree listing gives them.
+fn local_tree(tag: &str) -> Option<Vec<String>> {
+    let files = source_archive::files(tag)?;
+    let mut folders = std::collections::BTreeSet::new();
+    for path in &files {
+        let mut at = 0;
+        while let Some(i) = path[at..].find('/') {
+            at += i + 1;
+            folders.insert(path[..at].to_string());
+        }
+    }
+    let mut tree = files;
+    tree.extend(folders);
+    Some(tree)
+}
+
 fn source_tree(tag: &str) -> Result<Vec<String>, String> {
     if let Some(tree) = SOURCE_TREES.lock().ok().and_then(|map| map.as_ref().and_then(|m| m.get(tag).cloned())) {
+        return Ok(tree);
+    }
+    if let Some(tree) = local_tree(tag) {
+        if let Ok(mut map) = SOURCE_TREES.lock() {
+            map.get_or_insert_with(HashMap::new).insert(tag.to_string(), tree.clone());
+        }
         return Ok(tree);
     }
     let name: String = tag.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
@@ -1581,6 +1811,10 @@ const GET_TEXT_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// A file at a pinned tag never changes, so one read serves the rest of the session.
 /// Pictures, archives and firmware images sit beside the source (a board's photo in its hwdef folder): no text to read.
+pub(crate) fn is_binary_path(path: &str) -> bool {
+    binary_path(path)
+}
+
 fn binary_path(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
@@ -1596,6 +1830,11 @@ fn get_source(url: &str) -> Result<String, String> {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(text) = cache.lock().ok().and_then(|map| map.get(url).cloned()) {
         return Ok(text);
+    }
+    if let Some((tag, path)) = url.strip_prefix("https://raw.githubusercontent.com/ArduPilot/ardupilot/").and_then(|rest| rest.split_once('/')) {
+        if let Some(text) = source_archive::read(tag, path) {
+            return Ok(text);
+        }
     }
     let text = get_text(url)?;
     if text.contains('\0') || text.chars().take(2000).filter(|c| *c == '\u{FFFD}').count() > 20 {
@@ -1784,6 +2023,17 @@ fn is_ula(v6: Ipv6Addr) -> bool {
     (v6.segments()[0] & 0xfe00) == 0xfc00
 }
 
+/// The alt text of an `<img>` tag, or the file name when the alt text is a path.
+fn image_alt(tag: &str) -> String {
+    let lower = tag.to_ascii_lowercase();
+    let Some(at) = lower.find("alt=") else { return String::new() };
+    let rest = &tag[at + 4..];
+    let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else { return String::new() };
+    let value = rest[1..].split(quote).next().unwrap_or("");
+    let value = value.rsplit('/').next().unwrap_or(value);
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn html_text(input: &str) -> String {
     let mut cleaned = input.to_string();
     for tag in ["script", "style"] {
@@ -1794,6 +2044,16 @@ fn html_text(input: &str) -> String {
             let end = lower[start..].find(&close).map(|at| start + at + close.len()).unwrap_or(cleaned.len());
             cleaned.replace_range(start..end, " ");
         }
+    }
+    let mut from = 0;
+    loop {
+        let lower = cleaned.to_ascii_lowercase();
+        let Some(at) = lower[from..].find("<img").map(|at| from + at) else { break };
+        let end = lower[at..].find('>').map(|close| at + close + 1).unwrap_or(cleaned.len());
+        let alt = image_alt(&cleaned[at..end]);
+        let label = if alt.is_empty() { String::new() } else { format!("<br>[image: {alt}]<br>") };
+        cleaned.replace_range(at..end, &label);
+        from = at + label.len();
     }
     let mut out = String::new();
     let mut in_tag = false;
@@ -1865,6 +2125,12 @@ mod tests {
     use super::{article_window, best_page, compact_index, near_pages, sitl_default, glob_name, json_string_array, line_window, read_index_head, source, source_slice, split_glob, LineSlice};
 
     #[test]
+    fn a_page_image_stays_as_its_caption() {
+        let html = r#"<p>QUAD FRAMES</p><img alt="QUAD X" height="296" src="../_images/m_01_01_quad_x1.svg" /><img src="a.png"><IMG ALT='../_images/Pixhwak_outputs.jpg' src="x"><p>next</p>"#;
+        assert_eq!(super::html_text(html), "QUAD FRAMES\n[image: QUAD X]\n[image: Pixhwak_outputs.jpg]\nnext\n");
+    }
+
+    #[test]
     fn search_index_arrays_match_a_mode_title() {
         let raw = r#"Search.setIndex({"docnames": ["docs/stabilize-mode", "docs/acro-mode"], "titles": ["Stabilize Mode", "Acro Mode"], "terms": {"a": [1]}})"#;
         let index = super::term_index(r#"Search.setIndex({"docnames": ["a", "b"], "titles": ["A", "DShot"], "terms": {"dshot": 0}, "titleterms": {"dshot": 1}})"#).unwrap();
@@ -1918,6 +2184,13 @@ mod tests {
             ("docs/common-dshot-escs".to_string(), "DShot ESCs".to_string()),
         ];
         assert_eq!(best_page(&pages, "esc telemetry", true).unwrap().0, "docs/common-esc-telemetry");
+        let with_archive = vec![
+            ("docs/common-powering-the-apm2".to_string(), "Archived:Powering the APM2".to_string()),
+            ("docs/common-powering-the-pixhawk".to_string(), "Powering the Pixhawk".to_string()),
+        ];
+        let current = super::current_pages(with_archive.clone(), "powering");
+        assert_eq!(current.len(), 1, "an archived page is not opened unless asked for");
+        assert_eq!(super::current_pages(with_archive, "archived powering").len(), 2);
         // Two of three words in a title are not enough before the page text has been searched.
         assert!(best_page(&pages, "bi-directional dshot", true).is_none());
         assert!(best_page(&pages, "bi-directional dshot", false).is_some());
@@ -1932,8 +2205,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_parameter_name_lists_the_names_spelled_like_it() {
+        let xml = ["ArduCopter:PSC_D_POS_P", "COMPASS_PMOT_EN", "COMPASS_PMOT1_X", "MOT_BAT_VOLT_MAX", "MOT_THST_EXPO", "ATC_ACC_P_MAX"]
+            .iter()
+            .map(|n| format!("<param humanName=\"x\" name=\"{n}\" documentation=\"y\"></param>"))
+            .collect::<String>();
+        assert_eq!(super::near_names(&xml, "PSC_POSD_P"), vec!["PSC_D_POS_P"]);
+        assert_eq!(super::near_names(&xml, "COMPASS_PMOT_ENABLE"), vec!["COMPASS_PMOT_EN"]);
+        assert_eq!(super::near_names(&xml, "COMPASS_PMOT_X"), vec!["COMPASS_PMOT1_X", "COMPASS_PMOT_EN"]);
+        assert_eq!(super::near_names(&xml, "MOT_THST_BAT_MAX"), vec!["MOT_BAT_VOLT_MAX"]);
+        assert!(super::near_names(&xml, "GPS_TYPE").is_empty());
+    }
+
+    #[test]
     fn excerpt_starts_at_the_match_and_the_next_offset_continues() {
-        let filler = "x".repeat(5_000);
+        let filler = "x".repeat(10_000);
         let article = format!("{filler}\n\nALT_HOLD oscillates when the altitude controller is too stiff.\n\n{filler}");
         let first = article_window(&article, "altitude hold oscillation", None);
         assert!(first.text.trim_start().starts_with("ALT_HOLD"));

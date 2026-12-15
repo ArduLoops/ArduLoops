@@ -60,6 +60,19 @@ fn param_book(sample: &Sample) -> ParamBook {
     ParamBook { linked: sample.ok, saved_at, frame, board_name, values }
 }
 
+/// With no vehicle on the link, the parameter tools read nothing: a set saved earlier is a vehicle or a simulator
+/// linked before, which need not be the one the question is about. The saved boards are read through `board_list`.
+fn unlinked_params(sample: &Sample) -> Option<Value> {
+    if sample.ok {
+        return None;
+    }
+    Some(json!({
+        "linked": false,
+        "params": {},
+        "note": "No vehicle is on the link, so nothing was read. The boards linked before, with their saved parameters, are in `board_list`; `board_summary` with a board's `key` reads its saved parameters. A saved board is the vehicle in the question only when the user said which one it is.",
+    }))
+}
+
 fn param_rows(book: &ParamBook, names: &[String]) -> Value {
     let params: Vec<_> = names.iter().map(|pname| match book.values.get(pname) {
         Some(seen) => json!({
@@ -1010,6 +1023,9 @@ fn run_tool(
             } else {
                 note.push_str(" `vehicle_profile` is what the user saved about the airframe: `props_in` (inches), `blades`, `cells`, `chemistry`, `cell_v_max` and `cell_v_min` (per cell, only when they differ from the chemistry's usual pair), `capacity_mah`, `weight_g` (ready to fly), `span_mm` (plane wingspan, copter motor-to-motor diagonal), `motors`, `style` (copter), `plane_type`. A null field means not given.");
             }
+            if !sample.ok && book.saved_at.is_some() {
+                note.push_str(" No vehicle is on the link: `board`, `frame` and `params_saved` are from the vehicle or simulator linked earlier, which is the vehicle in the question only when the user said so.");
+            }
             note.push(' ');
             note.push_str(SENSORS_NOTE);
             out["note"] = json!(note);
@@ -1020,9 +1036,15 @@ fn run_tool(
             if names.is_empty() {
                 return json!({ "ok": false, "error": "names is required" });
             }
+            if let Some(unlinked) = unlinked_params(sample) {
+                return unlinked;
+            }
             param_rows(&param_book(sample), &names)
         }
         "list_params" => {
+            if let Some(unlinked) = unlinked_params(sample) {
+                return unlinked;
+            }
             let book = param_book(sample);
             let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let prefix = args["prefix"].as_str().unwrap_or("").trim().to_ascii_uppercase();
@@ -1119,7 +1141,7 @@ fn run_tool(
             args.get("offset").and_then(|v| v.as_u64()).map(|n| n as usize),
         ),
         "web_fetch" => crate::research::web_fetch(args["url"].as_str().unwrap_or("")),
-        "firmware_source_read" => {
+        "source_browser" => {
             sync_board_firmware(sample);
             source_read(&doc_frame(args, sample), args)
         }
@@ -2083,12 +2105,12 @@ fn resolve_live_line<'a>(raw: &str, book: &'a ParamBook) -> Option<(String, Stri
     Some((format!("p:{hit}"), hit.clone(), "param"))
 }
 
-/// Buttons under the reply: the first four complete items, of either kind.
+/// Buttons under the reply: the first six complete items, of either kind.
 fn suggestions(args: &Value) -> Value {
     let complete: Vec<&Value> = args["items"].as_array().into_iter().flatten()
         .filter(|item| matches!(item["kind"].as_str(), Some("ask" | "offer")))
         .filter(|item| ["label", "prompt"].iter().all(|key| item[*key].as_str().is_some_and(|text| !text.trim().is_empty())))
-        .take(4)
+        .take(6)
         .collect();
     let pick = |kind: &str| -> Vec<Value> {
         complete.iter().filter(|item| item["kind"].as_str() == Some(kind)).filter_map(|item| {

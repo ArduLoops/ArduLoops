@@ -140,7 +140,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Find parameter names on the vehicle now, when the spelling is not known yet.",
                 "Pass `glob` or `prefix`.",
-                "Uses the live link when those names are present, otherwise the last saved set.",
+                "Uses the live link. With no vehicle on the link it reads nothing; the boards linked before are in `board_list`.",
                 "At most 2000 rows.",
             ),
             "parameters": {
@@ -443,11 +443,12 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Show buttons under the reply for what the user may do next.",
                 "A button puts its full `prompt` into the message box. The user edits it or sends it; nothing is sent by the call.",
-                "Pass `items`, at most 4 in all.",
+                "Pass `items`, at most 6 in all.",
                 "`kind: ask` is a question the user may want to ask about what this reply found, such as why a point holds, an alternative, or a detail the reply left out.",
                 "`kind: offer` is a next step you recommend, such as a further measurement. A parameter change is proposed by `set_param` itself: its card shows the values and the user approves or rejects them there, while an offer button only puts a request into the message box.",
                 "A mix of both kinds usually serves the user best.",
                 "The buttons replace such questions at the end of the reply text.",
+                "What a short reply leaves out, such as the full explanation, the reasoning, the alternatives, and further checks, is offered here, so the reply text need not hold it.",
                 "For example, after a detailed analysis, an offer can be an interactive HTML report made with `save_document`, when that tool is in this conversation.",
                 "A later call in the same turn replaces the buttons.",
                 "Sent in the same response as the reply text, with no other call, it ends the turn.",
@@ -457,7 +458,7 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "items": {
                         "type": "array",
-                        "description": "The buttons, at most 4 in all.",
+                        "description": "The buttons, at most 6 in all.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -759,7 +760,7 @@ fn tool_schema_static() -> Value {
             "name": "ardupilot_doc",
             "description": doc!(
                 "Search the official vehicle docs.",
-                "The first result starts at the paragraph that mentions the `query` and is at most 4000 characters.",
+                "The first result starts at the paragraph that mentions the `query` and is at most 8000 characters.",
                 "`offset` continues that same page: pass `next_offset` from the previous result with the same `query`.",
                 "`query` is a few words.",
                 "The result is text.",
@@ -800,36 +801,31 @@ fn tool_schema_static() -> Value {
             }
         },
         {
-            "name": "firmware_source_read",
+            "name": "source_browser",
             "description": doc!(
-                "Read a source file, or a line range of it, at the release the vehicle on the link runs, or the latest stable release with no vehicle; a file in ArduPlane, ArduCopter or Rover is read at that vehicle's release. `firmware` in the result names it.",
+                "The ArduPilot source tree at the release the vehicle on the link runs, or the latest stable release with no vehicle; a file in ArduPlane, ArduCopter or Rover is at that vehicle's release. `firmware` in the result names it.",
                 "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
-                "Pass `path`, or `paths` for several files. One `glob` of a single directory, such as `libraries/AP_Motors/*.cpp`, lists the matching files and folders without reading them; `*` is any run of characters and case does not matter.",
-                "With `pattern`, the result is the lines of those files, or of up to 150 files the glob or a folder `path` ending in `/` holds, that contain it: one `path:line: text` per hit, at most 80.",
-                "With `pattern` and `context`, each hit comes with that many lines before and after it, so a search also shows the code around each hit.",
-                "With `pattern` and no `context`, 3 hits or fewer in all come each with the whole function around it, up to 150 lines, or the ten lines either side of a hit outside a function.",
-                "One call reads at most 8 files; several files share 500 lines unless a file gives its own `end_line`.",
-                "`path` is a repository path a previous tool result already named, or a file a glob listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`.",
-                "A guessed filename is not in the tree.",
-                "`start_line` and `end_line` are inclusive.",
-                "One file without `end_line` is read whole up to 600 lines; `next_line` continues a longer file. A range shorter than 150 lines is widened to 150 lines around it.",
-                "The result is text.",
-                "`metadata` names the file, the tag, the line range, `next_line`, and `line_count`.",
-                "`content` is the file text.",
-                "An error is metadata only.",
-                "Several files are several of those sections after one metadata section with `count` and `remaining`.",
+                "Its arguments are four shell commands on that tree. One call is one of `find`, `ls`, or `cat`, with `grep` added to search what `cat` or `ls` names.",
+                "`find` is `find -iname`: every file and folder whose name holds that text, anywhere in the tree or under the folder `in`, at most 60. `find: PitchController` gives `libraries/APM_Control/AP_PitchController.cpp`. A name no file or folder has, such as a function, comes back as the `grep` of that text.",
+                "`ls` is a folder, such as `libraries/AP_Motors/`, or a folder and a name with `*`, such as `libraries/AP_Motors/*.cpp`: the files, and the folders with a trailing `/`, without reading them.",
+                "`cat` is the files to read, at most 8. A path is one a previous result already named, or one `find` or `ls` listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`. A guessed path is often not in the tree; a path that is not gives `same_name_elsewhere`, the files of that name in other folders.",
+                "`grep` is `grep -i` over the `cat` files, the files `ls` names, the folder `in` with its subfolders, or, with none of them, the whole source: one `path:line: text` per hit, at most 80. With `context`, each hit comes with that many lines around it. Without it, 3 hits or fewer in all come each with the whole function around it, up to 150 lines. `grep: Class::function(` finds where a function is defined, `grep: function(` where it is called. The first search over the whole source or a folder of folders waits up to a minute while that release's source downloads to this device, once.",
+                "`*` is any run of characters within one name, not across `/`, and case does not matter.",
+                "One file without `end_line` is read whole up to 600 lines; `next_line` continues a longer file. Several files share 500 lines unless `end_line` is given. A range shorter than 150 lines is widened to 150 lines around it. `start_line` and `end_line` are inclusive.",
+                "The result is text: `metadata` names the file, the tag, the line range, `next_line`, and `line_count`, and `content` is the file text. An error is metadata only. Several files are several of those sections after one metadata section with `count` and `remaining`.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "One repository path a previous result already named, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`." },
-                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Several of those paths. One call reads at most 8 files." },
-                    "glob": { "type": "string", "description": "A path with `*` in a name, such as `libraries/AP_Motors/*.cpp`, `libraries/AP_HAL_ChibiOS/hwdef/*matek*`, or `libraries/AP_HAL_ChibiOS/hwdef/*Matek*/hwdef.dat` (a `*` matches within one name, not across `/`). It lists the files, and the folders with a trailing `/`." },
-                    "pattern": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`. Searches `path`, `paths`, or the `glob` files." },
-                    "context": { "type": "number", "description": "With `pattern`: lines shown before and after each hit, from 20 up to 40. Omit it for the hit lines only, or each hit's function when there are 3 hits or fewer." },
+                    "find": { "type": "string", "description": "Part of a file or folder name, such as `PitchController` or `tailsitter`, or a name with `*`." },
+                    "in": { "type": "string", "description": "With `find` or `grep`: the folder to look under with its subfolders, such as `ArduPlane/` or `libraries/`. Without it, `find` and `grep` look in the whole tree." },
+                    "ls": { "type": "string", "description": "A folder, such as `libraries/AP_HAL_ChibiOS/hwdef/`, or a folder and a name with `*`, such as `libraries/AP_HAL_ChibiOS/hwdef/*Matek*/hwdef.dat`." },
+                    "cat": { "type": "array", "items": { "type": "string" }, "description": "The repository paths to read, at most 8, such as `[\"ArduPlane/tailsitter.cpp\"]`." },
+                    "grep": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`, in the `cat` files, the files `ls` names, the folder `in`, or the whole source." },
+                    "context": { "type": "number", "description": "With `grep`: lines shown before and after each hit, from 20 up to 40. Omit it for the hit lines only, or each hit's function when there are 3 hits or fewer." },
                     "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." },
-                    "start_line": { "type": "number", "description": "First line, inclusive. Defaults to 1." },
-                    "end_line": { "type": "number", "description": "Last line, inclusive. Omit it to read one file whole, up to 600 lines." }
+                    "start_line": { "type": "number", "description": "With one `cat` file: the first line, inclusive. Defaults to 1." },
+                    "end_line": { "type": "number", "description": "With `cat`: the last line, inclusive. Omit it to read one file whole, up to 600 lines." }
                 }
             }
         },

@@ -1,7 +1,7 @@
 // Motor layouts of ArduPilot's built-in multicopter frames, and what a mixer does on a given geometry: `frame_layout`.
 //
 // `resources/motor-layouts.json` is written by scripts/gen-motor-layouts.mjs from AP_MotorsMatrix.cpp at the stable
-// tag `firmware_source_read` reads. A row there is the source's own row; its place in the array is the motor number.
+// tag `source_browser` reads. A row there is the source's own row; its place in the array is the motor number.
 //
 // The geometry model is the one the mixer itself assumes: each motor gives thrust along body z at (x forward, y right)
 // and a drag torque about z of the sign of its spin. A command's effect on an axis is the sum over motors of its factor
