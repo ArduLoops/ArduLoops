@@ -2380,7 +2380,7 @@ function nextSteps(messages: Msg[]): { ask: NextStep[]; offer: NextStep[] } {
     try {
       const value = JSON.parse(parsed.output) as { ok?: boolean; ask?: NextStep[]; offer?: NextStep[] };
       if (!value.ok) continue;
-      const keep = (list?: NextStep[]) => (list || []).filter((item) => item?.label && item?.prompt).slice(0, 4);
+      const keep = (list?: NextStep[]) => (list || []).filter((item) => item?.label && item?.prompt).slice(0, 6);
       return { ask: keep(value.ask), offer: keep(value.offer) };
     } catch {
       return none;

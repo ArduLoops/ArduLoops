@@ -308,7 +308,7 @@ fn conversation_prompt(history: &str, log_id: &str, earlier: bool) -> String {
     format!("Conversation:\n{history}\n{}", xml_block("attached_log", &note))
 }
 
-fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier: bool, skills: &[String]) -> String {
+fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier: bool, skills: &[String], detailed: bool) -> String {
     let language = reply_language(lang);
     let mut log = attached_log_note(log_id, earlier);
     if !log_id.is_empty() {
@@ -348,9 +348,24 @@ fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier
     let loaded = skill_texts(skills);
     let loaded = if loaded.is_empty() { String::new() } else { format!("\n\n{loaded}") };
     format!(
-        "{SKILL_ROOT}{loaded}\n\nRespond only in {language}. Keep parameter names and MAVLink terms in their original spelling.\n\nLines marked steer are notes the user wrote while this turn is still running, including while a confirmation card is open. Use them on the next step. They do not replace the tool result.\n\n{vehicle} {log}\n\n{}",
-        safe_mode_clause(bench)
+        "{SKILL_ROOT}{loaded}\n\nRespond only in {language}. Keep parameter names and MAVLink terms in their original spelling.\n\nLines marked steer are notes the user wrote while this turn is still running, including while a confirmation card is open. Use them on the next step. They do not replace the tool result.\n\n{vehicle} {log}\n\n{}\n\n{}",
+        safe_mode_clause(bench),
+        user_preferences(detailed)
     )
+}
+
+/// The choices the user made in Options, as the `<user_preferences>` block: each one its own element.
+/// `reply_format` is short (the default) or detailed.
+fn user_preferences(detailed: bool) -> String {
+    // Other parts of the instructions ask for explanations, every cause, caveats, and checks; how much of that is in the
+    // reply text, and how much is left to buttons, is this choice.
+    let scope = "Other parts of these instructions ask a reply to explain, to name the causes and how to tell them apart, to say what a measurement cannot support, or to give a check or a next step. Each of those says what a full reply can hold; this choice says how much of it goes into the reply text. Asking for data the answer depends on is not one of those: a reply that needs it asks for it in either format.";
+    let text = if detailed {
+        format!("{scope} The user chose detailed replies in Options. The reply holds it all: the answer and what it rests on, the explanation and the reasoning, the causes and how to tell them apart, and the other ways with when each fits. It has no set length. `suggest_next` buttons offer what the user can do next.")
+    } else {
+        format!("{scope} The user chose short replies in Options, so the reply is short and to the point: the answer and what it rests on, usually within about 1500 characters, or about that much for each part of a question in several parts; a report takes a short paragraph or list per conclusion. Where several causes or ways fit, the reply gives them briefly, the most likely or the recommended one first. The explanation, the reasoning, how to tell the causes apart, the other ways in detail, background the question did not ask for, and deeper checks are `suggest_next` buttons the user can choose.")
+    };
+    xml_block("user_preferences", &xml_block("reply_format", &text))
 }
 
 fn safe_mode_clause(on: bool) -> &'static str {

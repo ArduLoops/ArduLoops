@@ -1,6 +1,7 @@
 import type { LuaQuote } from "../luaQuote";
 import type { SetupView } from "../lib/setupView";
 import { APP_HTTP } from "../mav/link";
+import { getDetailedReplies } from "./replyDetail";
 
 export type AiAccount = {
   signed_in: boolean;
@@ -97,7 +98,7 @@ export const ai = {
   send: (chat: string, text: string, lang: string, model: string, reasoning: string, log = "", script: LuaQuote | null = null, signal?: AbortSignal, view: SetupView | null = null, images: string[] = []) =>
     json<{ ok: boolean; status?: string; message?: string; proposal?: Proposal | null }>("/ai/send", {
       method: "POST",
-      body: JSON.stringify({ chat, text, lang, model, reasoning, log, ...(script ? { script } : {}), ...(view ? { view } : {}), ...(images.length ? { images } : {}) }),
+      body: JSON.stringify({ chat, text, lang, model, reasoning, detailed: getDetailedReplies(), log, ...(script ? { script } : {}), ...(view ? { view } : {}), ...(images.length ? { images } : {}) }),
       signal,
     }),
   /** Store one image on the bridge. The id goes into `send`. */
@@ -110,11 +111,11 @@ export const ai = {
   imageUrl: (id: string) => `${APP_HTTP}/ai/image?id=${encodeURIComponent(id)}`,
   stop: () => json("/ai/stop", { method: "POST", body: "{}" }),
   proposal: (id: string, decision: "approve" | "reject", lang: string, model: string, reasoning: string, log = "", batch = "", comment?: string) =>
-    json<{ ok: boolean; status?: string; continued?: boolean }>("/ai/proposal", { method: "POST", body: JSON.stringify({ id, decision, lang, model, reasoning, log, batch, ...(comment != null ? { comment } : {}) }) }),
+    json<{ ok: boolean; status?: string; continued?: boolean }>("/ai/proposal", { method: "POST", body: JSON.stringify({ id, decision, lang, model, reasoning, detailed: getDetailedReplies(), log, batch, ...(comment != null ? { comment } : {}) }) }),
   wizard: (id: string, report: { outcome: string; measures: Record<string, number | string | null> }, lang: string, model: string, reasoning: string, log = "") =>
     json<{ ok: boolean; status?: string; continued?: boolean }>("/ai/wizard", {
       method: "POST",
-      body: JSON.stringify({ id, outcome: report.outcome, report, lang, model, reasoning, log }),
+      body: JSON.stringify({ id, outcome: report.outcome, report, lang, model, reasoning, detailed: getDetailedReplies(), log }),
     }),
   audit: () => json<{ events: AuditEvent[] }>("/ai/audit"),
   revert: (changes: { name: string; value: number; from: number | null }[]) =>

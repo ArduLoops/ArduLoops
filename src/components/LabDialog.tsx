@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { type Lang, useT, useLang, setLang } from "../i18n/i18n";
 
 import { ai, type AiAccount, type AiStatus } from "../assistant/api";
+import { getDetailedReplies, setDetailedReplies } from "../assistant/replyDetail";
 import { openExternal } from "../lib/open";
 import { APP_HTTP } from "../mav/link";
 import { PLOT_SPANS, getPlotSpan, setPlotSpan, type PlotSpan } from "../mav/store";
@@ -86,6 +87,8 @@ export function LabDialog({
   const [aiConfigured, setAiConfigured] = useState(false);
   const [account, setAccount] = useState<AiAccount | null>(null);
   const [ownKey, setOwnKey] = useState(false);
+  const [moreAi, setMoreAi] = useState(false);
+  const [detailed, setDetailed] = useState(getDetailedReplies);
   const [savedProvider, setSavedProvider] = useState("");
   const [loginUrl, setLoginUrl] = useState(defaultLoginUrl);
   const [span, setSpan] = useState<PlotSpan>(getPlotSpan);
@@ -406,6 +409,30 @@ export function LabDialog({
                   {aiState && aiState !== "ready" ? <span className="own-key-note">{t(aiState)}</span> : null}
                 </>
               )}
+            </div>
+            <button
+              type="button"
+              className={moreAi ? "own-key-toggle on" : "own-key-toggle"}
+              aria-expanded={moreAi}
+              onClick={() => setMoreAi((open) => !open)}
+            >
+              {t("More settings")}
+            </button>
+            <div className="ai-opt ai-more" hidden={!moreAi}>
+              <label className="ai-more-row">
+                <input
+                  type="checkbox"
+                  checked={detailed}
+                  onChange={(ev) => {
+                    setDetailedReplies(ev.target.checked);
+                    setDetailed(ev.target.checked);
+                  }}
+                />
+                <span>
+                  <b>{t("Detailed replies")}</b>
+                  <span>{t("The assistant puts the explanation and the alternatives in the reply. Off: a short answer, with the rest as buttons.")}</span>
+                </span>
+              </label>
             </div>
           </li>
           <li className="opt">

@@ -42,6 +42,13 @@
   .own-key-toggle.on:hover { background: #20262e; color: var(--ink); box-shadow: none; filter: none; }
   .own-key { margin-top: 8px; }
   .own-key[hidden] { display: none; }
+  .ai-more { margin-top: 8px; }
+  .ai-more[hidden] { display: none; }
+  .ai-more-row { display: flex; align-items: flex-start; gap: 8px; padding: 0 8px; cursor: pointer; }
+  .ai-more-row input { flex: none; margin: 2px 0 0; }
+  .ai-more-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .ai-more-row b { color: var(--ink); font-size: 13px; }
+  .ai-more-row > span > span { font-size: 12px; color: var(--dim); line-height: 1.35; }
   .own-key-line { display: flex; align-items: center; gap: 6px; flex: 1 1 16em; min-width: 0; }
   .own-key-line input { flex: 1 1 auto; width: auto; min-width: 0; }
   .own-key-line button { flex: none; margin: 0; }

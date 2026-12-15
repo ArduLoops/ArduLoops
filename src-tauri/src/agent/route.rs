@@ -692,7 +692,8 @@ fn complete_turn(
     let (provider, model) = turn_model(provider, model, key.is_empty());
     let bench = bench_left(c).is_some() || sample.is_simulator();
     let skills = turn_skills(c, chat, body, sample, log_id);
-    let system = system_prompt(lang, sample, bench, log_id, earlier.is_some(), &skills);
+    let detailed = body["detailed"].as_bool().unwrap_or(false);
+    let system = system_prompt(lang, sample, bench, log_id, earlier.is_some(), &skills, detailed);
     let prompt = conversation_prompt(&history, log_id, earlier.is_some());
     let images = turn_images(&body["images"]);
     let RunOutcome { reply: text, cost, tokens, usage } = converse(&provider, &model, &key, reasoning, &system, lang, &prompt, images, sample, c, tx, chat, log_id, skills);
