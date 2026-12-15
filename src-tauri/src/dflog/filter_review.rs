@@ -259,7 +259,7 @@ pub fn filter_review_bytes(
             return json!({
                 "ok": false,
                 "error": format!(
-                    "No gyro vibration data in this log. RATE is logged at {s_rate:.0} Hz, so no frequency above {:.0} Hz is in it, and there are no gyro batches (INS_LOG_BAT_MASK, INS_LOG_BAT_OPT) or FTN1 records.",
+                    "No gyro vibration data in this log. RATE is logged at {s_rate:.0} Hz, so no frequency above {:.0} Hz is in it, and there are no gyro batches or FTN1 records. Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT; param_doc says what each does on this firmware.",
                     s_rate / 2.0,
                 ),
                 "sample_hz": (s_rate * 10.0).round() / 10.0,
@@ -269,7 +269,7 @@ pub fn filter_review_bytes(
     } else {
         return json!({
             "ok": false,
-            "error": "No gyro vibration data found in log. Enable batch logging (INS_LOG_BAT_OPT=1 or 2) or ensure RATE/FTN1 messages are recorded."
+            "error": "No gyro vibration data in this log: no gyro batches (ISBH, ISBD), RATE, or FTN1 records. Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT; param_doc says what each does on this firmware."
         });
     };
 

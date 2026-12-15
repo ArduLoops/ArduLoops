@@ -3,7 +3,7 @@
 // cache answers the assistant's calls of these tools with the same arguments.
 
 /// Bump when a tool's result or the findings change shape, so cached results are computed again.
-const FINDINGS_VERSION: u64 = 5;
+const FINDINGS_VERSION: u64 = 6;
 
 /// One writer at a time for .findings/.
 static FINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -68,7 +68,7 @@ fn run_tools(bytes: &[u8]) -> Vec<ToolRun> {
     let filter = if has_gyro_batch(bytes) {
         filter_review_bytes(bytes, None, None, None)
     } else {
-        skipped("The log has no gyro batch (ISBH, ISBD).")
+        skipped("The log has no gyro batch (ISBH, ISBD). Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT; param_doc says what each does on this firmware.")
     };
     runs.push(run("log_filter_review", None, None, None, filter));
     runs.push(run("log_motor_balance", None, None, None, motor_balance_bytes(bytes, None, None)));
