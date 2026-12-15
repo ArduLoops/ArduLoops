@@ -1,14 +1,14 @@
 ---
 name: docs
 when: Reading ArduPilot documentation by topic, the ArduPilot source code, and a web page by its address; the motor layout of a multicopter frame (motor numbers, sides, spin, mixer factors) and what its mixer does on real arm lengths or a custom layout.
-tools: ardupilot_doc, firmware_source_read, web_fetch, frame_layout
+tools: ardupilot_doc, source_browser, web_fetch, frame_layout
 ---
 # Documentation and source
 
 ## Reach
 
 - `ardupilot_doc` — the official docs for the vehicle type, found by page title. It takes a short topic, such as the flight mode from `vehicle_state`, not a URL or a source path. A miss lists the closest titles.
-- `firmware_source_read` — the ArduPilot source at the release the vehicle on the link runs, or the latest stable release with no vehicle: a file listing, a line range, or the lines that match a `pattern`, with the code around each match when `context` is given.
+- `source_browser` — the ArduPilot source at the release the vehicle on the link runs, or the latest stable release with no vehicle: `find`, `ls`, `cat`, and `grep` on that tree, with the code around each match when `context` is given.
 - `web_fetch` — one public page by its address.
 - `frame_layout` — ArduPilot's motor table of a built-in frame at the same tag, and computed results on real positions: the coupling between axes, hover thrust, and decoupled factors with their Lua lines.
 
@@ -19,9 +19,21 @@ tools: ardupilot_doc, firmware_source_read, web_fetch, frame_layout
 
 ## Facts
 
-- A board's hardware definition is `libraries/AP_HAL_ChibiOS/hwdef/<board>/hwdef.dat` (and `hwdef-bl.dat` for its bootloader), the folder named as the firmware target, such as `MatekH743`: pins, ADC inputs with their voltage and current scales, UART order, where logs are stored (an SD card, or a `DATAFLASH` flash chip, which leaves the SD card unused), default parameters. A `*` glob of `hwdef/` with part of the name finds the folder.
+- A board's hardware definition is `libraries/AP_HAL_ChibiOS/hwdef/<board>/hwdef.dat` (and `hwdef-bl.dat` for its bootloader), the folder named as the firmware target, such as `MatekH743`: pins, ADC inputs with their voltage and current scales, UART order, where logs are stored (an SD card, or a `DATAFLASH` flash chip, which leaves the SD card unused), default parameters, the processor (`MCU`) and the flash size (`FLASH_SIZE_KB`), in that file or one it includes. A `*` glob of `hwdef/` with part of the name finds the folder.
 - Lua scripts in the source are `libraries/AP_Scripting/applets/` (ready-made scripts with their `.md` documentation) and `libraries/AP_Scripting/examples/`.
 - The docs are not versioned. The source is one release tag. Neither is a measurement of this vehicle. A doc page can be older than the code: where a page and the source read in this conversation differ, the source is what that tag's firmware does.
+- An `[image: …]` line in a doc page is a picture, such as a wiring or motor-order diagram, named by its caption. What the picture shows is not in the page text.
+- The motor-order pictures of a doc page are the motor tables of `AP_MotorsMatrix.cpp`. `frame_layout` gives the table of a frame named by its class and type, such as `QUAD` and `X`, with or without a linked vehicle.
+
+## How to read
+
+- Reads that do not depend on each other go in one response. That batch holds the reads the question needs, not every file a listing or a search named.
+- A file whose folder is not known is found by `find` with part of its name, such as a class name: a guessed path is often not in the tree.
+- A `grep` with `context` over an `ls` folder finds a function and the code around it in one call. Reading a long file in slices to find a name costs one call per slice.
+- Each library's `LogStructure.h` defines its DataFlash log messages, with their names and fields, such as `XKF1`–`XKF5` of EKF3, `RCOU` and `POWR`.
+- A board that resets for any reason other than the watchdog leaves no record: its log ends. After a watchdog reset the board sends a `WDG:` text at the next boot (`AP_Vehicle.cpp`).
+- A board's pins, ADC scales, UART order and log storage are in its `hwdef.dat`: one `ls` and one `cat`. A vendor's web page adds what the hwdef and the docs do not hold.
+- A vehicle that does not do what it was told, such as not arming or not climbing, is first what the vehicle returns: its status text, its parameters, and its state. The source explains a check only after a returned line names it.
 
 ## Reading the source
 

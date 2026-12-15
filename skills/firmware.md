@@ -22,4 +22,6 @@ tools: firmware_catalog, firmware_build, firmware_library, firmware_flash
 ## Facts
 
 - When `running.features` is present, a new plan can start from it and change only what was asked. When `running` is absent, the features on the board are unknown.
+- The catalog gives boards as firmware targets, with versions and files; it holds no hardware of a board. The processor and flash size are in the board's hwdef (docs skill).
+- Of a board's standard files, `.apj` is the one `firmware_flash` writes through the ArduPilot bootloader. `_with_bl.hex` also carries the bootloader, for a board flashed in DFU by other tools.
 - A finished flash is not a flight test. Parameters stay across a flash of the same vehicle type.

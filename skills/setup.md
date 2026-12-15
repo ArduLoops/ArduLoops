@@ -9,8 +9,8 @@ tools: wizard_widget, profile_widget
 
 - `wizard_widget` shows a button that opens one wizard. The user runs it with the vehicle in hand; the wizard measures and writes what it found. The turn stops until the user finishes or cancels.
 - `profile_widget` shows the vehicle profile card. Nothing is stored until the user saves it.
-- `setup_status`, outside this skill, is the Setup tab's verdict per step.
-- Which motor is where and which way it spins on the vehicle's frame is the docs skill's `frame_layout`.
+- `setup_status`, outside this skill, is the Setup tab's verdict per step. The open steps of this vehicle are the steps it does not report as done; a walk through setup starts with those, the ones that block arming or safety first, and a step it reports as done is not a step to do again.
+- Which motor is where, its motor test letter and which way it spins, on any multicopter frame, is the docs skill's `frame_layout`.
 - The `flow_check` wizard has two steps. Mounting: the user enters the sensor's position from the centre of gravity (`FLOW_POS_X/Y/Z`, and `RNGFND1_POS_X/Y/Z` when the rangefinder is in the same module) and `FLOW_ORIENT_YAW`; these are measured, not calibrated. Check: the user turns the vehicle by hand over a textured surface, and the wizard compares the flow rate with the body rate. It reports per axis the sign, the ratio of flow to body rate (1 is right) and how well they correlate; it shows the sensor's yaw as the least-squares fit over every rocking sample since the start, with its standard error, and offers `FLOW_ORIENT_YAW` from it when the error is 10° or more, or at least 1° and more than twice its standard error, then `FLOW_FXSCALER` / `FLOW_FYSCALER` from the ratio. It is a bench check of orientation and rough scale, not the in-flight calibration.
 - The EKF uses the flow sensor's position relative to the IMU (`FLOW_POS_*` minus `INS_POS1_*`) to remove the flow a rotation makes when the sensor is off-centre, and to correct the height above ground on a tilt.
 
