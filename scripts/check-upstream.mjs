@@ -25,6 +25,10 @@ export const PINNED_UPSTREAMS = {
       'node scripts/gen-motor-frames.mjs ../ardupilot  # src/lib/motorFrameData.ts from AP_MotorsMatrix.cpp',
       'node scripts/gen-sitl-catalog.mjs ../ardupilot  # src/lib/sitlCatalog.json from SIM_Frame, SIM_Plane and SIM_QuadPlane',
     ],
+    // Checked by hand in the diff between the pin and the new commit.
+    review: [
+      'skills/legacy.md: parameter conversions and renames (git diff <pin>..<new> -G "PARAMETER_CONVERSION|convert_centi_parameter|convert_parameter_width|AP_GROUPINFO|SCALAR\\("), then the release notes and the diff by hand for behavior that changed; what belongs there is in .cursor/rules/instruction-maintainer.mdc',
+    ],
   },
   sitl_wasm: {
     name: 'ArduPilot WASM SITL',
@@ -177,6 +181,7 @@ async function runCheck() {
         upstream: latest ? { commit: latest.shortSha, date: latest.date, latestMessage: latest.message } : null,
         status,
         regenerate: comp.regenerate || [],
+        review: comp.review || [],
       };
 
       if (Array.isArray(comp.submodules) && comp.submodules.length > 0) {
@@ -256,6 +261,7 @@ async function runCheck() {
       }
     }
     for (const cmd of comp.regenerate || []) console.log(`  After update    : ${cmd}`);
+    for (const item of comp.review || []) console.log(`  Review in diff  : ${item}`);
     console.log('');
   }
 }

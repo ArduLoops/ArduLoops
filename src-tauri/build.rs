@@ -122,7 +122,11 @@ fn embed_skills() {
         .iter()
         .map(|(name, when, tools, _)| {
             let names: Vec<String> = tools.iter().map(|t| format!("`{t}`")).collect();
-            format!("- `{name}` — {when} Tools: {}.", names.join(", "))
+            if names.is_empty() {
+                format!("- `{name}` — {when} No tools: its text only.")
+            } else {
+                format!("- `{name}` — {when} Tools: {}.", names.join(", "))
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");

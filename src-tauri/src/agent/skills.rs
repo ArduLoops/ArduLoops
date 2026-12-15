@@ -5,7 +5,7 @@
 // looking at. A loaded skill stays loaded for the rest of the chat, stored as an `ai_message` row with role `skill`.
 // The tool list only grows within a chat, in load order, so a provider's cached prefix breaks once per load.
 
-/// One `skills/*.md` file other than ROOT.md, embedded by build.rs.
+/// One `skills/*.md` file other than ROOT.md, embedded by build.rs. A skill with no tools holds only its text.
 struct SkillDoc {
     name: &'static str,
     when: &'static str,
@@ -163,6 +163,7 @@ fn skill_call(name: &str, args: &Value, loaded: &mut Vec<String>, c: &Connection
 
 #[cfg(test)]
 mod skill_tests {
+
     use super::*;
 
     fn names(tools: &Value) -> Vec<String> {
@@ -187,7 +188,7 @@ mod skill_tests {
 
     #[test]
     fn every_skill_says_what_its_tools_reach_and_what_they_do_not() {
-        for skill in SKILLS {
+        for skill in SKILLS.iter().filter(|s| !s.tools.is_empty()) {
             for section in ["\n## Reach\n", "\n## Out of reach\n"] {
                 assert!(skill.body.contains(section), "{} has no {}", skill.name, section.trim());
             }
