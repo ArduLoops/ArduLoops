@@ -76,7 +76,7 @@ fn end_live(gen: u64) {
     }
 }
 
-/// Stops the turn of `chat`, or every running turn when `chat` is empty.
+/// Stops the turn of `chat`, or every running turn when `chat` is empty. The app always names the chat.
 fn halt_turn(chat: &str) {
     // Leave the live row up until the turn thread notices and calls end_live.
     // Clearing it here let a new message start a second turn while this one was still blocked.
@@ -87,8 +87,11 @@ fn halt_turn(chat: &str) {
     }
 }
 
-/// Whether a running turn was stopped; read off the turn's thread, so any stopped turn counts.
-pub(crate) fn turn_stop_requested() -> bool {
+/// Whether the turn `gen` was stopped; read off the turn's thread. 0 is a caller that names no turn: any stopped turn counts.
+pub(crate) fn turn_stop_requested(gen: u64) -> bool {
+    if gen != 0 {
+        return gen_halted(gen);
+    }
     LIVE.lock().map(|guard| guard.iter().any(|live| live.halted)).unwrap_or(false)
 }
 

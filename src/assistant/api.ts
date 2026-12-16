@@ -109,7 +109,8 @@ export const ai = {
     return body.id;
   },
   imageUrl: (id: string) => `${APP_HTTP}/ai/image?id=${encodeURIComponent(id)}`,
-  stop: () => json("/ai/stop", { method: "POST", body: "{}" }),
+  /** Stops the turn of one chat. */
+  stop: (chat: string) => json("/ai/stop", { method: "POST", body: JSON.stringify({ chat }) }),
   proposal: (id: string, decision: "approve" | "reject", lang: string, model: string, reasoning: string, log = "", batch = "", comment?: string) =>
     json<{ ok: boolean; status?: string; continued?: boolean }>("/ai/proposal", { method: "POST", body: JSON.stringify({ id, decision, lang, model, reasoning, detailed: getDetailedReplies(), log, batch, ...(comment != null ? { comment } : {}) }) }),
   wizard: (id: string, report: { outcome: string; measures: Record<string, number | string | null> }, lang: string, model: string, reasoning: string, log = "") =>

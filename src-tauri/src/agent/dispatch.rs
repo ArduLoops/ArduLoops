@@ -1280,7 +1280,7 @@ fn run_tool(
                 }
             }
             let timeout = log_download_wait_s(size, args["timeout_s"].as_u64());
-            let mut saved = bridge_get(&format!("/logs/download?id={id}&timeout_s={timeout}"), timeout + 15);
+            let mut saved = bridge_get(&format!("/logs/download?id={id}&timeout_s={timeout}&turn={}", turn_gen()), timeout + 15);
             // No such log: the bridge read the list again and sent it; it reads as vehicle_logs does.
             if saved.get("error").is_some() && saved.get("logs").is_some_and(Value::is_array) {
                 return vehicle_logs_brief(saved, 30, sample);

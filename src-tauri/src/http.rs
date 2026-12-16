@@ -992,7 +992,9 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(120)
             .clamp(5, 3_600);
-        return download_log_reply(&mut socket, &latest, &tx, id, timeout_s);
+        // The assistant's turn that asked for the log, when one did: only its Stop ends this wait.
+        let turn = query.get("turn").and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+        return download_log_reply(&mut socket, &latest, &tx, id, timeout_s, turn);
     }
     if method == "GET" && path == "/flow" {
         let after = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
@@ -1397,6 +1399,7 @@ fn download_log_reply(
     tx: &Sender<Cmd>,
     id: u16,
     timeout_s: u64,
+    turn: u64,
 ) -> std::io::Result<()> {
     let started = now();
     {
@@ -1426,7 +1429,7 @@ fn download_log_reply(
     tx.send(Cmd::LogDownload { id })
         .map_err(|_| std::io::Error::other("link stopped"))?;
     for _ in 0..timeout_s.saturating_mul(20) {
-        if crate::agent::turn_stop_requested() {
+        if crate::agent::turn_stop_requested(turn) {
             let _ = tx.send(Cmd::LogCancel);
             return reply(
                 socket,

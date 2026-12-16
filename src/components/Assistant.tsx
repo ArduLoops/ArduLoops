@@ -689,6 +689,8 @@ export function Assistant({
   const [pos, setPos] = useState(() => placeFloat(true));
   const panel = useRef<HTMLElement>(null);
   const sendAbort = useRef<AbortController | null>(null);
+  // The chat the request in `sendAbort` belongs to; null while its chat is still being created.
+  const sendChat = useRef<string | null>(null);
   const sending = useRef(false);
   const pulled = useRef("");
   const proposalWatch = useRef(0);
@@ -909,10 +911,12 @@ export function Assistant({
     sendAbort.current = ctrl;
     sending.current = true;
     let id = fresh ? "" : chatId;
+    sendChat.current = id || null;
     try {
       if (!id) {
         const created = await ai.create(droneKey);
         id = created.id;
+        sendChat.current = id;
         setChatId(id);
       }
       const res = await ai.send(id, text, getLang(), model, reasoning, attached, quoted, ctrl.signal, viewed, pics);
@@ -958,9 +962,11 @@ export function Assistant({
     }
   }
 
+  // Stops the turn of the chat on screen. Turns of other chats go on.
   function stopTurn() {
-    sendAbort.current?.abort();
-    void ai.stop();
+    const mine = sendChat.current;
+    if (mine === null || mine === chatId) sendAbort.current?.abort();
+    if (chatId && mine !== null) void ai.stop(chatId);
   }
 
   async function onDecision(decision: "approve" | "reject", ids?: string[], comment?: string) {
