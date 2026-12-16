@@ -36,22 +36,38 @@ fn kind_names(kind: &str) -> (&'static str, &'static str, &'static str, &'static
     }
 }
 
+/// How long a lookup that failed is not tried again: without a network every call would wait for it.
+const LOOKUP_RETRY_S: u64 = 120;
+
 /// A small text cache with an age limit, for lookups that change rarely (the stable version, the metadata listing).
+/// The last answer is also kept on disk: when the lookup fails, as it does without a network, that answer stands,
+/// whatever its age, so the lookups choose the same release offline as they did online.
 fn fresh_cached(key: &str, max_age_s: u64, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
     use std::time::Instant;
-    static CACHE: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(None);
+    // Each entry: when it was read, for how long it holds, and the text (None: the lookup failed and nothing is kept).
+    static CACHE: Mutex<Option<HashMap<String, (Instant, u64, Option<String>)>>> = Mutex::new(None);
     if let Ok(guard) = CACHE.lock() {
-        if let Some((at, text)) = guard.as_ref().and_then(|map| map.get(key)) {
-            if at.elapsed().as_secs() < max_age_s {
-                return Some(text.clone());
+        if let Some((at, holds_s, text)) = guard.as_ref().and_then(|map| map.get(key)) {
+            if at.elapsed().as_secs() < *holds_s {
+                return text.clone();
             }
         }
     }
-    let text = fetch()?;
+    let path = data_dir().join("cache").join(format!("lookup-{key}.txt"));
+    let (text, holds_s) = match fetch() {
+        Some(text) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).ok();
+            }
+            fs::write(&path, &text).ok();
+            (Some(text), max_age_s)
+        }
+        None => (fs::read_to_string(&path).ok().filter(|text| !text.is_empty()), LOOKUP_RETRY_S),
+    };
     if let Ok(mut guard) = CACHE.lock() {
-        guard.get_or_insert_with(HashMap::new).insert(key.to_string(), (Instant::now(), text.clone()));
+        guard.get_or_insert_with(HashMap::new).insert(key.to_string(), (Instant::now(), holds_s, text.clone()));
     }
-    Some(text)
+    text
 }
 
 fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
@@ -112,7 +128,8 @@ fn target(kind: &str) -> Target {
         };
         Target { tag: format!("{prefix}-{}.{}.{}", v.0, v.1, v.2), pdef, pdef_key, label: format!("{why}{note}") }
     };
-    let board = BOARD_FW.lock().ok().and_then(|g| *g).filter(|(k, _)| *k == kind);
+    let linked = BOARD_FW.lock().ok().and_then(|g| *g);
+    let board = linked.filter(|(k, _)| *k == kind);
     if let Some((_, sw)) = board {
         let v = ((sw >> 24) & 0xff, (sw >> 16) & 0xff, (sw >> 8) & 0xff);
         return match sw & 0xff {
@@ -132,7 +149,11 @@ fn target(kind: &str) -> Target {
         };
     }
     match latest_stable(kind) {
-        Some(v) => release(v, format!("no vehicle version on the link: the latest stable release {}.{}.{}", v.0, v.1, v.2)),
+        Some(v) => release(v, match linked {
+            // The call named another vehicle type than the one linked: its release says nothing about this type.
+            Some((other, _)) => format!("the vehicle on the link is a {other}, not a {kind}: the latest stable {prefix} release {}.{}.{}", v.0, v.1, v.2),
+            None => format!("no vehicle version on the link: the latest stable release {}.{}.{}", v.0, v.1, v.2),
+        }),
         None => {
             let v = OFFLINE_VERSION;
             Target {
@@ -1255,6 +1276,21 @@ pub fn source_many(frame: &str, paths: &[(String, i64, Option<i64>)]) -> Value {
     Value::String(text)
 }
 
+/// Whether `path`, written without a trailing `/`, is a folder of the tree: `libraries/AP_Motors` is listed, not read.
+/// When the tree cannot be read, a last name without a `.` counts as a folder.
+pub fn source_is_folder(frame: &str, path: &str) -> bool {
+    let path = path.trim().trim_start_matches('/').trim_end_matches('/');
+    if path.is_empty() || path.contains('*') {
+        return false;
+    }
+    let folder = format!("{path}/");
+    let (tag, _) = source_tag(path_frame(frame, &folder));
+    match source_tree(&tag) {
+        Ok(tree) => tree.iter().any(|p| p.eq_ignore_ascii_case(&folder)),
+        Err(_) => !path.rsplit('/').next().unwrap_or(path).contains('.'),
+    }
+}
+
 pub fn source_glob(frame: &str, pattern: &str) -> Value {
     let (tag, _) = source_tag(path_frame(frame, pattern));
     let tag = tag.as_str();
@@ -1611,6 +1647,7 @@ static SOURCE_TREES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(No
 
 /// Every file and folder of a release tag, folders with a trailing `/`. GitHub lists a whole tree in one request and
 /// allows 60 requests an hour without sign-in, so the tree is read once per tag and kept on disk: a tag does not change.
+/// The `master` branch does: its listing on disk holds for a day, and in memory until the app closes.
 /// The tree's spelling of a path given in another letter case, as `attitude.cpp` for `Attitude.cpp`: raw file reads are
 /// case-sensitive. The path as given when the tree has it, or has no other spelling of it.
 fn tree_spelling(tag: &str, path: &str) -> String {
@@ -1657,7 +1694,10 @@ fn source_tree(tag: &str) -> Result<Vec<String>, String> {
     }
     let name: String = tag.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
     let path = data_dir().join("cache").join(format!("source-tree-{name}.json"));
-    let cached = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok());
+    // A branch's listing is read again after a day; a release tag's stands.
+    let cached = source_archive::still_stands(tag, &path, Duration::from_secs(24 * 3600))
+        .then(|| fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()))
+        .flatten();
     let tree = match cached {
         Some(tree) => tree,
         None => {
@@ -1756,16 +1796,22 @@ fn cached_pdef(kind: &str) -> Result<String, String> {
             }
         }
     }
-    let xml = get_text(&t.pdef)?;
-    if !xml.contains("<param") {
-        return Err("parameter metadata did not look like a PDEF file".into());
-    }
+    let last = data_dir().join("cache").join(format!("pdef-{kind}.xml"));
+    let xml = match get_text(&t.pdef) {
+        Ok(xml) if xml.contains("<param") => xml,
+        // Without a network: this release's file past its age, or else the last metadata read for this vehicle type.
+        // The parameter screens keep their descriptions; a newer or older release differs in a few names.
+        refused => match fs::read_to_string(&path).or_else(|_| fs::read_to_string(&last)) {
+            Ok(kept) if kept.contains("<param") => return Ok(kept),
+            _ => return Err(refused.err().unwrap_or_else(|| "parameter metadata did not look like a PDEF file".into())),
+        },
+    };
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(&path, &xml).map_err(|e| e.to_string())?;
     // The last metadata read for this kind, for reboot_required, which reads the cache only.
-    let _ = fs::write(data_dir().join("cache").join(format!("pdef-{kind}.xml")), &xml);
+    let _ = fs::write(&last, &xml);
     Ok(xml)
 }
 

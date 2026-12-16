@@ -699,6 +699,11 @@ fn source_read(frame: &str, args: &Value) -> Value {
     let mut args = args.clone();
     if let Some(obj) = args.as_object_mut() {
         if let Some(ls) = obj.remove("ls") {
+            // A folder named without its trailing `/` is listed as a folder, not read as a file.
+            let ls = match ls.as_str().map(str::trim) {
+                Some(name) if !name.ends_with('/') && crate::research::source_is_folder(frame, name) => Value::String(format!("{name}/")),
+                _ => ls,
+            };
             obj.insert("glob".into(), ls);
         }
         if let Some(grep) = obj.remove("grep") {

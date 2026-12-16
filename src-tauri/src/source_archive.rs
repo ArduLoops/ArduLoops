@@ -43,10 +43,24 @@ fn tag_dir(tag: &str) -> PathBuf {
     base_dir().join(safe_name(tag))
 }
 
-/// The folder of a complete tag, or None.
+/// How long a copy of a branch stands in for it. A release tag never changes; `master` moves every day.
+const BRANCH_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Whether `tag` is a branch, which moves, and not a release tag.
+pub(crate) fn moves(tag: &str) -> bool {
+    tag == "master"
+}
+
+/// Whether a file written for `tag` still stands: always for a release tag, for `age` for a branch.
+pub(crate) fn still_stands(tag: &str, file: &Path, age: Duration) -> bool {
+    !moves(tag) || fs::metadata(file).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|old| old < age)
+}
+
+/// The folder of a complete tag, or None. A branch's copy past its age is not complete: the next search reads it again.
 pub(crate) fn ready(tag: &str) -> Option<PathBuf> {
     let dir = tag_dir(tag);
-    dir.join("files.txt").is_file().then_some(dir)
+    let list = dir.join("files.txt");
+    (list.is_file() && still_stands(tag, &list, BRANCH_AGE)).then_some(dir)
 }
 
 /// The repository paths of a complete tag's files.
