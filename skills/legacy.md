@@ -35,6 +35,10 @@ tools:
 | RNGFNDn_MIN_CM | RNGFNDn_MIN | ×0.01, cm to m | 4.7 | libraries/AP_RangeFinder/AP_RangeFinder_Params.cpp |
 | RNGFNDn_MAX_CM | RNGFNDn_MAX | ×0.01, cm to m | 4.7 | libraries/AP_RangeFinder/AP_RangeFinder_Params.cpp |
 | RNGFNDn_GNDCLEAR | RNGFNDn_GNDCLR | ×0.01, cm to m | 4.7 | libraries/AP_RangeFinder/AP_RangeFinder_Params.cpp |
+| PSC_POSZ_P | PSC_D_POS_P | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
+| PSC_POSXY_P | PSC_NE_POS_P | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
+| Q_P_POSZ_P | Q_P_D_POS_P | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
+| Q_P_POSXY_P | Q_P_NE_POS_P | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | FS_SHORT_TIMEOUT | none: removed | the short RC failsafe action starts as soon as RC failsafe is detected; FS_LONG_TIMEOUT still sets the long one | Plane 4.7 | ArduPlane/events.cpp |
 
 ## Renamed in the conversion tables
@@ -72,6 +76,7 @@ Each row is one entry of a `ConversionInfo` table in the source, at the ArduPilo
 | PSC_ACCZ_FLTE | PSC_D_ACC_FLTE | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | PSC_ACCZ_FLTT | PSC_D_ACC_FLTT | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | PSC_ACCZ_I | PSC_D_ACC_I | old × 0.1 | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
+| PSC_ACCZ_IMAX | PSC_D_ACC_IMAX | old × 0.001 | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | PSC_ACCZ_NEF | PSC_D_ACC_NEF | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | PSC_ACCZ_NTF | PSC_D_ACC_NTF | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | PSC_ACCZ_P | PSC_D_ACC_P | old × 0.1 | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
@@ -94,7 +99,7 @@ Each row is one entry of a `ConversionInfo` table in the source, at the ArduPilo
 | Q_A_ACCEL_P_MAX | Q_A_ACC_P_MAX | old × 0.01, deg/s/s | 4.7 | libraries/AC_AttitudeControl/AC_AttitudeControl.cpp |
 | Q_A_ACCEL_R_MAX | Q_A_ACC_R_MAX | old × 0.01, deg/s/s | 4.7 | libraries/AC_AttitudeControl/AC_AttitudeControl.cpp |
 | Q_A_ACCEL_Y_MAX | Q_A_ACC_Y_MAX | old × 0.01, deg/s/s | 4.7 | libraries/AC_AttitudeControl/AC_AttitudeControl.cpp |
-| ANGLE_MAX | Q_A_ANGLE_MAX | old × 0.01 | 4.7 | libraries/AC_AttitudeControl/AC_AttitudeControl.cpp |
+| Q_ANGLE_MAX | Q_A_ANGLE_MAX | old × 0.01 | 4.7 | libraries/AC_AttitudeControl/AC_AttitudeControl.cpp |
 | Q_A_SLEW_YAW | Q_A_RATE_WPY_MAX | old × 0.01, deg/s | 4.7 | libraries/AC_AttitudeControl/AC_AttitudeControl.cpp |
 | Q_LOIT_ACC_MAX | Q_LOIT_ACC_MAX_M | old × 0.01 | 4.7 | libraries/AC_WPNav/AC_Loiter.cpp |
 | Q_LOIT_BRK_ACCEL | Q_LOIT_BRK_ACC_M | old × 0.01 | 4.7 | libraries/AC_WPNav/AC_Loiter.cpp |
@@ -107,6 +112,7 @@ Each row is one entry of a `ConversionInfo` table in the source, at the ArduPilo
 | Q_P_ACCZ_FLTE | Q_P_D_ACC_FLTE | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | Q_P_ACCZ_FLTT | Q_P_D_ACC_FLTT | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | Q_P_ACCZ_I | Q_P_D_ACC_I | old × 0.1 | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
+| Q_P_ACCZ_IMAX | Q_P_D_ACC_IMAX | old × 0.001 | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | Q_P_ACCZ_NEF | Q_P_D_ACC_NEF | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | Q_P_ACCZ_NTF | Q_P_D_ACC_NTF | same value | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |
 | Q_P_ACCZ_P | Q_P_D_ACC_P | old × 0.1 | 4.7 | libraries/AC_AttitudeControl/AC_PosControl.cpp |

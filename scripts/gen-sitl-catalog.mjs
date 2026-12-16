@@ -159,10 +159,12 @@ for (const [id, meta] of Object.entries(PLANE)) {
 /** Model-name options the Plane physics reads with strstr(), with what each does. Checked against SIM_Plane.cpp. */
 // `does` is how SIM_Plane.cpp simulates it: the launcher fires while servo output 7 is above 1700 µs (`input.servos[6]`),
 // pushing forward at the acceleration and up at a third of it; steering reads output 5 (`input.servos[4]`).
+// What makes output 7 move and what the takeoff waits for: the same for every launcher.
+const LAUNCH_SETUP = "A DO_SET_SERVO command sets output 7 while SERVO7_FUNCTION is 0. In an AUTO takeoff, TKOFF_THR_MINACC above 0 holds the motor until that forward acceleration is measured.";
 const PLANE_OPTIONS = [
-  { suffix: "-catapult", label: "Catapult launch", does: "Servo output 7 above 1700 µs fires the launcher: 15 m/s² forward for 2 s." },
-  { suffix: "-bungee", label: "Bungee launch", does: "Servo output 7 above 1700 µs fires the launcher: 7 m/s² forward for 4 s." },
-  { suffix: "-throw", label: "Hand launch", does: "Servo output 7 above 1700 µs fires the launcher: 25 m/s² forward for 0.4 s." },
+  { suffix: "-catapult", label: "Catapult launch", does: `Servo output 7 above 1700 µs fires the launcher: 15 m/s² forward for 2 s. ${LAUNCH_SETUP}` },
+  { suffix: "-bungee", label: "Bungee launch", does: `Servo output 7 above 1700 µs fires the launcher: 7 m/s² forward for 4 s. ${LAUNCH_SETUP}` },
+  { suffix: "-throw", label: "Hand launch", does: `Servo output 7 above 1700 µs fires the launcher: 25 m/s² forward for 0.4 s. ${LAUNCH_SETUP}` },
   { suffix: "-heavy", label: "Heavy airframe (8 kg)", does: "The airframe weighs 8 kg." },
   { suffix: "-revthrust", label: "Reverse thrust", does: "Throttle output 3 runs both ways: below its trim the motor pushes backwards." },
   { suffix: "-steering", label: "Ground steering", does: "Servo output 5 steers the plane on the ground." },
