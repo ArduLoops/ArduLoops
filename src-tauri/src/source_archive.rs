@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const KEEP_TAGS: usize = 3;
+/// Copter, Plane and Rover at one release, and master.
+const KEEP_TAGS: usize = 4;
 /// A text file larger than this is a data dump (meshes, logs), not source to search.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const ROOTS: [&str; 4] = ["ArduCopter/", "ArduPlane/", "Rover/", "libraries/"];

@@ -7,6 +7,7 @@
     "build": "node scripts/with-cargo.mjs tauri build",
     "tauri": "node scripts/with-cargo.mjs tauri",
     "cli": "node scripts/arduloops-cli.mjs",
+    "check": "node scripts/check.mjs",
     "i18n": "node scripts/check-i18n.mjs",
     "check:upstream": "node scripts/check-upstream.mjs",
     "web": "vite",

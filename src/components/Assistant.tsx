@@ -689,8 +689,8 @@ export function Assistant({
   const [pos, setPos] = useState(() => placeFloat(true));
   const panel = useRef<HTMLElement>(null);
   const sendAbort = useRef<AbortController | null>(null);
-  // The chat the request in `sendAbort` belongs to; null while its chat is still being created.
-  const sendChat = useRef<string | null>(null);
+  // The chat the request in `sendAbort` belongs to: "" with no request, null while its chat is still being created.
+  const sendChat = useRef<string | null>("");
   const sending = useRef(false);
   const pulled = useRef("");
   const proposalWatch = useRef(0);
@@ -941,7 +941,10 @@ export function Assistant({
       }
     } finally {
       sending.current = false;
-      if (sendAbort.current === ctrl) sendAbort.current = null;
+      if (sendAbort.current === ctrl) {
+        sendAbort.current = null;
+        sendChat.current = "";
+      }
       if (ctrl.signal.aborted) {
         pendingOut.current = null;
         setBusy(false);
@@ -965,8 +968,13 @@ export function Assistant({
   // Stops the turn of the chat on screen. Turns of other chats go on.
   function stopTurn() {
     const mine = sendChat.current;
-    if (mine === null || mine === chatId) sendAbort.current?.abort();
-    if (chatId && mine !== null) void ai.stop(chatId);
+    // A message whose chat is not created yet has no turn on the bridge: ending the request is the stop.
+    if (mine === null) {
+      sendAbort.current?.abort();
+      return;
+    }
+    if (mine === chatId) sendAbort.current?.abort();
+    if (chatId) void ai.stop(chatId);
   }
 
   async function onDecision(decision: "approve" | "reject", ids?: string[], comment?: string) {

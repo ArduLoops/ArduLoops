@@ -2171,6 +2171,20 @@ mod tests {
     use super::{article_window, best_page, compact_index, near_pages, sitl_default, glob_name, json_string_array, line_window, read_index_head, source, source_slice, split_glob, LineSlice};
 
     #[test]
+    fn a_lookup_that_fails_keeps_its_last_answer() {
+        let key = format!("test-{}", std::process::id());
+        let file = crate::db::data_dir().join("cache").join(format!("lookup-{key}.txt"));
+        assert_eq!(super::fresh_cached(&key, 0, || None), None, "nothing was ever read");
+        // An answer that is already too old in memory (age limit 0) is read again; the failed read falls back to disk.
+        assert_eq!(super::fresh_cached(&format!("{key}-b"), 0, || Some("4.7.3".into())).as_deref(), Some("4.7.3"));
+        assert_eq!(super::fresh_cached(&format!("{key}-b"), 0, || None).as_deref(), Some("4.7.3"));
+        // A failed lookup is not tried again at once.
+        assert_eq!(super::fresh_cached(&format!("{key}-b"), 0, || panic!("asked again")).as_deref(), Some("4.7.3"));
+        std::fs::remove_file(&file).ok();
+        std::fs::remove_file(crate::db::data_dir().join("cache").join(format!("lookup-{key}-b.txt"))).ok();
+    }
+
+    #[test]
     fn a_page_image_stays_as_its_caption() {
         let html = r#"<p>QUAD FRAMES</p><img alt="QUAD X" height="296" src="../_images/m_01_01_quad_x1.svg" /><img src="a.png"><IMG ALT='../_images/Pixhwak_outputs.jpg' src="x"><p>next</p>"#;
         assert_eq!(super::html_text(html), "QUAD FRAMES\n[image: QUAD X]\n[image: Pixhwak_outputs.jpg]\nnext\n");
