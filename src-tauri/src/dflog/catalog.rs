@@ -541,9 +541,9 @@ pub fn query(id: &str, message: &str, start_us: Option<u64>, end_us: Option<u64>
 }
 
 /// Values recorded in the file's PARM rows. The live set is `list_params`.
-pub fn log_params(id: &str, names: &[String]) -> Value {
-    if names.is_empty() {
-        return json!({ "ok": false, "error": "names is required" });
+pub fn log_params(id: &str, names: &[String], off_default: bool) -> Value {
+    if names.is_empty() && !off_default {
+        return json!({ "ok": false, "error": "names is required, or off_default true for every parameter that is not at its default." });
     }
     if names.len() > 40 {
         return json!({ "ok": false, "error": "at most 40 names" });
@@ -552,10 +552,38 @@ pub fn log_params(id: &str, names: &[String]) -> Value {
         Ok(bytes) => bytes,
         Err(error) => return json!({ "ok": false, "error": error }),
     };
-    parm_bytes(&bytes, names)
+    parm_bytes(&bytes, names, off_default)
 }
 
-fn parm_bytes(bytes: &[u8], names: &[String]) -> Value {
+/// The most parameters one `log_params` result lists.
+const PARM_ROWS_MAX: usize = 150;
+/// The most parameters `also_off_default` lists.
+const PARM_ALSO_MAX: usize = 80;
+
+/// `name` against a pattern where `*` stands for any run of characters; letter case is ignored.
+fn parm_glob(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.to_ascii_uppercase();
+    let name = name.to_ascii_uppercase();
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let mut rest = name.as_str();
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            let Some(after) = rest.strip_prefix(part) else { return false };
+            rest = after;
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            let Some(at) = rest.find(part) else { return false };
+            rest = &rest[at + part.len()..];
+        }
+    }
+    true
+}
+
+fn parm_bytes(bytes: &[u8], names: &[String], off_default: bool) -> Value {
     let formats = parse_formats(bytes);
     let Some(wanted) = formats.values().find(|fmt| fmt.name == "PARM").map(|fmt| fmt.name.clone()) else {
         return json!({ "ok": false, "error": "PARM is not in this log", "known": false });
@@ -564,6 +592,28 @@ fn parm_bytes(bytes: &[u8], names: &[String]) -> Value {
         first: f64,
         last: f64,
         count: u32,
+        default: Option<f64>,
+    }
+    impl Seen {
+        /// Whether the value in the log is away from the default that log recorded; None without one.
+        fn off_default(&self) -> Option<bool> {
+            self.default.map(|default| (self.last - default).abs() > 1e-6 * default.abs().max(1.0))
+        }
+        fn row(&self, name: &str) -> Value {
+            let mut row = json!({
+                "name": name,
+                "known": true,
+                "value": self.last,
+                "first": self.first,
+                "changed": self.first != self.last,
+                "count": self.count,
+            });
+            if let (Some(default), Some(off)) = (self.default, self.off_default()) {
+                row["default"] = json!(default);
+                row["off_default"] = json!(off);
+            }
+            row
+        }
     }
     let mut found: BTreeMap<String, Seen> = BTreeMap::new();
     let mut incomplete = false;
@@ -573,33 +623,96 @@ fn parm_bytes(bytes: &[u8], names: &[String]) -> Value {
         }
         let Some(name) = field_str(fmt, values, "Name") else { return };
         let Some(value) = field_f64(fmt, values, "Value").filter(|value| value.is_finite()) else { return };
+        let default = field_f64(fmt, values, "Default").filter(|default| default.is_finite());
         found.entry(name).and_modify(|seen| {
             seen.last = value;
             seen.count += 1;
-        }).or_insert(Seen { first: value, last: value, count: 1 });
+            if default.is_some() {
+                seen.default = default;
+            }
+        }).or_insert(Seen { first: value, last: value, count: 1, default });
     }, &mut incomplete);
-    let params: Vec<_> = names.iter().map(|name| match found.get(name) {
-        Some(seen) => json!({
-            "name": name,
-            "known": true,
-            "value": seen.last,
-            "first": seen.first,
-            "changed": seen.first != seen.last,
-            "count": seen.count,
-        }),
-        None => json!({ "name": name, "known": false }),
-    }).collect();
+    let has_defaults = found.values().any(|seen| seen.default.is_some());
+    if off_default && !has_defaults {
+        return json!({
+            "ok": false,
+            "error": "This log recorded no defaults with its parameters, so off_default has nothing to compare. names reads the values; param_doc gives a default of a release.",
+        });
+    }
+    let keep = |seen: &Seen| !off_default || seen.off_default() == Some(true);
+    let mut params: Vec<Value> = Vec::new();
+    let mut matched = 0usize;
+    let mut push = |row: Value, params: &mut Vec<Value>| {
+        matched += 1;
+        if params.len() < PARM_ROWS_MAX {
+            params.push(row);
+        }
+    };
+    if names.is_empty() {
+        for (name, seen) in found.iter().filter(|(_, seen)| keep(seen)) {
+            push(seen.row(name), &mut params);
+        }
+    }
+    for name in names {
+        if name.contains('*') {
+            let mut any = false;
+            for (found_name, seen) in found.iter().filter(|(found_name, _)| parm_glob(name, found_name)) {
+                any = true;
+                if keep(seen) {
+                    push(seen.row(found_name), &mut params);
+                }
+            }
+            if !any {
+                push(json!({ "name": name, "known": false }), &mut params);
+            }
+            continue;
+        }
+        match found.get(name) {
+            Some(seen) if keep(seen) => push(seen.row(name), &mut params),
+            Some(_) => {}
+            None => push(json!({ "name": name, "known": false }), &mut params),
+        }
+    }
+    // The settings of the same groups that were not asked for: a list of names holds only what was thought of.
+    let mut also: Vec<Value> = Vec::new();
+    let mut also_more = false;
+    if has_defaults && !off_default {
+        let group = |name: &str| name.split('_').next().unwrap_or("").to_ascii_uppercase();
+        let groups: std::collections::BTreeSet<String> = names.iter().map(|name| group(name)).filter(|g| !g.is_empty() && !g.contains('*')).collect();
+        let listed: std::collections::BTreeSet<&str> = params.iter().filter_map(|row| row["name"].as_str()).collect();
+        for (name, seen) in &found {
+            if seen.off_default() != Some(true) || listed.contains(name.as_str()) || !groups.contains(&group(name)) {
+                continue;
+            }
+            if also.len() >= PARM_ALSO_MAX {
+                also_more = true;
+                break;
+            }
+            also.push(json!({ "name": name, "value": seen.last, "default": seen.default }));
+        }
+    }
     json!({
         "ok": true,
         "source": "parm",
         "params": params,
+        "also_off_default": also,
+        "also_off_default_truncated": also_more,
+        "matched": matched,
+        "truncated": matched > params.len(),
         "tail_incomplete": incomplete,
         "note": concat!(
             "value is the last PARM row for that name in this file. ",
             "first is the first row. ",
             "changed true means they differ. ",
             "This is the value recorded in the log, not the live set from list_params or get_param. ",
-            "known false means that name was not written into this file.",
+            "known false means that name, or a name of that pattern, was not written into this file. ",
+            "default is the default this firmware build wrote into the log beside the value, when it wrote one. ",
+            "off_default true means value is not that default: someone or something set it. ",
+            "It is a setting to account for, not a fault. ",
+            "A value at its default has off_default false and is left out of an off_default listing. ",
+            "truncated true means more parameters matched than this result lists; a narrower pattern reaches the rest. ",
+            "also_off_default is every other parameter of the same groups (the part of a name before its first `_`) that is not at its default in this log. ",
+            "Those were not asked for. They are settings of the same controllers, and a reading of the asked ones that leaves them out is incomplete.",
         ),
     })
 }

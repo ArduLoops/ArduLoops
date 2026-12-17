@@ -233,7 +233,13 @@ fn sitl_init(vehicle: &str, id: &str, tx: &Sender<Cmd>) -> Value {
         let s = bridge_get("/state", 3);
         let left = s["init_total"].as_u64().unwrap_or(0);
         if left == 0 || s["init_done"].as_u64().unwrap_or(0) >= left {
-            return json!({ "ok": true, "written": total });
+            // Init reboots the simulator when it changed a parameter that is read at boot. The start is over only when
+            // the vehicle is back: a tool called during that reboot finds no link.
+            return match init_reboot_wait() {
+                Some(true) => json!({ "ok": true, "written": total, "rebooted": true }),
+                Some(false) => json!({ "ok": false, "written": total, "rebooted": true, "error": "The simulator did not come back from the reboot that applies the Init parameters in 60 s." }),
+                None => json!({ "ok": true, "written": total }),
+            };
         }
         if turn_halted() {
             break;
@@ -241,6 +247,39 @@ fn sitl_init(vehicle: &str, id: &str, tx: &Sender<Cmd>) -> Value {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     json!({ "ok": false, "written": total, "error": "Init did not finish in 90 s." })
+}
+
+/// Waits out the reboot that follows Init, when there is one. None: no reboot began. Some(true): the vehicle is back
+/// with its parameters read again.
+fn init_reboot_wait() -> Option<bool> {
+    let step = std::time::Duration::from_millis(100);
+    let down = |s: &Value| s["rebooting"].as_bool() == Some(true) || s["ok"].as_bool() != Some(true);
+    // The reboot is sent a moment after the last write is reported.
+    let began = std::time::Instant::now();
+    loop {
+        if down(&bridge_get("/state", 3)) {
+            break;
+        }
+        if began.elapsed() > std::time::Duration::from_millis(2500) {
+            return None;
+        }
+        std::thread::sleep(step);
+    }
+    let started = std::time::Instant::now();
+    let mut back = None;
+    while started.elapsed() < std::time::Duration::from_secs(60) && !turn_halted() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let s = bridge_get("/state", 3);
+        if down(&s) {
+            continue;
+        }
+        // Back on the link. The parameters are read again after a boot; a slow read does not fail the start.
+        let since = *back.get_or_insert_with(std::time::Instant::now);
+        if s["params_complete"].as_bool() == Some(true) || since.elapsed() > std::time::Duration::from_secs(20) {
+            return Some(true);
+        }
+    }
+    back.map(|_| true).or(Some(false))
 }
 
 fn sitl_stop_tool(tx: &Sender<Cmd>) -> Value {

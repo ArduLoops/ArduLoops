@@ -633,7 +633,8 @@ fn fold_identical_pending(c: &Connection, id: &str, status: &str) {
     c.execute(sql, params![status, chat, kind, param, payload, id, value, old]).ok();
 }
 
-pub fn propose_script(chat_id: &str, op: &str, name: &str, body: &str, reason: &str) -> Result<Value, String> {
+/// Checks a script change and returns its title, stored body and cleaned reason.
+fn script_request(op: &str, name: &str, body: &str, reason: &str) -> Result<(String, String, String), String> {
     if !matches!(op, "write" | "delete" | "restart") {
         return Err("op must be write, delete, or restart".into());
     }
@@ -660,6 +661,11 @@ pub fn propose_script(chat_id: &str, op: &str, name: &str, body: &str, reason: &
             (title, String::new())
         }
     };
+    Ok((title, stored, reason))
+}
+
+pub fn propose_script(chat_id: &str, op: &str, name: &str, body: &str, reason: &str) -> Result<Value, String> {
+    let (title, stored, reason) = script_request(op, name, body, reason)?;
     let c = conn()?;
     let chat = if chat_id.is_empty() {
         script_chat(&c)?
@@ -716,6 +722,38 @@ fn hold_change(c: &Connection, chat: &str, kind: &str, title: &str, old: Option<
         "id": id,
         "action": title
     })
+}
+
+/// Runs a change at once while safe mode is on or the link is a simulator and stores it
+/// as an applied card; otherwise stores a card that waits for the user.
+fn apply_or_hold(
+    c: &Connection,
+    sample: &Sample,
+    chat: &str,
+    kind: &str,
+    title: &str,
+    old: Option<f64>,
+    new_value: f64,
+    reason: &str,
+    payload: &str,
+) -> Value {
+    if !safe_on_for(c, sample) {
+        return hold_change(c, chat, kind, title, old, new_value, reason, payload);
+    }
+    let actor = if sample.is_simulator() { "agent (sitl)" } else { "agent (safe_mode)" };
+    audit(c, &format!("{kind} {title}"), "direct write", "requested", actor);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    match run_saved(kind, title, new_value, payload, &tx) {
+        Ok(()) => {
+            record_applied_change(c, chat, kind, title, old, new_value, reason, payload);
+            json!({ "ok": true, "status": "applied", "action": title })
+        }
+        Err(error) => json!({ "ok": false, "status": "failed", "action": title, "error": error }),
+    }
+}
+
+fn is_held(value: &Value) -> bool {
+    value.get("hold").and_then(|v| v.as_bool()) == Some(true)
 }
 
 fn action_failed(value: &Value) -> bool {

@@ -289,6 +289,12 @@ impl SitlCtl {
             #[cfg(unix)]
             unix_proc::kill(pid);
         }
+        // A copy SITL started of itself on a reboot that came just before this stop is not yet in `pid`, and it
+        // would keep the ports from the next start. Every process of this app's SITL programs is one of its runs.
+        #[cfg(windows)]
+        for pid in own_copies() {
+            win_proc::kill_tree(pid);
+        }
         clear_live();
         g.running = false;
         g.phase = "idle".into();
@@ -344,14 +350,19 @@ impl SitlCtl {
                 }
                 // On reboot SITL starts itself again as a new process. That copy keeps running when it gets SERIAL0's
                 // port; then it is this run. On Windows it can also find the port still held by the old one and exit,
-                // which leaves no simulator: then start the same run again, keeping its EEPROM.
-                if relaunches >= 2 || !ctl.exited_on_reboot(gen) {
+                // which leaves no simulator: then start the same run again, keeping its EEPROM. A copy is taken over
+                // after every reboot, however many: one left unwatched keeps the ports, and the next start fails.
+                // Only starting again is limited.
+                if !ctl.exited_on_reboot(gen) {
                     return;
                 }
-                relaunches += 1;
                 opts.wipe = false;
                 restarted = restarted_copy(5770, Duration::from_secs(6));
                 if restarted.is_none() {
+                    if relaunches >= 2 {
+                        return;
+                    }
+                    relaunches += 1;
                     wait_port_free(5770, Duration::from_secs(10));
                     ctl.set(gen, "start", "Starting again after the reboot", false, None);
                     ctl.push_latest(&latest);
@@ -512,6 +523,17 @@ fn sitl_pids() -> Vec<u32> {
     {
         Vec::new()
     }
+}
+
+/// Running ArduCopter and ArduPlane processes whose program is in this app's SITL folder.
+#[cfg(windows)]
+fn own_copies() -> Vec<u32> {
+    let Ok(root) = sitl_root() else { return Vec::new() };
+    let root = root.to_string_lossy().to_ascii_lowercase();
+    win_proc::sitl_pids()
+        .into_iter()
+        .filter(|pid| win_proc::image_path(*pid).is_some_and(|path| path.to_string_lossy().to_ascii_lowercase().starts_with(&root)))
+        .collect()
 }
 
 /// Waits until nothing listens on this local port, or the time is up.
@@ -1401,6 +1423,7 @@ mod win_proc {
         fn TerminateProcess(process: Handle, exit_code: Dword) -> Bool;
         fn CloseHandle(handle: Handle) -> Bool;
         fn GetExitCodeProcess(process: Handle, code: *mut Dword) -> Bool;
+        fn QueryFullProcessImageNameW(process: Handle, flags: Dword, name: *mut u16, size: *mut Dword) -> Bool;
         fn GetProcessTimes(
             process: Handle,
             creation: *mut FileTime,
@@ -1481,6 +1504,21 @@ mod win_proc {
             .map(|(pid, _, _)| pid)
             .filter(|pid| is_running(*pid))
             .collect()
+    }
+
+    /// The full path of a process's program, when it can be read.
+    pub fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as Dword;
+            let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(h);
+            (ok != 0).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+        }
     }
 
     pub fn is_sitl(pid: u32) -> bool {

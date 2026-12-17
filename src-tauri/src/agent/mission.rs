@@ -417,14 +417,17 @@ fn mission_edit_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) 
     };
     let payload = json!({ "op": op, "items": items, "summary": summary }).to_string();
     let old = (op != "replace").then_some(board.len() as f64);
-    let mut held = hold_change(c, chat, "mission", op, old, items.len() as f64, &reason, &payload);
+    let mut result = apply_or_hold(c, sample, chat, "mission", op, old, items.len() as f64, &reason, &payload);
+    let held = is_held(&result);
     let change = mission_change_text(&summary);
-    if let Some(obj) = held.as_object_mut() {
+    if let Some(obj) = result.as_object_mut() {
         obj.insert("summary".into(), summary);
         obj.insert("change".into(), json!(change));
-        obj.insert("note".into(), json!("Nothing was uploaded. Approve or reject the card in the ArduLoops chat."));
+        if held {
+            obj.insert("note".into(), json!("Nothing was uploaded. Approve or reject the card in the ArduLoops chat."));
+        }
     }
-    held
+    result
 }
 
 /// One sentence on what the held edit changes, for the model to pass on.

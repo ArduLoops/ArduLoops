@@ -532,10 +532,7 @@ fn apply_cmd(
                 if let Some(&value) = params.get(name) {
                     if name == "FRAME_CLASS" || name == "FRAME_TYPE" {
                         if !set_param_wait(conn, st, name, value) {
-                            st.sample
-                                .texts
-                                .insert(0, format!("WARNING Init: {name} not confirmed"));
-                            st.sample.texts.truncate(256);
+                            st.sample.add_text(format!("WARNING Init: {name} not confirmed"));
                         }
                     } else {
                         set_param_now(conn, st, name, value);
@@ -547,10 +544,7 @@ fn apply_cmd(
             }
             if let Some(&v) = params.get("FRAME_CLASS") {
                 if !set_param_wait(conn, st, "FRAME_CLASS", v) {
-                    st.sample
-                        .texts
-                        .insert(0, "WARNING Init: FRAME_CLASS not confirmed".into());
-                    st.sample.texts.truncate(256);
+                    st.sample.add_text("WARNING Init: FRAME_CLASS not confirmed".into());
                 }
                 done += 1;
                 st.sample.init_done = done;
@@ -566,8 +560,7 @@ fn apply_cmd(
             // On the simulator a boot-time parameter Init changed is applied by a reboot: until then, a battery type
             // that differs from the one the firmware started refuses arming. A real board keeps the reboot to the user.
             if !at_boot.is_empty() && st.sample.is_simulator() && !st.sample.armed {
-                st.sample.texts.insert(0, format!("INFO Init: rebooting SITL to apply {}", at_boot.join(", ")));
-                st.sample.texts.truncate(256);
+                st.sample.add_text(format!("INFO Init: rebooting SITL to apply {}", at_boot.join(", ")));
                 emit_sample(on_sample, latest, st, sitl);
                 reboot_fc(conn, st);
             }
@@ -1554,8 +1547,7 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
                 note_prearm(list, &msg, wall_time());
             }
             note_reboot_text(st, &msg);
-            st.sample.texts.insert(0, format!("{sev} {msg}"));
-            st.sample.texts.truncate(256);
+            st.sample.add_text(format!("{sev} {msg}"));
         }
         MavMessage::PARAM_VALUE(PARAM_VALUE_DATA {
             param_id,

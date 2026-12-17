@@ -166,26 +166,78 @@ fn target(kind: &str) -> Target {
     }
 }
 
-/// A document result is text. metadata names what the call resolved. content is the body, and only when there is one.
-fn render_doc(lines: &[(&str, &str)], content: Option<&str>) -> Value {
-    let mut out = String::from("<metadata>\n");
+/// A document result is text: one section named for what it is (`parameter`, `page`, `file`, `search`, `listing`,
+/// `article`, or `call` for what a whole call resolved), its key lines, then `<text>` with the body when there is one.
+/// `ok: true` is not written; a failed lookup has an `error` line.
+fn render_doc(tag: &str, lines: &[(&str, &str)], content: Option<&str>) -> Value {
+    let mut out = format!("<{tag}>\n");
     for (key, value) in lines {
+        if *key == "ok" {
+            continue;
+        }
         out.push_str(key);
         out.push_str(": ");
         out.push_str(&value.replace('\n', " "));
         out.push('\n');
     }
-    out.push_str("</metadata>\n");
     if let Some(body) = content.filter(|body| !body.is_empty()) {
-        let body = body.replace("</content>", "< /content>");
-        out.push_str("<content>\n");
+        let body = body.replace("</text>", "< /text>");
+        out.push_str("<text>\n");
         out.push_str(&body);
         if !body.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str("</content>\n");
+        out.push_str("</text>\n");
     }
+    out.push_str(&format!("</{tag}>\n"));
     Value::String(out)
+}
+
+/// Several sections of one call, with the key lines every one of them has the same moved to one `call` head.
+/// `head` holds the call's own lines (such as `count`); a section's `<text>` body is never touched.
+pub fn join_sections(head: &[(String, String)], sections: &[String]) -> String {
+    fn keys(section: &str) -> Vec<String> {
+        section.lines().skip(1).take_while(|line| *line != "<text>" && !line.starts_with("</")).map(str::to_string).collect()
+    }
+    let common: Vec<String> = if sections.len() > 1 {
+        let first = keys(&sections[0]);
+        // Only lines about the call itself move: the release read and the note. An item's own line (its range, its
+        // `known`) stays with it even when every item has the same value.
+        const CALL_KEYS: [&str; 7] = ["resolved", "vehicle", "match", "firmware", "source", "default_from", "note"];
+        first
+            .into_iter()
+            .filter(|line| CALL_KEYS.iter().any(|key| line.starts_with(&format!("{key}: "))))
+            .filter(|line| sections[1..].iter().all(|s| keys(s).contains(line)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = String::from("<call>\n");
+    for (key, value) in head {
+        out.push_str(&format!("{key}: {value}\n"));
+    }
+    for line in &common {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("</call>\n");
+    for section in sections {
+        let mut in_text = false;
+        for line in section.split_inclusive('\n') {
+            let bare = line.trim_end_matches('\n');
+            if bare == "<text>" {
+                in_text = true;
+            }
+            if !in_text && common.iter().any(|c| c == bare) {
+                continue;
+            }
+            if bare == "</text>" {
+                in_text = false;
+            }
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 fn yn(value: bool) -> &'static str {
@@ -220,15 +272,332 @@ fn sitl_default(kind: &str, name: &str) -> Option<(String, String)> {
     Some((shown, format!("fresh SITL, {version}")))
 }
 
-pub fn param_doc(frame: &str, name: &str) -> Value {
+/// One parameter declaration in the source: the name after `@Param:`, its display name, the default the declaration
+/// passes, and where it is.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DeclaredParam {
+    display: String,
+    default: String,
+    at: String,
+}
+
+/// What one pass over a release's source gives the parameter tools: every parameter declaration by the name its
+/// `@Param:` line gives (the full name, or its last part inside a group), every `#define` by name with each value it
+/// can take, and where the source uses the defines that board hwdefs set.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SourceIndex {
+    params: HashMap<String, Vec<DeclaredParam>>,
+    defines: HashMap<String, Vec<String>>,
+    uses: HashMap<String, Vec<String>>,
+}
+
+/// The arguments of a macro call that starts at the first `(` of `text`, split at its own commas.
+fn macro_args(text: &str) -> Vec<String> {
+    let Some(open) = text.find('(') else { return Vec::new() };
+    let mut args = vec![String::new()];
+    let (mut depth, mut quoted) = (0usize, false);
+    for ch in text[open..].chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            '(' if !quoted => {
+                depth += 1;
+                if depth == 1 {
+                    continue;
+                }
+            }
+            ')' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            ',' if !quoted && depth == 1 => {
+                args.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = args.last_mut() {
+            last.push(ch);
+        }
+    }
+    args.into_iter().map(|a| a.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// The default a declaration passes: the fifth argument of the `AP_GROUPINFO` family, the third of `GSCALAR` and `ASCALAR`.
+fn declared_default(decl: &str) -> Option<String> {
+    let name = decl.trim_start().split('(').next()?.trim();
+    let at = match name {
+        "AP_GROUPINFO" | "AP_GROUPINFO_FLAGS" | "AP_GROUPINFO_FRAME" | "AP_GROUPINFO_FLAGS_FRAME" => 4,
+        "GSCALAR" | "ASCALAR" => 2,
+        _ => return None,
+    };
+    macro_args(decl).into_iter().nth(at).filter(|d| !d.is_empty())
+}
+
+/// The index of a release that is on disk, built on first use and kept. Libraries and the vehicle folders are read.
+fn source_index(tag: &str) -> Option<std::sync::Arc<SourceIndex>> {
+    use std::sync::{Arc, OnceLock};
+    static BUILT: OnceLock<Mutex<HashMap<String, Arc<SourceIndex>>>> = OnceLock::new();
+    let built = BUILT.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(index) = built.lock().ok()?.get(tag) {
+        return Some(index.clone());
+    }
+    let files = source_archive::files(tag)?;
+    // One check that the release is on disk, then plain reads: the per-file check reads the file list each time.
+    let dir = source_archive::ready(tag)?;
+    // The index is kept beside the release it was built from, so only the first question about a release pays for it.
+    // Change the number in the file's name with what the index holds.
+    let kept = dir.join("param-index-1.json");
+    if let Some(index) = fs::read(&kept).ok().and_then(|bytes| serde_json::from_slice::<SourceIndex>(&bytes).ok()) {
+        let index = Arc::new(index);
+        built.lock().ok()?.insert(tag.to_string(), index.clone());
+        return Some(index);
+    }
+    let read = |path: &str| fs::read_to_string(dir.join(path)).ok();
+    // The names board hwdefs define: only their uses are worth keeping.
+    let mut board_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in files.iter().filter(|p| p.contains("/hwdef/") && p.ends_with(".dat")) {
+        let Some(text) = read(path) else { continue };
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if words.next() == Some("define") {
+                if let Some(name) = words.next() {
+                    board_names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    let mut index = SourceIndex { params: HashMap::new(), defines: HashMap::new(), uses: HashMap::new() };
+    for path in files.iter().filter(|p| (p.ends_with(".cpp") || p.ends_with(".h")) && !p.contains("/hwdef/")) {
+        let Some(text) = read(path) else { continue };
+        let lines: Vec<&str> = text.lines().collect();
+        let mut pending: Option<(String, String)> = None;
+        for (number, line) in lines.iter().enumerate() {
+            let code = line.trim();
+            let place = || format!("{path}:{}", number + 1);
+            if let Some(comment) = code.strip_prefix("//") {
+                let comment = comment.trim();
+                if let Some(name) = comment.strip_prefix("@Param:") {
+                    pending = Some((name.trim().to_string(), String::new()));
+                } else if let (Some(display), Some(open)) = (comment.strip_prefix("@DisplayName:"), pending.as_mut()) {
+                    open.1 = display.trim().to_string();
+                }
+                continue;
+            }
+            if code.is_empty() {
+                continue;
+            }
+            if let Some((name, display)) = pending.take() {
+                // A declaration can run over several lines.
+                let decl = lines[number..lines.len().min(number + 6)].join(" ");
+                if let Some(default) = declared_default(&decl) {
+                    index.params.entry(name).or_default().push(DeclaredParam { display, default, at: place() });
+                }
+            }
+            let directive = code.strip_prefix('#').map(str::trim_start);
+            if let Some(rest) = directive.and_then(|d| d.strip_prefix("define")).filter(|rest| rest.starts_with(char::is_whitespace)) {
+                let mut words = rest.split_whitespace();
+                if let Some(name) = words.next().filter(|n| !n.contains('(')) {
+                    let value = words.collect::<Vec<_>>().join(" ");
+                    let value = value.split("//").next().unwrap_or("").trim().to_string();
+                    if !value.is_empty() {
+                        let seen = index.defines.entry(name.to_string()).or_default();
+                        if seen.len() < 6 {
+                            seen.push(format!("{value} ({})", place()));
+                        }
+                        // The define that takes a board's name carries it on: `# define AP_X_DEFAULT HAL_X` is a use of HAL_X.
+                        for word in value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| board_names.contains(*w) && *w != name) {
+                            let used = index.uses.entry(word.to_string()).or_default();
+                            if used.len() < 2 {
+                                used.push(format!("{}: {}", place(), code.chars().take(140).collect::<String>()));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if directive.is_some() || path.contains("AP_HAL/board/") {
+                continue;
+            }
+            for word in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| w.len() >= 5 && board_names.contains(*w)) {
+                let used = index.uses.entry(word.to_string()).or_default();
+                if used.len() < 2 && !used.iter().any(|u| u.starts_with(&format!("{}:", place()))) {
+                    used.push(format!("{}: {}", place(), code.chars().take(140).collect::<String>()));
+                }
+            }
+        }
+    }
+    if let Ok(bytes) = serde_json::to_vec(&index) {
+        let _ = fs::write(&kept, bytes);
+    }
+    let index = Arc::new(index);
+    built.lock().ok()?.insert(tag.to_string(), index.clone());
+    Some(index)
+}
+
+/// Where the source declares a parameter whose full name it does not hold: a group gives its parameters a prefix, so
+/// `MOT_THST_EXPO` is written `THST_EXPO`. The longest ending of the name that some declaration carries, with each
+/// place it is declared.
+fn declared_as(tag: &str, kind: &str, name: &str) -> Option<String> {
+    // Only a name the parameter metadata has: a compile-time define such as `AP_SCRIPTING_ENABLED` looks the same.
+    let xml = fs::read_to_string(data_dir().join("cache").join(format!("pdef-{kind}.xml"))).ok()?;
+    if !xml.contains(&format!(":{name}\"")) && !xml.contains(&format!("\"{name}\"")) {
+        return None;
+    }
+    let index = source_index(tag)?;
+    let own = match kind { "plane" => "ArduPlane/", "rover" => "Rover/", _ => "ArduCopter/" };
+    let foreign = |at: &str| ["ArduCopter/", "ArduPlane/", "Rover/", "ArduSub/", "Blimp/", "AntennaTracker/"].iter().any(|dir| at.starts_with(dir) && *dir != own);
+    for start in (1..name.len().saturating_sub(2)).filter(|i| name.is_char_boundary(*i)) {
+        let tail = &name[start..];
+        let Some(decls) = index.params.get(tail) else { continue };
+        let places: Vec<String> = decls.iter().filter(|d| !foreign(&d.at)).take(4).map(|d| format!("{} ({})", d.at, d.display)).collect();
+        if !places.is_empty() {
+            return Some(format!("the source writes a parameter without its group's prefix; `{tail}` is declared at {}", places.join(", ")));
+        }
+    }
+    None
+}
+
+/// The default the source of the release declares for a parameter, as written, with each `#define` it names resolved
+/// one step and then again. The declaration is found by the name's ending and its display name, which the metadata
+/// repeats; several declarations of that ending and display name are several drivers of one group, and all are given.
+fn source_default(frame: &str, name: &str, human: &str) -> Option<(Vec<String>, Vec<String>, String)> {
+    let (tag, kind) = source_tag(frame);
+    let index = source_index(&tag)?;
+    // A release holds every vehicle's folder; another vehicle's parameter of the same name is not this one.
+    let own = match kind { "plane" => "ArduPlane/", "rover" => "Rover/", _ => "ArduCopter/" };
+    let foreign = |at: &str| ["ArduCopter/", "ArduPlane/", "Rover/", "ArduSub/", "Blimp/", "AntennaTracker/"].iter().any(|dir| at.starts_with(dir) && *dir != own);
+    let mut found: Vec<&DeclaredParam> = Vec::new();
+    // The full name first, then each shorter ending: a group gives its parameters a prefix that can end anywhere,
+    // as `PTCH` before `2SRV_TCONST` and `INS` before `_GYRO_FILTER`.
+    for start in (0..name.len().saturating_sub(1)).filter(|i| name.is_char_boundary(*i)) {
+        let tail = &name[start..];
+        if let Some(decls) = index.params.get(tail) {
+            found = decls.iter().filter(|d| !foreign(&d.at) && d.display.eq_ignore_ascii_case(human.trim())).collect();
+            // Without the display name, only the vehicle's own declaration of the whole name: a library group
+            // adds a prefix, so `GPS_TYPE` in the EKF2 library is `EK2_GPS_TYPE` and not this parameter.
+            if found.is_empty() && start == 0 {
+                found = decls.iter().filter(|d| d.at.starts_with(own)).collect();
+            }
+            if !found.is_empty() {
+                break;
+            }
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let declared: Vec<String> = found.iter().take(4).map(|d| format!("{} ({})", d.default, d.at)).collect();
+    let mut resolved = Vec::new();
+    let mut names: Vec<String> = found.iter().take(4).flat_map(|d| d.default.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map(str::to_string).collect::<Vec<_>>()).collect();
+    let mut step = 0;
+    while step < names.len() && resolved.len() < 8 {
+        let word = names[step].clone();
+        step += 1;
+        if let Some(values) = index.defines.get(&word) {
+            // A header of another platform (the simulator, Linux, QURT) is not a ChibiOS board's value: it is left
+            // out where the source gives the name a value of its own.
+            let own: Vec<&String> = values.iter().filter(|v| !v.contains("AP_HAL/board/")).collect();
+            if own.is_empty() {
+                resolved.push(format!("{word}: set by the board's hwdef, with no value in the source for a board that does not set it"));
+            } else {
+                resolved.push(format!("{word} = {}", own.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(" or ")));
+            }
+            for value in values {
+                for next in value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                    if next.len() >= 5 && index.defines.contains_key(next) && !names.iter().any(|n| n == next) {
+                        names.push(next.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Some((declared, resolved, tag))
+}
+
+/// What a board's own hardware definition says about one parameter's default, from the source at the release tag:
+/// the value its `defaults.parm` sets, and the `define` lines whose name holds the parameter's name. The hwdef files a
+/// board includes are read too, the board's own first.
+fn board_default(frame: &str, board: &str, name: &str, chain: &[String]) -> Result<(Option<String>, Vec<String>, String), String> {
+    let board = board.trim().trim_matches('/');
+    if board.is_empty() || !board.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '+') {
+        return Err("board is a firmware target name, such as MatekH743".into());
+    }
+    let (tag, _) = source_tag(frame);
+    // A release on disk answers for itself: a file it does not hold is not asked from the network again.
+    let on_disk = source_archive::ready(&tag).is_some();
+    let raw = |path: &str| match on_disk {
+        true => source_archive::read(&tag, path).ok_or_else(|| "not in the release".to_string()),
+        false => get_source(&format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{tag}/{path}")),
+    };
+    let root = "libraries/AP_HAL_ChibiOS/hwdef";
+    let first = tree_spelling(&tag, &format!("{root}/{board}/hwdef.dat"));
+    let mut folders = vec![first.trim_end_matches("/hwdef.dat").rsplit('/').next().unwrap_or(board).to_string()];
+    let mut value = None;
+    let mut defines = Vec::new();
+    let mut at = 0;
+    // A define is about this parameter when its name holds the parameter's name, or the name without its last word:
+    // `HAL_BATT_VOLT_SCALE` sets the default of BATT_VOLT_MULT.
+    let group = name.rsplit_once('_').map(|(group, _)| group).filter(|group| group.contains('_')).unwrap_or(name);
+    while at < folders.len() && at < 4 {
+        let folder = folders[at].clone();
+        at += 1;
+        let hwdef = match raw(&format!("{root}/{folder}/hwdef.dat")) {
+            Ok(text) => text,
+            Err(_) if at == 1 => return Err(format!("no hwdef folder named {board} at {tag}; `source_browser` with `ls` of `{root}/*` and part of the name lists the targets")),
+            Err(_) => continue,
+        };
+        for line in hwdef.lines() {
+            let line = line.trim();
+            if let Some(included) = line.strip_prefix("include ../").and_then(|rest| rest.split('/').next()) {
+                if !folders.iter().any(|f| f == included) {
+                    folders.push(included.to_string());
+                }
+            }
+            let mut words = line.split_whitespace();
+            if words.next() == Some("define") {
+                if let Some(define) = words.next().filter(|define| chain.iter().any(|c| c == define) || (name.len() >= 6 && (define.contains(name) || define.contains(group)))) {
+                    let shown = format!("{define} {} ({folder}/hwdef.dat)", words.collect::<Vec<_>>().join(" "));
+                    if !defines.iter().any(|d: &String| d.starts_with(&format!("{define} "))) {
+                        defines.push(shown);
+                    }
+                }
+            }
+        }
+        if value.is_none() {
+            if let Ok(parm) = raw(&format!("{root}/{folder}/defaults.parm")) {
+                value = parm.lines().find_map(|line| {
+                    let mut words = line.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty());
+                    (words.next() == Some(name)).then(|| words.next().map(|v| format!("{v} ({folder}/defaults.parm)"))).flatten()
+                });
+            }
+        }
+    }
+    // Where the source uses each of those defines: the line that hands it to a parameter says which default it sets.
+    // A release not on disk yet leaves the defines without it.
+    if let Some(index) = source_index(&tag) {
+        for define in defines.iter_mut() {
+            let name = define.split(' ').next().unwrap_or("").to_string();
+            if let Some(used) = index.uses.get(&name).filter(|used| !used.is_empty()) {
+                define.push_str(&format!(", used at {}", used.join(" and ")));
+            }
+        }
+    }
+    Ok((value, defines, tag))
+}
+
+/// `live` is the default the linked vehicle itself reports for this name; `board` is a firmware target whose hwdef
+/// is read for it when no vehicle reports one.
+pub fn param_doc(frame: &str, name: &str, live: Option<(f64, &str)>, board: Option<&str>) -> Value {
     let name = name.trim().to_ascii_uppercase();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-        return render_doc(&[("ok", "false"), ("error", "parameter name is empty")], None);
+        return render_doc("parameter", &[("ok", "false"), ("error", "parameter name is empty")], None);
     }
     let kind = vehicle_kind(frame);
     let xml = match cached_pdef(kind) {
         Ok(xml) => xml,
-        Err(error) => return render_doc(&[
+        Err(error) => return render_doc("parameter", &[
             ("ok", "false"),
             ("name", &name),
             ("known", "false"),
@@ -252,13 +621,23 @@ pub fn param_doc(frame: &str, name: &str) -> Value {
         if !near.is_empty() {
             rows.push(("near", near.as_str()));
         }
+        // The same name in another vehicle type's metadata: the question was about that vehicle, and the call did not say so.
+        let elsewhere = ["copter", "plane", "rover"]
+            .into_iter()
+            .filter(|other| *other != kind)
+            .filter(|other| cached_pdef(other).is_ok_and(|other_xml| pdef_param_at(&other_xml, &name).is_some()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !elsewhere.is_empty() {
+            rows.push(("in_vehicle", elsewhere.as_str()));
+        }
         rows.push(("note", concat!(
-            "This spelling is not in the parameter metadata of that firmware. ",
-            "It does not say whether the vehicle has the name. ",
-            "`near` lists names in that metadata spelled like it; each is a parameter of its own, and its description says whether it is the one meant. ",
-            "A name renamed in a later release is listed in the `legacy` skill with the name now and how its value maps.",
+            "This name is not in the parameter metadata of this firmware for `vehicle`. That does not say whether the vehicle has it. ",
+            "`in_vehicle`: the vehicle types whose metadata has it; a call with that `vehicle` reads it. ",
+            "`near`: similar names in this metadata, each a parameter of its own. ",
+            "An old name renamed since is in the `legacy` skill.",
         )));
-        return render_doc(&rows, None);
+        return render_doc("parameter", &rows, None);
     };
     let start = xml[..at].rfind("<param").unwrap_or(at);
     let end = xml[at..].find("</param>").map(|n| at + n).unwrap_or(xml.len().min(at + 4000));
@@ -282,21 +661,78 @@ pub fn param_doc(frame: &str, name: &str) -> Value {
         ("firmware", firmware_basis(kind)),
         ("source", pdef_url(kind)),
     ];
-    let (default, default_from) = sitl_default(kind, &name).unwrap_or_default();
-    for (key, value) in [("human", human), ("range", range), ("units", units), ("reboot", reboot), ("bitmask", bitmask), ("values", values), ("default", default), ("default_from", default_from)] {
+    let number = |value: f64| if value.fract() == 0.0 && value.abs() < 1e15 { format!("{}", value as i64) } else { format!("{value}") };
+    let (default, default_from) = match live {
+        Some((value, vehicle)) => (number(value), format!("the linked vehicle, {vehicle}: this firmware on this board")),
+        None => sitl_default(kind, &name).unwrap_or_default(),
+    };
+    let (mut board_sets, mut board_defines, mut board_error) = (String::new(), String::new(), String::new());
+    let from_source = source_default(frame, &name, &human);
+    // The names on the way from the parameter's declaration to its value: a board define among them sets this
+    // default, whatever it is called (`HAL_BATT_CURR_SCALE` for BATT_AMP_PERVLT).
+    let chain: Vec<String> = from_source.iter()
+        .flat_map(|(declared, resolved, _)| declared.iter().chain(resolved.iter()))
+        .flat_map(|text| text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map(str::to_string).collect::<Vec<_>>())
+        .filter(|word| word.len() >= 5 && word.contains('_') && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .collect();
+    if let Some(board) = board.filter(|_| live.is_none()) {
+        match board_default(frame, board, &name, &chain) {
+            Ok((value, defines, tag)) => {
+                board_sets = value.unwrap_or_else(|| format!("{board} at {tag} has no defaults.parm line for this name"));
+                board_defines = defines.join(" | ");
+            }
+            Err(error) => board_error = error,
+        }
+    }
+    // What the release's own source declares: exact for the version, and it names the define a board can set.
+    let (mut source_declares, mut source_defines, mut default_differs) = (String::new(), String::new(), String::new());
+    let (mut default, mut default_from) = (default, default_from);
+    if let Some((declared, resolved, tag)) = from_source {
+        // One number, or the same number in every declaration found: the declared default is known.
+        let written: Vec<Option<f64>> = declared.iter().map(|d| d.split(" (").next().unwrap_or("").trim_end_matches('f').parse::<f64>().ok()).collect();
+        let one = written.first().copied().flatten().filter(|first| written.iter().all(|w| w.is_some_and(|w| (w - first).abs() < 1e-9)));
+        if let (None, Some(value)) = (live, one) {
+            match default.parse::<f64>() {
+                // The simulator holds another value: the code sets this default after the declaration (by frame or by
+                // vehicle), or the vehicle writes the value itself, as a calibration. Neither number is given as the default.
+                Ok(sim) if (sim - value).abs() > 1e-6 * sim.abs().max(1.0) => {
+                    default_differs = format!("declared {}, a fresh simulator holds {}", number(value), number(sim));
+                    default.clear();
+                    default_from.clear();
+                }
+                _ => {
+                    default = number(value);
+                    default_from = format!("the source of {tag}");
+                }
+            }
+        }
+        source_declares = declared.join(" | ");
+        source_defines = resolved.join(" | ");
+    }
+    // The metadata keeps a name an earlier release had and says so in its text: "Renamed in 4.6 and later to X".
+    let renamed_to = documentation.to_ascii_lowercase().find("renamed in ").and_then(|at| {
+        let rest = &documentation[at..];
+        let after = &rest[rest.find(" to ")? + 4..];
+        let word: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        (word.len() >= 3 && word.chars().any(|c| c == '_')).then_some(word)
+    }).unwrap_or_default();
+    for (key, value) in [("renamed_to", renamed_to), ("human", human), ("range", range), ("units", units), ("reboot", reboot), ("bitmask", bitmask), ("values", values), ("default", default), ("default_from", default_from), ("default_differs", default_differs), ("source_default", source_declares), ("source_defines", source_defines), ("board_default", board_sets), ("board_defines", board_defines), ("board_error", board_error)] {
         if !value.is_empty() {
             lines.push((key, value));
         }
     }
     lines.push(("note", concat!(
         "Metadata of the release named in `firmware`, not a reading of this board. ",
+        "`renamed_to`: this release keeps the name only to carry an old value over, and the parameter in use has the name given there (an `x` in it stands for the instance number). ",
         "`default` is the value a fresh SITL of `default_from` holds; a board's hwdef can set its own. ",
+        "`source_default` is the default as the source of that release declares it, with the file and line; several are the drivers of one group, each with its own, or parameters of the same short name in other groups, and the file says which. `default_differs` in place of `default`: the code sets this default after the declaration, by frame or by vehicle type, or the vehicle writes the value itself, and the source or a linked vehicle settles it. Where it is a name and not a number, `source_defines` gives each `#define` of that name with every value it has under the build's conditions, and a board's hwdef picks among them by what it defines. ",
+        "With `board`: `board_default` is the value that board's `defaults.parm` sets, which replaces the firmware default on it; `board_defines` are the `define` lines of its hwdef that `source_default` and `source_defines` lead to, or whose name holds this parameter's name or its name without the last word, each with the source lines that use it: a line that passes the define to this parameter, as its default or through another define, is the board's default for it, and a define used elsewhere is not. A board can also set a default in ways neither shows. ",
         "The documentation may scale this value against another parameter. ",
         "The magnitude alone does not say the value is low or high. ",
         "A metadata key that is absent was not in that metadata.",
     ).to_string()));
     let pairs: Vec<(&str, &str)> = lines.iter().map(|(key, value)| (*key, value.as_str())).collect();
-    render_doc(&pairs, Some(&documentation))
+    render_doc("parameter", &pairs, Some(&documentation))
 }
 
 static PARAM_INDEX: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
@@ -474,13 +910,15 @@ fn split_range(range: &str) -> (String, String) {
 pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
     let query = query.trim();
     if query.is_empty() {
-        return render_doc(&[
+        return render_doc("page", &[
             ("ok", "false"),
             ("error", "query is empty. query is a few words, such as a flight-mode name."),
         ], None);
     }
-    if query.contains("://") || query.contains('/') || query.contains(".html") || query.contains(".cpp") {
-        return render_doc(&[
+    // A page title can hold a slash, as `Speedy Bee F4 V3/V4` does: a path has one and no space.
+    let path_like = query.contains('/') && !query.contains(char::is_whitespace);
+    if query.contains("://") || path_like || query.contains(".html") || query.contains(".cpp") {
+        return render_doc("page", &[
             ("ok", "false"),
             ("query", query),
             ("error", "query is a few words, not a URL or a file path."),
@@ -493,7 +931,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
     };
     let pages = match wiki_pages(site) {
         Ok(pages) => pages,
-        Err(error) => return render_doc(&[
+        Err(error) => return render_doc("page", &[
             ("ok", "false"),
             ("query", query),
             ("error", &error),
@@ -517,7 +955,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
     let Some((docname, title)) = titled.clone().or_else(|| found.as_ref().map(|(d, t, _)| (d.clone(), t.clone()))) else {
         let near = near_pages(&pages, query, 6);
         if near.is_empty() {
-            return render_doc(&[
+            return render_doc("page", &[
                 ("ok", "true"),
                 ("known", "false"),
                 ("query", query),
@@ -525,7 +963,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
                 ("note", "No official page title has these words. The page is unknown."),
             ], None);
         }
-        return render_doc(&[
+        return render_doc("page", &[
             ("ok", "true"),
             ("known", "false"),
             ("query", query),
@@ -539,7 +977,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
         Some((_, _, article)) => article,
         None => match get_text(&url) {
             Ok(html) => html_article(&html),
-            Err(error) => return render_doc(&[
+            Err(error) => return render_doc("page", &[
                 ("ok", "false"),
                 ("query", query),
                 ("title", &title),
@@ -554,7 +992,32 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
     let slice = article_window(&article, query, offset);
     let offset_s = slice.offset.to_string();
     let next_s = opt_num(slice.next_offset);
-    render_doc(&[
+    // The page has no date and no version. The parameters its text names are given with the default of the release
+    // `param_doc` reads, so a figure the page states can be set against the firmware's own.
+    let kind = vehicle_kind(frame);
+    let mut named: Vec<String> = Vec::new();
+    for word in slice.text.split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')) {
+        if word.len() >= 5 && word.contains('_') && word.starts_with(|c: char| c.is_ascii_uppercase()) && !named.iter().any(|n| n.starts_with(&format!("{word} "))) {
+            if let Some((value, _)) = sitl_default(kind, word) {
+                named.push(format!("{word} {value}"));
+            }
+        }
+        if named.len() >= 16 {
+            break;
+        }
+    }
+    let release_defaults = named.join(", ");
+    // A page found by its text only mentions the words: the titles that share a word with the query are the other
+    // pages the query can mean.
+    let other_pages = if titled.is_none() {
+        // One shared word out of three or more is a page about something else: `GPS` in a query about an EKF.
+        let words = query.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 2).count();
+        near_pages_sharing(&pages, query, 7, if words >= 3 { 2 } else { 1 }).into_iter().filter(|t| *t != title).take(6).collect::<Vec<_>>().join(" | ")
+    } else {
+        String::new()
+    };
+    let defaults_from = sitl_default(kind, "SCR_ENABLE").map(|(_, from)| from).unwrap_or_default();
+    render_doc("page", &[
         ("ok", "true"),
         ("known", yn(!slice.text.is_empty())),
         ("query", query),
@@ -565,8 +1028,13 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
         ("source", &url),
         ("offset", &offset_s),
         ("next_offset", &next_s),
+        ("other_pages", &other_pages),
+        ("release_defaults", &release_defaults),
+        ("release_defaults_from", if release_defaults.is_empty() { "" } else { &defaults_from }),
         ("note", concat!(
             "Official docs text is a general reference, not tied to the installed firmware. ",
+            "`found_by: page text`: no page title has the query's words, and this is the page whose text holds them, which can be a page that only mentions them; `other_pages` are the titles that share a word with the query, and one of them as `query` opens that page. ",
+            "The page carries no date and no version, and a default or a limit it states can be from another release. `release_defaults` is the default of each parameter the text names, as `release_defaults_from` holds it; where the page and that value differ, the value is the firmware's. ",
             "A method in that text is a general procedure. ",
             "It does not show that a term caused an error in a log. ",
             "next_offset is the rest of this same page. ",
@@ -769,9 +1237,16 @@ fn fulltext_page(site: &str, query: &str) -> Option<(String, String, String)> {
             .collect();
         jobs.into_iter().map(|job| job.join().ok().flatten()).collect()
     });
-    // The first candidate wins a tie: candidates come with the rarest words first.
+    // Between pages whose best line is as good, the one whose title has a word of the query is the page about it:
+    // a board page says "powering the flight controller" in one line, and `Powering the Pixhawk` is the topic.
+    // Then the first candidate wins: candidates come with the rarest words first.
+    let words: Vec<String> = query.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 3).map(str::to_ascii_lowercase).collect();
+    let in_title = |page: usize| -> i32 {
+        let title = index.titles.get(page).map(|t| t.to_ascii_lowercase()).unwrap_or_default();
+        words.iter().filter(|w| title.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t.starts_with(w.as_str()))).count() as i32
+    };
     let (_, page, article) = fetched.into_iter().flatten().fold(None::<(i32, usize, String)>, |best, next| match best {
-        Some(top) if top.0 >= next.0 => Some(top),
+        Some(top) if (top.0, in_title(top.1)) >= (next.0, in_title(next.1)) => Some(top),
         _ => Some(next),
     })?;
     let docname = index.docnames.get(page)?.clone();
@@ -936,6 +1411,11 @@ fn best_page(pages: &[(String, String)], query: &str, all: bool) -> Option<(Stri
 
 /// Page titles that share at least one word with the query, most shared first.
 fn near_pages(pages: &[(String, String)], query: &str, n: usize) -> Vec<String> {
+    near_pages_sharing(pages, query, n, 1)
+}
+
+/// The same, with the least number of query words a title has to share.
+fn near_pages_sharing(pages: &[(String, String)], query: &str, n: usize, least: usize) -> Vec<String> {
     let q = query.to_ascii_lowercase();
     let words: Vec<&str> = q.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 2).collect();
     let mut scored: Vec<(usize, &str)> = pages
@@ -943,8 +1423,9 @@ fn near_pages(pages: &[(String, String)], query: &str, n: usize) -> Vec<String> 
         .filter_map(|(doc, title)| {
             let hay = format!("{title} {doc}").to_ascii_lowercase();
             let tokens: Vec<&str> = hay.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
-            let hits = words.iter().filter(|w| tokens.iter().any(|t| t == *w || (w.len() >= 4 && t.starts_with(*w)))).count();
-            (hits > 0).then_some((hits, title.as_str()))
+            // A word of the query can be a title word run together with another, as `compassmot` holds `compass`.
+            let hits = words.iter().filter(|w| tokens.iter().any(|t| t == *w || (w.len() >= 4 && t.starts_with(*w)) || (t.len() >= 5 && w.starts_with(t)))).count();
+            (hits >= least.min(words.len()).max(1)).then_some((hits, title.as_str()))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
@@ -1099,7 +1580,7 @@ fn best_line(article: &str, query: &str) -> Option<(i32, usize)> {
 pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -> Value {
     let path = path.trim().trim_start_matches('/');
     if !allowed_path(path) {
-        return render_doc(&[
+        return render_doc("file", &[
             ("ok", "false"),
             ("error", "path must stay inside ArduCopter, ArduPlane, Rover, or libraries"),
         ], None);
@@ -1123,7 +1604,7 @@ pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -
             if !near.is_empty() {
                 rows.push(("same_name_elsewhere", near.as_str()));
             }
-            return render_doc(&rows, None);
+            return render_doc("file", &rows, None);
         }
     };
     let lines: Vec<&str> = text.lines().collect();
@@ -1144,7 +1625,7 @@ pub fn source_find(frame: &str, under: &str, name: &str, progress: &dyn Fn(&str)
     let glob = if name.contains('*') { name.to_string() } else { format!("*{name}*") };
     let tree = match source_tree(tag) {
         Ok(tree) => tree,
-        Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("find", name), ("resolved", tag)], None),
+        Err(error) => return render_doc("listing", &[("ok", "false"), ("error", &error), ("find", name), ("resolved", tag)], None),
     };
     let prefix = if under.is_empty() { String::new() } else { format!("{}/", under.trim_end_matches('/')) };
     let found: Vec<String> = tree
@@ -1158,12 +1639,12 @@ pub fn source_find(frame: &str, under: &str, name: &str, progress: &dyn Fn(&str)
             let place: Vec<String> = if prefix.is_empty() { Vec::new() } else { vec![prefix.clone()] };
             let searched = source_search(frame, &place, None, name, 0, progress);
             if let Some(text) = searched.as_str() {
-                let said = format!("<metadata>\nfind: {name}\nfound_by: grep, as no file or folder has that name\n");
-                return Value::String(text.replacen("<metadata>\n", &said, 1));
+                let said = format!("<search>\nfind: {name}\nfound_by: grep, as no file or folder has that name\n");
+                return Value::String(text.replacen("<search>\n", &said, 1));
             }
             return searched;
         }
-        return render_doc(&[
+        return render_doc("listing", &[
             ("ok", "false"),
             ("error", "no file or folder of that name"),
             ("find", name),
@@ -1178,7 +1659,7 @@ pub fn source_find(frame: &str, under: &str, name: &str, progress: &dyn Fn(&str)
     if more {
         rows.push(("note", "only the first 60 are listed: a longer name or a folder narrows it"));
     }
-    render_doc(&rows, Some(&names))
+    render_doc("listing", &rows, Some(&names))
 }
 
 fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSlice) -> Value {
@@ -1186,7 +1667,7 @@ fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSli
     let end = slice.end.to_string();
     let next = opt_num(slice.next_line);
     let count = slice.line_count.to_string();
-    render_doc(&[
+    render_doc("file", &[
         ("ok", "true"),
         ("requested", path),
         ("resolved", tag),
@@ -1246,7 +1727,7 @@ const SOURCE_CAP: usize = 8;
 
 pub fn source_many(frame: &str, paths: &[(String, i64, Option<i64>)]) -> Value {
     if paths.is_empty() {
-        return render_doc(&[("ok", "false"), ("error", "pass at least one path")], None);
+        return render_doc("call", &[("ok", "false"), ("error", "pass at least one path")], None);
     }
     let take = paths.len().min(SOURCE_CAP);
     // Several files share the one-call budget of 500 lines; a file given its own `end_line` keeps it.
@@ -1255,25 +1736,16 @@ pub fn source_many(frame: &str, paths: &[(String, i64, Option<i64>)]) -> Value {
         .map(|(path, line, end)| source(frame, path, *line, end.or(if take > 1 { Some(line + share - 1) } else { None })))
         .collect();
     let remaining = paths.iter().skip(take).map(|(path, _, _)| path.as_str()).collect::<Vec<_>>().join(", ");
-    let ok = files.iter().any(|file| file.as_str().is_some_and(|text| text.starts_with("<metadata>\nok: true\n")));
-    let count = files.len().to_string();
-    let mut lines = vec![
-        ("ok", yn(ok)),
-        ("count", count.as_str()),
-    ];
+    let sections: Vec<String> = files.iter().filter_map(|file| file.as_str().map(str::to_string)).collect();
+    // One file needs no head: the file section says it all.
+    if sections.len() == 1 && remaining.is_empty() {
+        return Value::String(sections[0].clone());
+    }
+    let mut head = vec![("count".to_string(), sections.len().to_string())];
     if !remaining.is_empty() {
-        lines.push(("remaining", remaining.as_str()));
+        head.push(("remaining".to_string(), remaining));
     }
-    let mut text = match render_doc(&lines, None) {
-        Value::String(text) => text,
-        other => other.to_string(),
-    };
-    for file in files {
-        if let Some(body) = file.as_str() {
-            text.push_str(body);
-        }
-    }
-    Value::String(text)
+    Value::String(join_sections(&head, &sections))
 }
 
 /// Whether `path`, written without a trailing `/`, is a folder of the tree: `libraries/AP_Motors` is listed, not read.
@@ -1296,11 +1768,11 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
     let tag = tag.as_str();
     let (dir, file_glob) = match split_glob(pattern) {
         Ok(parts) => parts,
-        Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", pattern)], None),
+        Err(error) => return render_doc("listing", &[("ok", "false"), ("error", &error), ("glob", pattern)], None),
     };
     let matched = match glob_files(tag, &dir, &file_glob) {
         Ok(paths) => paths,
-        Err(error) => return render_doc(&[
+        Err(error) => return render_doc("listing", &[
             ("ok", "false"),
             ("error", &error),
             ("glob", pattern),
@@ -1308,7 +1780,7 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
         ], None),
     };
     if matched.is_empty() {
-        return render_doc(&[
+        return render_doc("listing", &[
             ("ok", "false"),
             ("error", "no files matched"),
             ("glob", pattern),
@@ -1319,7 +1791,7 @@ pub fn source_glob(frame: &str, pattern: &str) -> Value {
     let count = matched.len().to_string();
     let names = matched.join("
 ");
-    render_doc(&[
+    render_doc("listing", &[
         ("ok", "true"),
         ("glob", pattern),
         ("resolved", tag),
@@ -1370,11 +1842,11 @@ const SEARCH_LINES: usize = 300;
 pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern: &str, context: usize, progress: &dyn Fn(&str) -> bool) -> Value {
     let context = if context == 0 { 0 } else { context.clamp(SEARCH_MIN_CONTEXT, SEARCH_CONTEXT) };
     let first = paths.first().map(String::as_str).or(glob).unwrap_or("");
-    let (tag, _) = source_tag(path_frame(frame, first));
+    let (tag, kind) = source_tag(path_frame(frame, first));
     let tag = tag.as_str();
     let needles: Vec<String> = pattern.split('|').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
     if needles.is_empty() {
-        return render_doc(&[("ok", "false"), ("error", "pattern is empty")], None);
+        return render_doc("search", &[("ok", "false"), ("error", "pattern is empty")], None);
     }
     let shown = |bytes: u64, total: u64| match total {
         0 => progress(&format!("preparing the source of {tag}, once for this release")),
@@ -1392,9 +1864,9 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
                 Ok(listed) if listed.iter().any(|p| !p.ends_with('/')) => files.extend(listed.into_iter().filter(|p| !p.ends_with('/'))),
                 Ok(_) => match source_archive::wait_ready(tag, WHOLE_TREE_WAIT, &shown).ok().and_then(|_| local_files(tag, &path)) {
                     Some(all) => files.extend(all),
-                    None => return render_doc(&[("ok", "false"), ("error", "this folder holds only folders, and its files are not on this device yet; a glob such as `folder/*/name` searches inside them"), ("path", &path), ("resolved", tag)], None),
+                    None => return render_doc("search", &[("ok", "false"), ("error", "this folder holds only folders, and its files are not on this device yet; a glob such as `folder/*/name` searches inside them"), ("path", &path), ("resolved", tag)], None),
                 },
-                Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("path", &path), ("resolved", tag)], None),
+                Err(error) => return render_doc("search", &[("ok", "false"), ("error", &error), ("path", &path), ("resolved", tag)], None),
             }
         } else {
             files.push(tree_spelling(tag, &path));
@@ -1403,11 +1875,11 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     if let Some(glob) = glob {
         let (dir, file_glob) = match split_glob(glob) {
             Ok(parts) => parts,
-            Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob)], None),
+            Err(error) => return render_doc("search", &[("ok", "false"), ("error", &error), ("glob", glob)], None),
         };
         match glob_files(tag, &dir, &file_glob) {
             Ok(listed) => files.extend(listed.into_iter().filter(|path| !path.ends_with('/'))),
-            Err(error) => return render_doc(&[("ok", "false"), ("error", &error), ("glob", glob), ("resolved", tag)], None),
+            Err(error) => return render_doc("search", &[("ok", "false"), ("error", &error), ("glob", glob), ("resolved", tag)], None),
         }
     }
     let named = !files.is_empty() || glob.is_some();
@@ -1416,13 +1888,13 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
             Ok(_) => files = local_files(tag, "").unwrap_or_default(),
             Err(error) => {
                 let error = format!("{error}; a folder in `in`, such as `libraries/AP_Motors/`, searches now");
-                return render_doc(&[("ok", "false"), ("error", &error), ("pattern", pattern), ("resolved", tag)], None);
+                return render_doc("search", &[("ok", "false"), ("error", &error), ("pattern", pattern), ("resolved", tag)], None);
             }
         }
     }
     files.retain(|path| allowed_path(path) && !binary_path(path));
     if files.is_empty() {
-        return render_doc(&[("ok", "false"), ("error", "the files to search are inside ArduCopter, ArduPlane, Rover, or libraries")], None);
+        return render_doc("search", &[("ok", "false"), ("error", "the files to search are inside ArduCopter, ArduPlane, Rover, or libraries")], None);
     }
     // Files on disk are searched all; files fetched one by one are capped.
     let local = source_archive::ready(tag).is_some();
@@ -1547,17 +2019,24 @@ pub fn source_search(frame: &str, paths: &[String], glob: Option<&str>, pattern:
     if !failed.is_empty() {
         meta.push(("unreadable", failed_text.as_str()));
     }
+    // A parameter's full name: the source declares it under its short name, so the hits, if any, are mentions.
+    let name = pattern.trim();
+    let named = name.len() >= 6 && name.contains('_') && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    let declared = if named { declared_as(tag, kind, name).unwrap_or_default() } else { String::new() };
+    if !declared.is_empty() {
+        meta.push(("parameter_declared", declared.as_str()));
+    }
     let context_text = context.to_string();
     if whole {
         meta.push(("shown", "each hit with the function around it"));
-        meta.push(("note", "content is each hit with the function around it, up to 150 lines: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
+        meta.push(("note", "the text is each hit with the function around it, up to 150 lines: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
     } else if context > 0 {
         meta.push(("context", context_text.as_str()));
-        meta.push(("note", "content is each hit with the lines around it: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
+        meta.push(("note", "the text is each hit with the lines around it: `path:line: text` is a hit, `path:line- text` a line around it, `--` separates blocks."));
     } else {
-        meta.push(("note", "content is one hit per line: path:line: text. `path` with `start_line` reads around a hit."));
+        meta.push(("note", "the text is one hit per line: path:line: text. `path` with `start_line` reads around a hit."));
     }
-    render_doc(&meta, Some(&hits.join("
+    render_doc("search", &meta, Some(&hits.join("
 ")))
 }
 
@@ -1930,10 +2409,67 @@ fn field(block: &str, name: &str) -> String {
 
 pub fn web_fetch(raw: &str) -> Value {
     let raw = raw.trim();
-    match jina_read(raw) {
-        Ok((url, text)) => render_doc(&[("ok", "true"), ("url", &url)], Some(&text)),
-        Err(error) => render_doc(&[("ok", "false"), ("error", &error)], None),
+    let read = match jina_read(raw) {
+        Ok(page) => Ok(page),
+        // The reader times out on some sites that answer a plain request: the site is then read directly.
+        Err(reader) => direct_read(raw).map_err(|direct| format!("{reader}; read directly: {direct}")),
+    };
+    match read {
+        Ok((url, text)) => {
+            // A site that sends the address on to another site answered with that site's page, not the one asked for.
+            let site = |address: &str| http_host(address).map(|(host, _)| host.trim_start_matches("www.").to_ascii_lowercase()).unwrap_or_default();
+            if site(&url) != site(raw) {
+                return render_doc("article", &[
+                    ("ok", "false"),
+                    ("requested", raw),
+                    ("url", &url),
+                    ("error", "the address led to another site"),
+                    ("note", "The page asked for was not read. What it says is unknown."),
+                ], None);
+            }
+            render_doc("article", &[("ok", "true"), ("url", &url)], Some(&text))
+        }
+        Err(error) => render_doc("article", &[("ok", "false"), ("error", &error), ("note", "The page was not read. What it says is unknown.")], None),
     }
+}
+
+/// The page fetched from the site itself, as text from its main part on. One redirect to a public host is followed.
+fn direct_read(raw: &str) -> Result<(String, String), String> {
+    checked_public(raw)?;
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).redirects(0).build();
+    let get = |url: &str| {
+        agent.get(url).set("User-Agent", "Mozilla/5.0 (compatible; ArduLoops)").set("Accept", "text/html").call().map_err(|err| match err {
+            ureq::Error::Status(code, _) => format!("http {code}"),
+            other => other.to_string(),
+        })
+    };
+    let mut url = raw.to_string();
+    let mut response = get(&url)?;
+    if (300..400).contains(&response.status()) {
+        let to = response.header("Location").unwrap_or("").to_string();
+        if !to.starts_with("http") {
+            return Err("a redirect with no full address".into());
+        }
+        checked_public(&to)?;
+        url = to;
+        response = get(&url)?;
+    }
+    if response.status() != 200 {
+        return Err(format!("http {}", response.status()));
+    }
+    let html = read_body(response, 2_000_000)?;
+    let lower = html.to_ascii_lowercase();
+    let start = ["<main", "<article", "<h1"].iter().find_map(|mark| lower.find(mark)).unwrap_or(0);
+    let content = html_text(&html[start..]);
+    let content = content.trim();
+    if content.is_empty() {
+        return Err("the page has no text".into());
+    }
+    let mut text: String = content.chars().take(8000).collect();
+    if content.chars().count() > 8000 {
+        text.push_str("\n…");
+    }
+    Ok((url, text))
 }
 
 fn jina_read(raw: &str) -> Result<(String, String), String> {
@@ -2342,11 +2878,24 @@ mod tests {
     }
 
     #[test]
+    fn lines_every_section_shares_move_to_the_call_head() {
+        let a = "<file>\npath: a.cpp\nresolved: T\n<text>\nresolved: T\n</text>\n</file>\n".to_string();
+        let b = "<file>\npath: b.cpp\nresolved: T\n<text>\nx\n</text>\n</file>\n".to_string();
+        let text = super::join_sections(&[("count".into(), "2".into())], &[a, b]);
+        assert_eq!(
+            text,
+            "<call>\ncount: 2\nresolved: T\n</call>\n<file>\npath: a.cpp\n<text>\nresolved: T\n</text>\n</file>\n<file>\npath: b.cpp\n<text>\nx\n</text>\n</file>\n",
+            "a shared line leaves each head, never a body"
+        );
+    }
+
+    #[test]
     fn a_rejected_source_path_is_metadata_without_a_body() {
         let text = source("copter", "../secret", 1, None).as_str().unwrap().to_string();
-        assert!(text.starts_with("<metadata>\n"));
-        assert!(text.contains("ok: false\n"));
-        assert!(!text.contains("<content>"));
+        assert!(text.starts_with("<file>\n"));
+        assert!(text.contains("\nerror: "));
+        assert!(!text.contains("ok: "), "ok is not written");
+        assert!(!text.contains("<text>"));
     }
 
     #[test]
@@ -2364,7 +2913,8 @@ mod tests {
             .to_string();
         assert!(text.contains("start_line: 10\n"));
         assert!(text.contains("next_line: 12\n"));
-        assert!(text.contains("<content>\nint x = 1; // {\"a\": true}\n</content>\n"));
+        assert!(text.starts_with("<file>\n") && text.ends_with("</file>\n"));
+        assert!(text.contains("<text>\nint x = 1; // {\"a\": true}\n</text>\n"));
         assert!(!text.contains("\\\"a\\\""));
         let tail = LineSlice { next_line: None, ..slice };
         let tail_text = source_slice("libraries/AP_Logger/AP_Logger.cpp", "Copter-4.6.2", "copter", "https://example/file", &tail)
@@ -2377,9 +2927,9 @@ mod tests {
     #[test]
     fn web_fetch_refuses_a_private_address() {
         let text = super::web_fetch("http://127.0.0.1/secret").as_str().unwrap().to_string();
-        assert!(text.contains("ok: false"), "{text}");
+        assert!(text.contains("\nerror: "), "{text}");
         assert!(text.contains("private addresses are not fetched"), "{text}");
-        assert!(!text.contains("<content>"), "{text}");
+        assert!(!text.contains("<text>"), "{text}");
     }
 
     #[test]

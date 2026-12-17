@@ -500,8 +500,7 @@ fn set_param_wait(
 fn set_param(conn: &dyn MavConnection<MavMessage>, st: &mut LinkState, name: &str, value: f64) {
     if !send_param_set(conn, st.target_system, st.target_component, name, value) {
         if let Some(reason) = storage_wipe_reason(name, value) {
-            st.sample.texts.insert(0, format!("WARNING {reason}"));
-            st.sample.texts.truncate(256);
+            st.sample.add_text(format!("WARNING {reason}"));
         }
         return;
     }

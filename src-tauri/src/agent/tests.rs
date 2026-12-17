@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod link_wait_tests {
-        use super::{arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
+        use super::{arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, Texts, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
     use crate::link::Sample;
     use rusqlite::Connection;
     use serde_json::{json, Value};
@@ -25,14 +25,23 @@ mod link_wait_tests {
     #[test]
     fn a_tool_reports_only_the_status_lines_its_action_brought() {
         let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let before = v(&["Need Position Estimate", "Need Position Estimate", "EKF3 IMU0 is using GPS"]);
-        let now = v(&["Arming motors", "Need Position Estimate", "Need Position Estimate", "EKF3 IMU0 is using GPS"]);
+        let t = |xs: &[&str], seen: Option<u64>| Texts { lines: v(xs), seen };
+        let before = t(&["Need Position Estimate", "Need Position Estimate", "EKF3 IMU0 is using GPS"], None);
+        let now = t(&["Arming motors", "Need Position Estimate", "Need Position Estimate", "EKF3 IMU0 is using GPS"], None);
         assert_eq!(new_lines(&before, &now, 5), v(&["Arming motors"]));
         assert!(new_lines(&before, &before, 5).is_empty());
         // Nothing seen before: the newest lines, capped.
-        assert_eq!(new_lines(&[], &now, 2), v(&["Arming motors", "Need Position Estimate"]));
+        let none = t(&[], None);
+        assert_eq!(new_lines(&none, &now, 2), v(&["Arming motors", "Need Position Estimate"]));
         // A repeated line is said once.
-        assert_eq!(new_lines(&[], &now, 5), v(&["Arming motors", "Need Position Estimate", "EKF3 IMU0 is using GPS"]));
+        assert_eq!(new_lines(&none, &now, 5), v(&["Arming motors", "Need Position Estimate", "EKF3 IMU0 is using GPS"]));
+        // With the link's count, a line a script repeats each second does not hide what came with it.
+        let before = t(&["Battery: 12.60V", "Battery: 12.60V", "Battery: 12.60V"], Some(40));
+        let now = t(&["Battery: 12.60V", "RC link lost", "Battery: 12.60V", "Battery: 12.60V", "Battery: 12.60V"], Some(42));
+        assert_eq!(new_lines(&before, &now, 5), v(&["Battery: 12.60V", "RC link lost"]));
+        let quiet = t(&["Battery: 12.60V", "Battery: 12.60V", "Battery: 12.60V", "Battery: 12.60V"], Some(41));
+        assert_eq!(new_lines(&before, &quiet, 5), v(&["Battery: 12.60V"]), "a repeat that arrived is reported once");
+        assert!(new_lines(&before, &before, 5).is_empty());
     }
 
     #[test]
@@ -143,6 +152,11 @@ mod link_wait_tests {
         assert_eq!(tool_args(json!("")), json!({}));
         assert_eq!(tool_args(json!([1])), json!({}));
         assert_eq!(tool_args(Value::Null), json!({}));
+        assert_eq!(
+            tool_args(json!({"\"cat\"": ["a.lua"], "\"changes\"": [{"\"name\"": "SCR_ENABLE", "value": 1}]})),
+            json!({"cat": ["a.lua"], "changes": [{"name": "SCR_ENABLE", "value": 1}]}),
+            "quotes inside a key are dropped at every level"
+        );
         let chunk = |args: &str| genai::chat::ToolCall {
             call_id: "toolu_1".into(),
             fn_name: "recent_status".into(),
@@ -167,6 +181,11 @@ mod link_wait_tests {
         assert!(clean.is_empty());
         assert!(shown_reply("tool:default_api:recent_status{limit:10}").is_empty());
         assert!(shown_reply("The vehicle is disarmed.").contains("disarmed"));
+        let (clean, calls) = take_leaked_calls("Done.\n\ncall:default_api:suggest_next{items:[{kind:ask,label:Next,prompt:What next?}]}");
+        assert_eq!(calls.len(), 1, "the `call:` spelling is a call too");
+        assert_eq!(calls[0].fn_name, "suggest_next");
+        assert_eq!(clean, "Done.");
+        assert!(!shown_reply("Done.\ncall:default_api:sugg").contains("call:"), "a call still streaming is hidden");
     }
 
     #[test]
@@ -293,7 +312,7 @@ print(default_api.recent_status(limit=10))
 
     #[test]
     fn a_text_tool_result_stays_unquoted() {
-        let raw = "<metadata>\nok: true\n</metadata>\n<content>\nline {\"a\": true}\n</content>\n";
+        let raw = "<file>\npath: a.cpp\n<text>\nline {\"a\": true}\n</text>\n</file>\n";
         assert_eq!(tool_text(&serde_json::Value::String(raw.into())), raw);
         assert_eq!(tool_text(&json!({"ok": true})), r#"{"ok":true}"#);
         let tools = tool_schema();
@@ -301,8 +320,8 @@ print(default_api.recent_status(limit=10))
             .find(|tool| tool["name"] == "source_browser")
             .and_then(|tool| tool["description"].as_str())
             .unwrap();
-        assert!(desc.contains("`content` is the file text."));
-        assert!(desc.contains("An error is metadata only."));
+        assert!(desc.contains("its `text` is the file text."));
+        assert!(desc.contains("An error has an `error` line and no text."));
     }
 
     #[test]
@@ -501,7 +520,7 @@ print(default_api.recent_status(limit=10))
         assert!(super::skill_doc("logs").unwrap().body.contains("A large `d_share` is the D column following faster changes."));
         assert!(SKILL_ROOT.contains("A span is not a scale for an altitude error."));
         assert!(SKILL_ROOT.contains("`firmware_library` returns the same as `controller.profile` and `controller.comment`."));
-        assert!(SKILL_ROOT.contains("Do not ask when neither result is in this conversation."));
+        assert!(SKILL_ROOT.contains("one `suggest_next` question button asks for every missing detail of the airframe"));
         assert!(!SKILL_ROOT.contains("SIM_FRM_"));
         assert!(!SKILL_ROOT.contains("Ask for the span, the mass, and the propeller size"));
         assert!(super::skill_doc("logs").unwrap().body.contains("A transient is an entry of `holds`"));
@@ -540,6 +559,8 @@ print(default_api.recent_status(limit=10))
         assert_eq!(kept["results"][5]["holds"][0]["command"], json!(15.0), "{kept}");
         let cut = fit_result("source_browser", full.clone());
         assert_eq!(cut["truncated"], json!(true), "{cut}");
+        let page = fit_result("ardupilot_doc", json!("<page>\ntitle: Page\n<text>\n# Page\n</text>\n</page>\n"));
+        assert_eq!(page, json!("<page>\ntitle: Page\n<text>\n# Page\n</text>\n</page>\n"), "a text result stays text");
         let schema = fit_result("log_schema", full.clone());
         assert!(schema.get("truncated").is_none(), "{schema}");
 
@@ -739,6 +760,12 @@ print(default_api.recent_status(limit=10))
         assert!(later.contains("earlier in this chat"), "{later}");
         assert!(later.contains("file is 002F/094d906674953735_20260929211739_3.bin"), "{later}");
         assert!(super::for_context("attach", "002F/x.bin").contains("attached local log 002F/x.bin"));
+        let body = json!({ "name": "skill_load", "input": { "names": ["logs"] }, "output": format!("<skill name=\"logs\" state=\"loaded\">\n{}\n</skill>", super::skill_doc("logs").unwrap().body.trim_end()) }).to_string();
+        assert_eq!(
+            super::for_context("tool", &body),
+            "skill_load {\"names\":[\"logs\"]}\n<skill name=\"logs\" state=\"loaded, text in the instructions\"></skill>",
+            "the history keeps the line, the skill text is in the system prompt"
+        );
     }
 
     #[test]
@@ -1093,16 +1120,16 @@ print(default_api.recent_status(limit=10))
     }
 
     #[test]
-    fn script_edits_wait_for_a_card() {
+    fn change_tools_state_the_result_and_leave_safe_mode_to_the_turn() {
         let tools = tool_schema();
         let list = tools.as_array().expect("schema");
-        for name in ["script_write", "script_delete", "script_restart"] {
+        for name in ["script_write", "script_delete", "script_restart", "file_write", "file_delete", "mission_edit"] {
             let desc = list.iter()
                 .find(|tool| tool["name"] == name)
                 .and_then(|tool| tool["description"].as_str())
                 .unwrap_or("");
-            assert!(desc.contains("card"), "{name}: {desc}");
-            assert!(desc.contains("Safe mode does not skip"), "{name}");
+            assert!(desc.contains("`hold` when the change waits for the user's card"), "{name}: {desc}");
+            assert!(!desc.to_lowercase().contains("safe mode"), "the rule lives in the turn's safe-mode paragraph: {name}");
         }
         let write = list.iter()
             .find(|tool| tool["name"] == "script_write")
@@ -1502,13 +1529,23 @@ mod mission_tool_tests {
     }
 
     #[test]
-    fn mission_edits_wait_for_a_card() {
+    fn the_safe_mode_paragraph_states_the_rule_without_a_tool_list() {
+        let on = super::safe_mode_clause(true);
+        let off = super::safe_mode_clause(false);
+        assert!(on.contains("Every change to the connected vehicle runs at once"), "{on}");
+        assert!(off.contains("Every change to the connected vehicle waits for the user's card"), "{off}");
+        for name in ["set_param", "set_mode", "script_write", "mission_edit"] {
+            assert!(!on.contains(name) && !off.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn mission_edits_can_wait_for_a_card() {
         let tools = tool_schema();
         let list = tools.as_array().expect("schema");
         let desc = |name: &str| list.iter().find(|tool| tool["name"] == name).and_then(|tool| tool["description"].as_str()).unwrap_or("").to_string();
         let edit = desc("mission_edit");
-        assert!(edit.contains("Nothing is uploaded until the user approves the card"), "{edit}");
-        assert!(edit.contains("Safe mode does not skip"));
+        assert!(edit.contains("waits for the user's card"), "{edit}");
         let kinds = list
             .iter()
             .find(|tool| tool["name"] == "mission_edit")

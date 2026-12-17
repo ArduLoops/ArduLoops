@@ -23,3 +23,4 @@ tools: script_list, script_read, script_write, script_delete, script_restart
 - When `enabled` is false, nothing runs until `SCR_ENABLE` is 1 and the vehicle reboots; the engine starts at boot. When `compiled` is false, this firmware has no Lua.
 - The Lua functions the firmware binds, with their arguments and returns, are in `libraries/AP_Scripting/docs/docs.lua`; `source_browser` with that file in `cat` and a `grep` finds one. Examples are in `libraries/AP_Scripting/examples/` and `libraries/AP_Scripting/applets/`.
 - A script error stops that script and shows in `recent_status` as `Lua:` text.
+- On Copter, `rc:has_valid_input()` is false only while the radio failsafe is on, and a lost RC signal starts that failsafe only when `FS_THR_ENABLE` is not 0 (`ArduCopter/RC_Channel_Copter.cpp`, `ArduCopter/radio.cpp`). With `FS_THR_ENABLE` 0 it stays true after the signal is gone.

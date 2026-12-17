@@ -113,7 +113,7 @@ fn tool_schema_static() -> Value {
                         "enum": ["overview", "hardware", "frame", "motors", "airframe", "servos", "level", "compass", "airspeed", "battery", "radio", "modes", "failsafe"],
                         "description": doc!(
                             "`overview`, `hardware` (the sensor list), or one step. Copter and plane: `level` (accelerometer), `compass`, `battery`, `radio`, `modes`, `failsafe`.",
-                            "Copter only: `frame`, `motors` (motors and outputs). Plane only: `airframe` (airframe type), `servos` (outputs).",
+                            "Copter only: `frame`, `motors` (motors and outputs). Plane only: `airframe` (airframe type), `airspeed`, `servos` (outputs).",
                             "A step this vehicle does not have returns the ids it does have.",
                         ),
                     }
@@ -123,7 +123,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "get_param",
             "description": doc!(
-                "The current value of parameter names whose spelling is already known.",
+                "The current value of parameter names whose spelling is already known, with the default this firmware holds on this board when the vehicle reports it.",
                 "Pass `names`, at most 40, or one `name`.",
                 "A shorter name or a guess is a different spelling.",
             ),
@@ -138,8 +138,9 @@ fn tool_schema_static() -> Value {
         {
             "name": "list_params",
             "description": doc!(
-                "Find parameter names on the vehicle now, when the spelling is not known yet.",
+                "Find parameter names on the vehicle now, when the spelling is not known yet, and which of them are not at their default.",
                 "Pass `glob` or `prefix`.",
+                "A vehicle that reports its defaults (ArduPilot 4.3 and later) gives `off_default`: the default of each listed name whose value differs from it, as this firmware holds it on this board.",
                 "Uses the live link. With no vehicle on the link it reads nothing; the boards linked before are in `board_list`.",
                 "At most 2000 rows.",
             ),
@@ -157,7 +158,8 @@ fn tool_schema_static() -> Value {
                         "`*` matches any text, so `ATC_*` starts with ATC_ and `*RAT*` contains RAT.",
                         "Case is ignored.",
                         "When this is set, `prefix` is not used.",
-                    ) }
+                    ) },
+                    "off_default": { "type": "boolean", "description": "True lists only the names whose value differs from the default the vehicle reports: the settings made on this board. With a `glob` such as `ATC_*`, the changed settings of one group." }
                 }
             }
         },
@@ -204,16 +206,19 @@ fn tool_schema_static() -> Value {
         {
             "name": "log_params",
             "description": doc!(
-                "Parameter values as they were recorded in that flight, including a value that changed during the log.",
-                "Pass `names`, the exact spellings, at most 40.",
+                "Parameter values as they were recorded in that flight, including a value that changed during the log, and the default the firmware wrote beside each.",
+                "Pass `names`, at most 40: exact spellings, or patterns with `*` such as `ATC_*`, which need no knowledge of the spelling in that release.",
+                "`off_default` true keeps only the parameters that are not at their default: with `names`, among those; without `names`, in the whole log.",
+                "A result for names also lists the other parameters of the same groups that are not at their default.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "file": { "type": "string", "description": "An id from `list_logs`, or `local.id` from `vehicle_logs`." },
-                    "names": { "type": "array", "items": { "type": "string" }, "description": "Exact parameter names, at most 40." }
+                    "names": { "type": "array", "items": { "type": "string" }, "description": "Parameter names or `*` patterns, at most 40. Optional with `off_default`." },
+                    "off_default": { "type": "boolean", "description": "True lists only the parameters whose value in the log is not the default. Defaults to false." }
                 },
-                "required": ["file", "names"]
+                "required": ["file"]
             }
         },
         {
@@ -343,7 +348,7 @@ fn tool_schema_static() -> Value {
                 "`compass` is the compass index: 1 (default), 2, or 3.",
                 "`fit_type` is `offsets`, `scale`, or `iron` (default).",
                 "`motor_comp` is `none` (default), `throttle`, or `current`.",
-                "`check_orientation` verifies mounting rotation against all 38 ArduPilot orientations. Defaults to true.",
+                "`check_orientation` verifies mounting rotation against the standard ArduPilot orientations. Defaults to true.",
                 "`start_us` and `end_us` bound the analyzed flight interval.",
                 "`lat` and `lon` are optional latitude and longitude (in degrees). Provide them if the log does not contain GPS or origin records (e.g. indoor flights or bench tests).",
             ),
@@ -691,12 +696,12 @@ fn tool_schema_static() -> Value {
         {
             "name": "frame_layout",
             "description": doc!(
-                "ArduPilot's motor layout of a multicopter frame, and what its mixer does on the real geometry.",
-                "For a built-in FRAME_CLASS and FRAME_TYPE it gives each motor's number, output function, side, spin, motor test letter, and mixer factors, from AP_MotorsMatrix at the stable tag its result names.",
-                "With `motors` it takes real positions: arm lengths or x and y for the built-in motors, or a whole custom frame with spin, as a Lua matrix would have.",
-                "It computes what each command adds on the other axes, the thrust each motor carries at hover, and factors that give each axis alone, with the Lua lines for them.",
-                "It lists the source lines that define the layout and the mix.",
-                "Without a frame it uses the linked vehicle's FRAME_CLASS and FRAME_TYPE.",
+                "The motor table of an ArduPilot multicopter frame: each motor's number, position, output function, spin and motor test letter, with its mixer factors.",
+                "It reads AP_MotorsMatrix at the stable tag the result names and needs no linked vehicle; without `frame_class` it takes the linked vehicle's FRAME_CLASS and FRAME_TYPE.",
+                "A motor's position, spin, test letter or mixer factor is known from this result or the source, not from memory: motor order, propeller direction, a motor test, wiring outputs to motors, an asymmetric or custom frame, a Lua mixer.",
+                "With `motors` it takes the real geometry: arm lengths or x and y for some built-in motors, or every motor with its spin for a custom frame.",
+                "On that geometry it computes how much each command moves the other axes, each motor's share of hover thrust, and decoupled factors with their Lua lines.",
+                "`code` lists the source lines that define the layout and the mix.",
             ),
             "parameters": {
                 "type": "object",
@@ -731,11 +736,12 @@ fn tool_schema_static() -> Value {
         {
             "name": "param_doc",
             "description": doc!(
-                "The official description, range, units, and the meaning of each bit or value for exact parameter names.",
+                "The official description, range, units, and the meaning of each bit or value for exact parameter names, at the release the vehicle on the link runs, or the latest stable release with no vehicle; `firmware` in the result names it.",
                 "Pass `names`: one exact name, or a list of them, at most 40.",
                 "The result is text.",
-                "Each name is its own metadata section, after one metadata section with `count`.",
-                "`content` is that parameter's documentation when the metadata has it.",
+                "Each name is its own `parameter` section; several names come after one `call` section with their `count` and the lines they all share.",
+                "Its `text` is that parameter's documentation when the metadata has it.",
+                "`default` is the firmware's own value, and `default_from` says where it was read: the linked vehicle (exact for its board and firmware), or a fresh simulator of the release.",
             ),
             "parameters": {
                 "type": "object",
@@ -751,7 +757,8 @@ fn tool_schema_static() -> Value {
                             { "type": "array", "items": { "type": "string" } }
                         ]
                     },
-                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." }
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane and tailsitters. Required with no vehicle on the link: the call is refused without it. With a link, omit it to read for the linked vehicle." },
+                    "board": { "type": "string", "description": "A firmware target the question names, such as `MatekH743` or `StellarH7V2`, with no such board on the link: the result adds what that board's hardware definition sets for these names (`board_default`, `board_defines`). A board changes the default of some parameters, such as the battery monitor pins and scales." }
                 },
                 "required": ["names"]
             }
@@ -759,26 +766,25 @@ fn tool_schema_static() -> Value {
         {
             "name": "ardupilot_doc",
             "description": doc!(
-                "Search the official vehicle docs.",
+                "Search the official vehicle docs. They are not versioned: a page describes the current documentation, not the release on the board.",
                 "The first result starts at the paragraph that mentions the `query` and is at most 8000 characters.",
                 "`offset` continues that same page: pass `next_offset` from the previous result with the same `query`.",
                 "`query` is a few words.",
                 "The result is text.",
-                "`metadata` names the page, `offset`, and `next_offset`.",
-                "`content` is the page text.",
-                "An error or an unmatched query is metadata only.",
+                "A `page` section names the page, `offset`, and `next_offset`; its `text` is the page text.",
+                "An error or an unmatched query has an `error` line and no text.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "A few words, such as a flight-mode name, or a message text as the vehicle printed it. A query that matches no page title opens the page whose text has those words. Not a URL and not a file path." },
+                    "query": { "type": "string", "description": "Two to four words. A page is found by its title first: the name of a mode, a feature, a sensor, a board or a procedure as the docs title it, such as `Compass Calibration`, `Initial Tuning Flight`, `Non-GPS Navigation`; or one parameter name; or a message text as the vehicle printed it. A query that matches no page title opens the page whose text has those words, which can be a page that only mentions them: a question, a sentence or several topics in one query lands there. Not a URL and not a file path." },
                     "offset": { "type": "number", "description": doc!(
                         "Character index into this page.",
                         "Omit it to start at the matching paragraph.",
                         "0 is the beginning.",
                         "`next_offset` continues.",
                     ) },
-                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." }
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane and tailsitters. Required with no vehicle on the link: the call is refused without it. With a link, omit it to read for the linked vehicle." }
                 },
                 "required": ["query"]
             }
@@ -787,12 +793,11 @@ fn tool_schema_static() -> Value {
             "name": "web_fetch",
             "description": doc!(
                 "Read one public http or https page as Markdown.",
-                "Jina Reader returns the article, without the site menu.",
+                "A reader service returns the article, without the site menu; a site the reader cannot open is read directly, as the page text from its main part on.",
                 "Local and private addresses are refused.",
                 "The result is text.",
-                "`metadata` names the url.",
-                "`content` is the article, at most 8000 characters.",
-                "An error is metadata only; a page the site answers as missing (http 404) is an error.",
+                "An `article` section names the url; its `text` is the article, at most 8000 characters.",
+                "An error has an `error` line and no text; a page the site answers as missing (http 404) is an error.",
             ),
             "parameters": {
                 "type": "object",
@@ -805,14 +810,14 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "The ArduPilot source tree at the release the vehicle on the link runs, or the latest stable release with no vehicle; a file in ArduPlane, ArduCopter or Rover is at that vehicle's release. `firmware` in the result names it.",
                 "It shows how the code computes something; what a parameter or a mode does is in `param_doc` and `ardupilot_doc`.",
-                "Its arguments are four shell commands on that tree. One call is one of `find`, `ls`, or `cat`, with `grep` added to search what `cat` or `ls` names.",
+                "Its arguments are four shell commands on that tree. `grep` added to `ls` or `cat` searches what they name. `find` beside the others runs on its own, and its `listing` comes before their result.",
                 "`find` is `find -iname`: every file and folder whose name holds that text, anywhere in the tree or under the folder `in`, at most 60. `find: PitchController` gives `libraries/APM_Control/AP_PitchController.cpp`. A name no file or folder has, such as a function, comes back as the `grep` of that text.",
                 "`ls` is a folder, such as `libraries/AP_Motors/`, or a folder and a name with `*`, such as `libraries/AP_Motors/*.cpp`: the files, and the folders with a trailing `/`, without reading them.",
                 "`cat` is the files to read, at most 8. A path is one a previous result already named, or one `find` or `ls` listed, starting with `ArduCopter/`, `ArduPlane/`, `Rover/`, or `libraries/`. A guessed path is often not in the tree; a path that is not gives `same_name_elsewhere`, the files of that name in other folders.",
                 "`grep` is `grep -i` over the `cat` files, the files `ls` names, the folder `in` with its subfolders, or, with none of them, the whole source: one `path:line: text` per hit, at most 80. With `context`, each hit comes with that many lines around it. Without it, 3 hits or fewer in all come each with the whole function around it, up to 150 lines. `grep: Class::function(` finds where a function is defined, `grep: function(` where it is called. The first search over the whole source or a folder of folders waits up to a minute while that release's source downloads to this device, once.",
                 "`*` is any run of characters within one name, not across `/`, and case does not matter.",
                 "One file without `end_line` is read whole up to 600 lines; `next_line` continues a longer file. Several files share 500 lines unless `end_line` is given. A range shorter than 150 lines is widened to 150 lines around it. `start_line` and `end_line` are inclusive.",
-                "The result is text: `metadata` names the file, the tag, the line range, `next_line`, and `line_count`, and `content` is the file text. An error is metadata only. Several files are several of those sections after one metadata section with `count` and `remaining`.",
+                "The result is text: a `file` section names the file, the tag, the line range, `next_line`, and `line_count`, and its `text` is the file text. An error has an `error` line and no text. Several files are several `file` sections after one `call` section with `count`, `remaining`, and the lines they all share. `grep` gives a `search` section, `find` and a glob a `listing`.",
             ),
             "parameters": {
                 "type": "object",
@@ -823,7 +828,7 @@ fn tool_schema_static() -> Value {
                     "cat": { "type": "array", "items": { "type": "string" }, "description": "The repository paths to read, at most 8, such as `[\"ArduPlane/tailsitter.cpp\"]`." },
                     "grep": { "type": "string", "description": "Text to find, case-insensitive, `|` between alternatives, such as `output_to_pwm|thr_lin`, in the `cat` files, the files `ls` names, the folder `in`, or the whole source." },
                     "context": { "type": "number", "description": "With `grep`: lines shown before and after each hit, from 20 up to 40. Omit it for the hit lines only, or each hit's function when there are 3 hits or fewer." },
-                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane. Omit it for the vehicle on the link, or the last one seen." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane and tailsitters. Required with no vehicle on the link: the call is refused without it. With a link, omit it to read for the linked vehicle." },
                     "start_line": { "type": "number", "description": "With one `cat` file: the first line, inclusive. Defaults to 1." },
                     "end_line": { "type": "number", "description": "With `cat`: the last line, inclusive. Omit it to read one file whole, up to 600 lines." }
                 }
@@ -896,7 +901,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Show the vehicle profile form as a card: props and blades, battery cells, chemistry, per-cell voltages and capacity, ready-to-fly weight, span (plane wingspan or copter frame size), motors, and how it flies.",
                 "Pass `controller_key` from `vehicle_state` and `profile` with the facts the user already gave in this chat; the card fills the rest from the board.",
-                "This always stops the turn, including while safe mode is on.",
+                "This always stops the turn.",
                 "Nothing is stored until the user saves the card. The user can edit every field, and the note, before it is stored.",
                 "The saved profile comes back in `vehicle_state` as `vehicle_profile`.",
             ),
@@ -942,7 +947,7 @@ fn tool_schema_static() -> Value {
                 "Read one board from the database by `key` from `board_list`, also a board that is not on the link.",
                 "Returns its note, profile, the parameters saved the last time it was linked, and its logs on this computer (ids for the log tools).",
                 "Pass `prefix` or `glob` to limit the parameters, or `compare` true for only the parameters that differ from the board on the link.",
-                "Nothing is written. A change to the board on the link goes through `set_param`, `vehicle_comment`, or `profile_widget`.",
+                "Nothing is written. On the board on the link, its parameters change through `set_param`, its note through `vehicle_comment`, and its profile through `profile_widget`.",
             ),
             "parameters": {
                 "type": "object",
@@ -961,7 +966,7 @@ fn tool_schema_static() -> Value {
                 "Replace the local note on this vehicle.",
                 "Pass `controller_key` from `vehicle_state` and `comment`, the whole note.",
                 "It does not append.",
-                "This always stops the turn, including while safe mode is on.",
+                "This always stops the turn.",
                 "Nothing is stored until the user saves the card.",
                 "The user can edit the note on that card before it is stored.",
             ),
@@ -981,7 +986,7 @@ fn tool_schema_static() -> Value {
                 "`action` is `ports`, `prepare`, `start_bootloader`, or `status`.",
                 "`prepare`, `ports`, and `status` always run.",
                 "`start_bootloader` writes the image only when `confirmation` is the exact phrase from `prepare`, the vehicle is linked, and it is disarmed.",
-                "While safe mode is off, `start_bootloader` is stored as a card, this turn stops, and nothing is sent until the user approves it.",
+                "`start_bootloader` can wait for the user's card; then this turn stops and nothing is sent until the user approves it.",
                 "`start_bootloader` returns, directly or through the card, only after the upload ends: `state` is `written_verified` or `failed`, with `error` on failure.",
             ),
             "parameters": {
@@ -1044,7 +1049,7 @@ fn tool_schema_static() -> Value {
                 "Permanently erase every on-board DataFlash log.",
                 "This clears the log chip only and does not change parameters.",
                 "Requires `confirm: true`, a linked vehicle, and a fresh disarmed heartbeat.",
-                "While safe mode is off, this stores a card, this turn stops, and nothing is erased until the user approves it.",
+                "This can wait for the user's card; then this turn stops and nothing is erased until the user approves it.",
             ),
             "parameters": {
                 "type": "object",
@@ -1074,7 +1079,7 @@ fn tool_schema_static() -> Value {
                 "A full `url` is accepted instead.",
                 "If this url is already the live link, the result is `applied` with `already_linked: true` and the link was not opened again.",
                 "The result is `applied`, `rejected_by_user`, or `failed`, and includes `linked`, `detail`, `frame`, `mode`, and `armed`.",
-                "While safe mode is off, a card stops the turn only when the link is not already up.",
+                "A card can stop the turn only when the link is not already up.",
             ),
             "parameters": {
                 "type": "object",
@@ -1094,8 +1099,7 @@ fn tool_schema_static() -> Value {
             "name": "set_mode",
             "description": doc!(
                 "Set the flight mode by name.",
-                "Runs immediately only while safe mode is on.",
-                "Otherwise it stores a card, this turn stops, and the mode does not change.",
+                "It can wait for the user's card; then this turn stops and the mode does not change until the user approves it.",
             ),
             "parameters": {
                 "type": "object",
@@ -1110,8 +1114,7 @@ fn tool_schema_static() -> Value {
                 "Pass `changes` as a list of {`name`, `value`, `reason`}, or one `name`, `value`, and `reason`.",
                 "`failed` with `Disconnected` means nothing was written.",
                 "A write that would erase parameter storage or the internal flash is refused and nothing is sent.",
-                "While safe mode is on, the write is sent.",
-                "While safe mode is off, the turn stops until the user decides.",
+                "A write can wait for the user's card; then the turn stops until the user decides.",
                 "The result is `applied`, `rejected_by_user`, or `failed` with `error`.",
                 "`applied` includes `results` when a readback exists.",
             ),
@@ -1141,10 +1144,10 @@ fn tool_schema_static() -> Value {
             "name": "arm",
             "description": doc!(
                 "Arm the vehicle.",
-                "Runs immediately while safe mode is on or in SITL, verifying actual arming with the autopilot.",
+                "Verifies actual arming with the autopilot when it runs.",
                 "NOTE: On ArduPilot Copter, arming on the ground requires zero throttle. Call `rc_stick(preset: \"zero_throttle\")` before `arm` to prevent PreArm throttle rejection.",
                 "Returns `armed: true` when confirmed by the autopilot, or `armed: false` with `status_text` containing pre-arm failure reasons.",
-                "While safe mode is off, stores an approval card and waits for user confirmation.",
+                "It can wait for the user's card; then the turn stops until the user decides.",
             ),
             "parameters": { "type": "object", "properties": {} }
         },
@@ -1152,9 +1155,9 @@ fn tool_schema_static() -> Value {
             "name": "disarm",
             "description": doc!(
                 "Disarm the vehicle.",
-                "Runs immediately while safe mode is on or in SITL, verifying actual disarming with the autopilot.",
+                "Verifies actual disarming with the autopilot when it runs.",
                 "Returns `armed: false` when confirmed by the autopilot.",
-                "While safe mode is off, stores an approval card and waits for user confirmation.",
+                "It can wait for the user's card; then the turn stops until the user decides.",
             ),
             "parameters": { "type": "object", "properties": {} }
         },
@@ -1166,8 +1169,8 @@ fn tool_schema_static() -> Value {
                 "Supported commands: `NAV_TAKEOFF` (takeoff with `alt_m`), `NAV_LAND`, `NAV_RETURN_TO_LAUNCH`, `DO_REPOSITION`, `DO_SET_SERVO` (`servo`, `pwm`), `DO_CHANGE_SPEED` (`speed_mps`), `DO_VTOL_TRANSITION`, or numeric command IDs.",
                 "Timing: Commands in `commands` execute immediately in sequence without pauses.",
                 "If time is needed between actions (such as climbing to altitude after takeoff or settling), use the `wait` tool between commands.",
-                "While safe mode is off, an approval card stops the turn until the user approves it.",
-                "While safe mode is on or in SITL, commands run immediately and are recorded as applied cards.",
+                "It can wait for the user's card; then the turn stops until the user approves it.",
+                "A command that runs is recorded as an applied card.",
             ),
             "parameters": {
                 "type": "object",
@@ -1219,7 +1222,7 @@ fn tool_schema_static() -> Value {
                     },
                     "target_alt_m": {
                         "type": "number",
-                        "description": "Optional target altitude in meters. If set, wait finishes early when vehicle reaches or crosses this altitude."
+                        "description": "Optional target altitude in meters. If set, the wait finishes when the vehicle comes within 5 % of it (at least 0.3 m, at most 1 m) from the side it started on: `condition_met` with `alt_m` 9.5 for a target of 10 is that band, and `climb_mps` says whether it is still moving. A time that counts from the altitude itself starts when `climb_mps` is near zero."
                     },
                     "target_mode": {
                         "type": "string",
@@ -1237,8 +1240,8 @@ fn tool_schema_static() -> Value {
                 "Use `preset: \"neutral\"` or `throttle: 1500` to maintain altitude in LOITER/ALT_HOLD.",
                 "Use `preset: \"zero_throttle\"` or `throttle: 1000` to command zero throttle on the ground.",
                 "Use `preset: \"release\"` to clear stick override and return control to physical RC. While the override holds, RC_CHANNELS reports these values, not the receiver. On a disarmed vehicle the bridge releases it by itself after 10 seconds without a new stick command; in flight it holds until released.",
-                "While safe mode is off, an approval card stops the turn until the user approves it.",
-                "While safe mode is on or in SITL, stick changes run immediately and are recorded as applied cards.",
+                "It can wait for the user's card; then the turn stops until the user approves it.",
+                "A stick change that runs is recorded as an applied card.",
             ),
             "parameters": {
                 "type": "object",
@@ -1278,7 +1281,7 @@ fn tool_schema_static() -> Value {
                 "This drops the link and does not enter the firmware bootloader.",
                 "The turn waits until the link drops and a fresh heartbeat returns.",
                 "The result is `applied`, `rejected_by_user`, or `failed`.",
-                "While safe mode is off, a card stops the turn before the reboot is sent.",
+                "It can wait for the user's card; then the turn stops before the reboot is sent.",
             ),
             "parameters": { "type": "object", "properties": {} }
         },
@@ -1288,7 +1291,7 @@ fn tool_schema_static() -> Value {
                 "Drop the MAVLink link without rebooting the vehicle.",
                 "The turn waits until the link is down.",
                 "The result is `applied`, `rejected_by_user`, or `failed`.",
-                "While safe mode is off, a card stops the turn before the link is dropped.",
+                "It can wait for the user's card; then the turn stops before the link is dropped.",
             ),
             "parameters": { "type": "object", "properties": {} }
         },
@@ -1303,7 +1306,7 @@ fn tool_schema_static() -> Value {
                 "Plane only: `servos` (four surfaces, reverse, and free outputs), `airspeed` (no sensor, or leave the sensor that is already set), `airframe` (the surface layout picked from drawings, then QuadPlane on or off; the output functions follow the layout and are written with Write, a QuadPlane change with Save & reboot; each surface's direction is then checked on the Outputs step).",
                 "The radio wizards do not change the receiver port, `RCMAP_*`, the flight-mode switch, aux functions, or the failsafe. `modes` and the battery wizards do not change the failsafe or the thresholds.",
                 "Pass `title` and `description` in the user's language. The card shows the title, then why this run is needed.",
-                "The turn stops until the user finishes that wizard or cancels the card. Safe mode does not skip this and does not start the wizard.",
+                "The turn stops until the user finishes that wizard or cancels the card. This does not start the wizard.",
                 "The button only opens the window. The user presses every step inside it, including any step that spins a motor.",
                 "`completed` means they reached the end. `result.measures` holds the values that screen can read, such as offsets, fitness, idle, compensation, or the six flight modes. For `accel` it holds the new `INS_ACCOFFS_*` and `INS_ACCSCAL_*` and whether the board rebooted. For `compass` it lists each compass with ok or failed and its fitness. For `compass_orient` it holds `current` and `nearest` (`COMPASS_ORIENT` values with names), `nearest_deg`, the measured roll, pitch and yaw, and `custom` when the exact angles were saved (the board then rebooted). For `battery_sensor`, `frame` and `airframe` it holds the values (for `airframe` the `layout` and `Q_ENABLE`) and `written` and `rebooted`, which are 1 when the user saved. For `compass_mot` it holds `COMPASS_MOT_*`, `COMPASS_MOTCT` and the highest interference in percent. For `board_orientation` it holds `current` and `detected` (`AHRS_ORIENTATION` values with names) and the fit error of each pose in degrees; `detected` is null when no named orientation fits within about 18°, and `closest` is then the nearest; `written` and `rebooted` are 1 when the user saved it. For `motors` it lists the steps that ran, the outputs (`output:motor`), each direction answer, motors still waiting for a wire swap, and whether the board rebooted.",
                 "`cancelled` means they closed the window or rejected the card before the end. Measures may still show the current values.",
@@ -1371,8 +1374,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Create a Lua script or replace one that already exists.",
                 "Pass `name`, ending in `.lua`, the full `body`, and `reason`.",
-                "Nothing is written until the user approves the card in the chat. Safe mode does not skip the card.",
-                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+                "The result is `applied` or `failed`, or `hold` when the change waits for the user's card; after the card it is `applied`, `rejected_by_user`, or `failed`.",
                 "The vehicle keeps running the previous copy until `script_restart`.",
                 "Every string the script prints is English ASCII, including `gcs:send_text` and logger text.",
                 "The status log has no Cyrillic glyphs, so another language is drawn as broken characters.",
@@ -1393,8 +1395,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Delete one Lua script from the vehicle.",
                 "Pass `name` from `script_list`, and `reason`.",
-                "Nothing is deleted until the user approves the card in the chat. Safe mode does not skip the card.",
-                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+                "The result is `applied` or `failed`, or `hold` when the change waits for the user's card; after the card it is `applied`, `rejected_by_user`, or `failed`.",
             ),
             "parameters": {
                 "type": "object",
@@ -1410,9 +1411,8 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Reload Lua on the vehicle so it reads the scripts directory again.",
                 "Pass `reason`.",
-                "Nothing is sent until the user approves the card in the chat. Safe mode does not skip the card.",
+                "The result is `applied` or `failed`, or `hold` when the change waits for the user's card; after the card it is `applied`, `rejected_by_user`, or `failed`.",
                 "The first time `SCR_ENABLE` is turned on, reload is not enough: the engine starts at the next boot.",
-                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
             ),
             "parameters": {
                 "type": "object",
@@ -1457,8 +1457,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Create a text file on the vehicle or replace one that already exists.",
                 "Pass `path`, the full `body`, and `reason`.",
-                "Nothing is written until the user approves the card in the chat. Safe mode does not skip the card.",
-                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+                "The result is `applied` or `failed`, or `hold` when the change waits for the user's card; after the card it is `applied`, `rejected_by_user`, or `failed`.",
             ),
             "parameters": {
                 "type": "object",
@@ -1475,8 +1474,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Delete one file on the vehicle.",
                 "Pass `path` and `reason`.",
-                "Nothing is deleted until the user approves the card in the chat. Safe mode does not skip the card.",
-                "The result is `hold` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
+                "The result is `applied` or `failed`, or `hold` when the change waits for the user's card; after the card it is `applied`, `rejected_by_user`, or `failed`.",
             ),
             "parameters": {
                 "type": "object",
@@ -1511,10 +1509,9 @@ fn tool_schema_static() -> Value {
         {
             "name": "mission_edit",
             "description": doc!(
-                "Change the mission on the connected vehicle. It reads the board's mission, builds the new one, and holds it for the user.",
-                "Nothing is uploaded until the user approves the card in the chat. Safe mode does not skip the card.",
-                "The result is `hold` with a `summary` until that decision, then `applied`, `rejected_by_user`, or `failed`.",
-                "After an approved upload the `mission` tab loads the board's mission into its editor.",
+                "Change the mission on the connected vehicle. It reads the board's mission, builds the new one, and uploads it.",
+                "The result, with a `summary`, is `applied` or `failed`, or `hold` when the change waits for the user's card; after the card it is `applied`, `rejected_by_user`, or `failed`.",
+                "After an upload the `mission` tab loads the board's mission into its editor.",
                 "`op` `splines` turns plain waypoints into `MAV_CMD_NAV_SPLINE_WAYPOINT`, keeping place, altitude and hold time. ArduCopter only: ArduPlane and Rover do not fly spline waypoints. `seqs` limits it to those items; omit it for every waypoint. Takeoff, loiters, landings and actions stay as they are.",
                 "`op` `move_to_home` moves the whole mission so its start, the first place it flies to, lands on the vehicle's home now. Every place keeps its distance and bearing from the start, so the shape stays the same. A takeoff with a place is put at home. Altitudes stay as they are. A mission with an altitude above sea level is refused: at another place it would not keep its height above the ground. It needs a home position. `change` on the result says which item is the start, from where to where, and how far everything moved.",
                 "`op` `replace` uploads `items` as the whole new mission. It builds a mission from nothing or makes any other edit; to change a mission, read it first and keep what was not asked to change. Item 0 is home: `waypoint`. The tool writes the vehicle's home there when it has one. ArduPilot keeps its own home and does not take it from the upload.",

@@ -4,6 +4,8 @@
 struct SeenParam {
     value: f64,
     live: bool,
+    /// The firmware's default on this board, from the parameter file of the live link.
+    default: Option<f64>,
 }
 
 struct ParamBook {
@@ -45,11 +47,11 @@ fn param_book(sample: &Sample) -> ParamBook {
         frame = cache.frame;
         board_name = cache.board_name;
         for (name, value) in cache.params {
-            values.insert(name, SeenParam { value, live: false });
+            values.insert(name, SeenParam { value, live: false, default: None });
         }
     }
     for (name, value) in &sample.params {
-        values.insert(name.clone(), SeenParam { value: *value, live: true });
+        values.insert(name.clone(), SeenParam { value: *value, live: true, default: sample.param_defaults.get(name).copied() });
     }
     if !sample.frame.is_empty() {
         frame = sample.frame.clone();
@@ -69,18 +71,24 @@ fn unlinked_params(sample: &Sample) -> Option<Value> {
     Some(json!({
         "linked": false,
         "params": {},
-        "note": "No vehicle is on the link, so nothing was read. The boards linked before, with their saved parameters, are in `board_list`; `board_summary` with a board's `key` reads its saved parameters. A saved board is the vehicle in the question only when the user said which one it is.",
+        "note": "No vehicle is on the link, so nothing was read; no other read of the vehicle returns more until one is linked. The boards linked before, with their saved parameters, are in `board_list`; `board_summary` with a board's `key` reads its saved parameters. A saved board is the vehicle in the question only when the user said which one it is.",
     }))
 }
 
 fn param_rows(book: &ParamBook, names: &[String]) -> Value {
     let params: Vec<_> = names.iter().map(|pname| match book.values.get(pname) {
-        Some(seen) => json!({
-            "name": pname,
-            "value": seen.value,
-            "known": true,
-            "source": if seen.live { "live" } else { "cached" },
-        }),
+        Some(seen) => {
+            let mut row = json!({
+                "name": pname,
+                "value": seen.value,
+                "known": true,
+                "source": if seen.live { "live" } else { "cached" },
+            });
+            if let Some(default) = seen.default {
+                row["default"] = json!(default);
+            }
+            row
+        }
         None => json!({ "name": pname, "known": false, "note": "This spelling is not in the live link or the saved set." }),
     }).collect();
     json!({
@@ -89,8 +97,13 @@ fn param_rows(book: &ParamBook, names: &[String]) -> Value {
         "frame": book.frame,
         "board": book.board_name,
         "params": params,
-        "note": "`known: false` means that spelling is not on this vehicle. `source: live` is the link. `source: cached` is the last saved set.",
+        "note": "`known: false` means that spelling is not on this vehicle. `source: live` is the link. `source: cached` is the last saved set. `default` is what this firmware on this board holds before anyone changes it, read from the vehicle; a value that differs from it is a setting someone made. A row without it came from a vehicle that does not report defaults.",
     })
+}
+
+/// A value that differs from its default by more than the rounding of a float parameter.
+fn off_default(value: f64, default: f64) -> bool {
+    (value - default).abs() > 1e-6 * default.abs().max(1.0)
 }
 
 struct MavCmdSpec {
@@ -509,28 +522,41 @@ fn wait_tool(args: &Value, c: &Connection, chat: &str) -> Value {
     Value::Object(out)
 }
 
-fn state_texts(state: &Value) -> Vec<String> {
-    state.get("texts").and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
-        .unwrap_or_default()
+/// The status lines of a `/state` read, newest first, and how many the link has received (`texts_seen`).
+pub(crate) struct Texts {
+    pub(crate) lines: Vec<String>,
+    pub(crate) seen: Option<u64>,
+}
+
+fn state_texts(state: &Value) -> Texts {
+    Texts {
+        lines: state.get("texts").and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default(),
+        seen: state.get("texts_seen").and_then(Value::as_u64),
+    }
 }
 
 /// The status lines (newest first) that arrived after `before` was read, at most `max`:
 /// a tool reports what its own action caused, not the lines the model has already seen.
-pub(crate) fn new_lines(before: &[String], now: &[String], max: usize) -> Vec<String> {
-    let fresh = if before.is_empty() {
-        now.len()
-    } else {
-        (0..now.len())
+pub(crate) fn new_lines(before: &Texts, now: &Texts, max: usize) -> Vec<String> {
+    let lines = &now.lines;
+    let fresh = match (before.seen, now.seen) {
+        // The link counts its lines: the difference is what arrived, however alike the lines are.
+        // A count lower than before is a new link, whose lines are all new.
+        (Some(was), Some(is)) if is >= was => ((is - was) as usize).min(lines.len()),
+        (Some(_), Some(_)) => lines.len(),
+        _ if before.lines.is_empty() => lines.len(),
+        _ => (0..lines.len())
             .find(|&i| {
-                let k = before.len().min(now.len() - i).min(3);
-                now[i..i + k] == before[..k]
+                let k = before.lines.len().min(lines.len() - i).min(3);
+                lines[i..i + k] == before.lines[..k]
             })
-            .unwrap_or(now.len())
+            .unwrap_or(lines.len()),
     };
     // The same line again and again (a PreArm repeated each second) says it once.
     let mut out: Vec<String> = Vec::new();
-    for line in &now[..fresh] {
+    for line in &lines[..fresh] {
         if !out.contains(line) {
             out.push(line.clone());
         }
@@ -990,7 +1016,7 @@ fn run_tool(
             let live = bridge_get("/state", 2);
             let fresh = live.get("linked").is_some();
             let num = |key: &str, old: Value| if fresh { round2(live.get(key)) } else { round2(Some(&old)) };
-            let texts = if fresh { state_texts(&live) } else { sample.texts.clone() };
+            let texts = if fresh { state_texts(&live).lines } else { sample.texts.clone() };
             let mut out = json!({
                 "linked": if fresh { live["linked"].as_bool().unwrap_or(false) } else { sample.ok },
                 "detail": sample.detail,
@@ -1048,11 +1074,13 @@ fn run_tool(
             let book = param_book(sample);
             let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let prefix = args["prefix"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+            let only_changed = args["off_default"].as_bool().unwrap_or(false);
             let mut rows: Vec<_> = book.values.iter()
                 .filter(|(k, _)| match glob {
                     Some(pattern) => crate::http::glob_match(pattern, k),
                     None => k.to_ascii_uppercase().starts_with(&prefix),
                 })
+                .filter(|(_, seen)| !only_changed || seen.default.is_some_and(|default| off_default(seen.value, default)))
                 .collect();
             rows.sort_by(|a, b| a.0.cmp(b.0));
             let total = rows.len();
@@ -1062,14 +1090,23 @@ fn run_tool(
             let cached: Vec<&String> = rows.iter().filter(|(_, seen)| !seen.live).map(|(k, _)| *k).collect();
             let source = if cached.is_empty() { "live" } else if cached.len() == rows.len() { "cached" } else { "mixed" };
             let params: serde_json::Map<String, Value> = rows.iter().map(|(k, seen)| ((*k).clone(), json!(seen.value))).collect();
+            // The defaults of the listed names that are not at their default: the settings someone made on this board.
+            let changed: serde_json::Map<String, Value> = rows.iter()
+                .filter_map(|(k, seen)| seen.default.filter(|default| off_default(seen.value, *default)).map(|default| ((*k).clone(), json!(default))))
+                .collect();
+            let defaults_known = rows.iter().any(|(_, seen)| seen.default.is_some());
             let mut out = json!({
                 "linked": book.linked,
                 "frame": book.frame,
                 "count": total,
                 "source": source,
                 "params": params,
-                "note": "`source: live` is the link. `source: cached` is the last saved set, saved at `saved_at`. `mixed` lists the cached names in `cached`.",
+                "note": "`source: live` is the link. `source: cached` is the last saved set, saved at `saved_at`. `mixed` lists the cached names in `cached`. `defaults_known` true: the vehicle reported its defaults, `off_default` holds the default of each listed name whose value differs from it, and every other listed name is at its default. Sensor ids and calibration values are in it too: a board writes them itself.",
             });
+            out["defaults_known"] = json!(defaults_known);
+            if defaults_known {
+                out["off_default"] = json!(changed);
+            }
             if source != "live" {
                 out["saved_at"] = json!(book.saved_at);
             }
@@ -1118,19 +1155,23 @@ fn run_tool(
         "show_live" => show_live(args, sample),
         "live_fields" => live_fields(args),
         "live_buffer" => live_buffer(args),
+        "param_doc" | "ardupilot_doc" | "source_browser" if vehicle_unnamed(args, sample).is_some() => vehicle_unnamed(args, sample).unwrap_or(Value::Null),
         "param_doc" => {
             sync_board_firmware(sample);
             let names = param_names(args);
             if names.is_empty() {
-                json!("<metadata>\nok: false\nerror: Pass names: one exact parameter name, or a list of them, at most 40.\n</metadata>\n")
+                json!("<call>\nerror: Pass names: one exact parameter name, or a list of them, at most 40.\n</call>\n")
             } else {
                 let blocks: Vec<String> = names.iter().map(|name| {
-                    crate::research::param_doc(&doc_frame(args, sample), name).as_str().unwrap_or("").to_string()
+                    let live = sample.param_defaults.get(&name.trim().to_ascii_uppercase()).filter(|_| sample.ok && args["vehicle"].is_null()).map(|value| (*value, sample.board_name.as_str()));
+                    crate::research::param_doc(&doc_frame(args, sample), name, live, args["board"].as_str()).as_str().unwrap_or("").to_string()
                 }).collect();
-                let mut text = format!("<metadata>\nok: true\ncount: {}\n</metadata>\n", blocks.len());
-                for block in blocks {
-                    text.push_str(&block);
-                }
+                // What every name shares (the note, the release read) is given once, in the `call` head.
+                let text = if blocks.len() == 1 {
+                    blocks[0].clone()
+                } else {
+                    crate::research::join_sections(&[("count".to_string(), blocks.len().to_string())], &blocks)
+                };
                 json!(text)
             }
         },
@@ -1506,10 +1547,10 @@ fn run_tool(
             }
             bridge_get(&format!("/scripts/file?name={}", url_query(name)), 20)
         }
-        "script_write" | "script_delete" | "script_restart" => script_change_tool(name, args, c, chat),
+        "script_write" | "script_delete" | "script_restart" => script_change_tool(name, args, sample, c, chat),
         "file_list" => bridge_get(&format!("/files?path={}", url_query(args["path"].as_str().unwrap_or("/"))), 25),
         "file_read" => file_read_tool(args),
-        "file_write" | "file_delete" => file_change_tool(name, args, c, chat),
+        "file_write" | "file_delete" => file_change_tool(name, args, sample, c, chat),
         "crash_dump" => crate::crashdump::tool(),
         "mission_read" => mission_read_tool(sample),
         "mission_edit" => mission_edit_tool(args, sample, c, chat),
@@ -1706,7 +1747,7 @@ fn board_summary_tool(args: &Value, sample: &Sample) -> Value {
         "truncated": total > 2_000,
         "params": rows,
         "logs": logs,
-        "note": "`params` are the values saved when this board was last linked, not live values; `params_source: cloud` means they were saved on another device and came through the user's account. With `compare`, each row has `saved` (this board) and `linked` (the board on the link now); null means that board has no such parameter. With no board on the link, `linked` is the last saved set of the link. `logs` are the newest 20 on this computer; `id` goes to the log tools. A change to the board on the link goes through `set_param`, `vehicle_comment`, or `profile_widget`, each with its own confirmation.",
+        "note": "`params` are the values saved when this board was last linked, not live values; `params_source: cloud` means they were saved on another device and came through the user's account. With `compare`, each row has `saved` (this board) and `linked` (the board on the link now); null means that board has no such parameter. With no board on the link, `linked` is the last saved set of the link. `logs` are the newest 20 on this computer; `id` goes to the log tools. A change to the board on the link goes through `set_param`, `vehicle_comment`, or `profile_widget`.",
     })
 }
 
@@ -1728,7 +1769,7 @@ fn log_params_tool(args: &Value, file: &str) -> Value {
         return json!({ "ok": false, "error": "file is required. file is an id from list_logs, or local.id from vehicle_logs." });
     }
     let names = arg_strings(args, "names", "name", 40);
-    crate::dflog::log_params(file, &names)
+    crate::dflog::log_params(file, &names, args["off_default"].as_bool().unwrap_or(false))
 }
 
 fn with_log_hash(file: &str, mut value: Value) -> Value {
@@ -2132,6 +2173,15 @@ fn suggestions(args: &Value) -> Value {
 
 /// The vehicle type the docs, parameter metadata and source tools read for: the `vehicle` the call names, or the
 /// vehicle on the link (the last one seen with no link). A question about a plane with no plane linked names it.
+/// With no vehicle on the link, the docs, parameter metadata and source tools need the type named: the last vehicle
+/// linked is not what the question is about.
+fn vehicle_unnamed(args: &Value, sample: &Sample) -> Option<Value> {
+    if sample.ok || matches!(args["vehicle"].as_str(), Some("copter" | "plane" | "rover")) {
+        return None;
+    }
+    Some(json!("<call>\nerror: No vehicle is linked, so the call names the vehicle type the question is about: pass `vehicle` as copter, plane or rover (plane covers QuadPlane and tailsitters).\n</call>\n"))
+}
+
 fn doc_frame(args: &Value, sample: &Sample) -> String {
     match args["vehicle"].as_str() {
         Some(kind @ ("copter" | "plane" | "rover")) => kind.to_string(),

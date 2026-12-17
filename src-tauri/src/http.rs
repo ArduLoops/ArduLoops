@@ -2076,6 +2076,7 @@ fn state_view(s: &Sample) -> serde_json::Value {
         "ok": s.ok,
         "heartbeat_at": s.heartbeat_at,
         "rebooting": s.rebooting,
+        "params_complete": s.param_count > 0 && s.param_indices.len() >= s.param_count as usize,
         "reboot_needed": s.reboot_needed,
         "reboot_back_at": crate::link::reboot_back_at(),
         "telemetry": s.telemetry,
@@ -2122,6 +2123,7 @@ fn state_view(s: &Sample) -> serde_json::Value {
         "groundspeed": s.gspd,
         "heading": s.hdg,
         "texts": s.texts.iter().take(64).collect::<Vec<_>>(),
+        "texts_seen": s.texts_seen,
     })
 }
 

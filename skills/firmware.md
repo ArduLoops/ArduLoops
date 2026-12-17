@@ -10,7 +10,7 @@ tools: firmware_catalog, firmware_build, firmware_library, firmware_flash
 - `firmware_catalog` — custom.ardupilot.org: vehicles, versions, boards, features, and the standard images.
 - `firmware_build` — a custom build on the official build service. `plan` starts from catalog defaults or a given `features` list and applies `enable` and `disable`. `submit` queues it; its result is the finished state. `download` stores the image on this computer and does not flash it.
 - `firmware_library` — images on this computer for the linked controller's board (`other_boards` counts the ones left out), the `running` image and its features, and `controller.comment`.
-- `firmware_flash` — writes a downloaded image over USB. `start_bootloader` needs the exact phrase from `prepare` and a linked, disarmed vehicle; with safe mode off it waits for the user's card. Its result comes after the upload ends: `written_verified` or `failed`.
+- `firmware_flash` — writes a downloaded image over USB. `start_bootloader` needs the exact phrase from `prepare` and a linked, disarmed vehicle. Its result comes after the upload ends: `written_verified` or `failed`.
 - An id is one a tool returned in this conversation.
 
 ## Out of reach

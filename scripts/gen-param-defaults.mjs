@@ -4,7 +4,8 @@
 //
 // Needs the dev bridge (`npm run dev`). It starts SITL with a wiped EEPROM and no stand init, reads the parameters,
 // and stops it. Keys that describe the simulator or its hardware are left out: SIM_*, STAT_*, sensor ids, and the
-// frame keys the model sets on a fresh EEPROM.
+// frame keys the model sets on a fresh EEPROM, every key of the SITL base file the simulator starts with (its value is
+// the simulator's, not the firmware default), and the relay keys, which the SITL board presets.
 //
 //   node scripts/gen-param-defaults.mjs
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -19,7 +20,7 @@ const RUNS = [
   { vehicle: "copter", model: "x" },
   { vehicle: "plane", model: "plane" },
 ];
-const SKIP = [/^SIM_/, /^STAT_/, /^FORMAT_VERSION$/, /_DEV_?ID\d*$/, /_ID\d*$/, /^SYSID_SW_/, /^LOG_LASTFILE$/];
+const SKIP = [/^SIM_/, /^STAT_/, /^FORMAT_VERSION$/, /_DEV_?ID\d*$/, /_ID\d*$/, /^SYSID_SW_/, /^LOG_LASTFILE$/, /^RELAY\d*_/];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function get(path) {
@@ -60,7 +61,8 @@ async function readDefaults({ vehicle, model }) {
   }
   await tool("sitl_stop", { reason: "parameter defaults read" });
   if (stable < 5) throw new Error(`${vehicle}: the parameter list did not settle (${last})`);
-  const frameKeys = new Set(Object.keys(catalog.models.find((m) => m.vehicle === vehicle && m.id === model)?.params || {}));
+  const picked = catalog.models.find((m) => m.vehicle === vehicle && m.id === model);
+  const frameKeys = new Set([...Object.keys(picked?.params || {}), ...Object.keys(catalog.base?.[picked?.base] || {})]);
   const out = {};
   for (const [k, v] of Object.entries(params).sort(([a], [b]) => a.localeCompare(b))) {
     if (frameKeys.has(k) || SKIP.some((re) => re.test(k))) continue;

@@ -8,7 +8,7 @@ tools:
 ## Facts
 
 - After an update, the firmware copies the value of an old parameter into its new name on the first boot, scaled as the table below says. The old name is then gone. A doc page, a forum post or a parameter file written for an older release still uses the old name and the old unit.
-- `param_doc` gives the name, the unit and the range on the firmware it names. An old name is `known: false` there.
+- `param_doc` gives the name, the unit and the range on the firmware it names. An old name is `known: false` there, or `known: true` with `renamed_to` when the release keeps it to carry an old value over.
 - A value from a source that used an old name is in the old unit. On the new name it is the old value times the factor in the table: `ATC_ACCEL_R_MAX` 110000 (cdeg/s²) is `ATC_ACC_R_MAX` 1100 (deg/s²).
 - `ARMING_CHECK` became `ARMING_SKIPCHK` in 4.7, and the meaning is inverted. `ARMING_CHECK` is a mask of checks to run (1 is all, 0 is none). `ARMING_SKIPCHK` is a mask of checks to skip (0 skips none, -1 skips all). A check keeps its bit number: bit 3 is GPS lock in both. Converted in `libraries/AP_Arming/AP_Arming.cpp`, `AP_Arming::init`.
 - The per-receiver GPS parameters took the receiver number in 4.6: `GPS_TYPE` and `GPS_TYPE2` became `GPS1_TYPE` and `GPS2_TYPE`, and the other per-receiver names moved the same way, such as `GPS_GNSS_MODE` to `GPS1_GNSS_MODE` and `GPS_RATE_MS` to `GPS1_RATE_MS`, with the same values. Converted in `libraries/AP_GPS/AP_GPS.cpp`.

@@ -333,11 +333,11 @@ fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier
                 let frame = if cache.frame.is_empty() { "vehicle".to_string() } else { cache.frame.clone() };
                 let uid = if cache.boot_uid.is_empty() { String::new() } else { format!(" uid {}", cache.boot_uid) };
                 format!(
-                    "No vehicle is linked. A saved parameter set from {board} {frame}{uid} is available through get_param and list_params (source cached, saved at unix {}). It is not a live reading. A change needs a link. Connect with the url a tool in this conversation already returned. Do not ask the user to type that port or address again. Ask only when no tool result has a url.",
+                    "No vehicle is linked, so a tool that reads the vehicle reads nothing until one is linked. A tool whose description requires `vehicle` with no vehicle on the link refuses a call without it. A question that does not say the vehicle type, where the answer differs between types, is a question to the user. A parameter set saved from {board} {frame}{uid} (at unix {}) is in `board_list` and `board_summary`. A change needs a link.",
                     cache.saved_at
                 )
             }
-            _ => "No vehicle is linked, and no parameter set has been saved. A change needs a link. Connect with the url a tool in this conversation already returned. Do not ask the user to type that port or address again. Ask only when no tool result has a url.".to_string(),
+            _ => "No vehicle is linked, and no parameter set has been saved, so a tool that reads the vehicle reads nothing until one is linked. A tool whose description requires `vehicle` with no vehicle on the link refuses a call without it. A question that does not say the vehicle type, where the answer differs between types, is a question to the user. A change needs a link.".to_string(),
         }
     } else {
         let frame = if sample.frame.is_empty() { "unknown" } else { sample.frame.as_str() };
@@ -363,16 +363,16 @@ fn user_preferences(detailed: bool) -> String {
     let text = if detailed {
         format!("{scope} The user chose detailed replies in Options. The reply holds it all: the answer and what it rests on, the explanation and the reasoning, the causes and how to tell them apart, and the other ways with when each fits. It has no set length. `suggest_next` buttons offer what the user can do next.")
     } else {
-        format!("{scope} The user chose short replies in Options, so the reply is short and to the point: the answer and what it rests on, usually within about 1500 characters, or about that much for each part of a question in several parts; a report takes a short paragraph or list per conclusion. Where several causes or ways fit, the reply gives them briefly, the most likely or the recommended one first. The explanation, the reasoning, how to tell the causes apart, the other ways in detail, background the question did not ask for, and deeper checks are `suggest_next` buttons the user can choose.")
+        format!("{scope} The user chose short replies in Options, so the reply is short and to the point: the answer and what it rests on, usually within about 1500 characters, or about that much for each part of a question in several parts; a report takes a short paragraph or list per conclusion. A question asked for a short answer, or one a sentence or two settle, gets that and not 1500 characters. Where several causes or ways fit, the reply gives them briefly, the most likely or the recommended one first. The explanation, the reasoning, how to tell the causes apart, the other ways in detail, background the question did not ask for, and deeper checks are `suggest_next` buttons the user can choose.")
     };
     xml_block("user_preferences", &xml_block("reply_format", &text))
 }
 
 fn safe_mode_clause(on: bool) -> &'static str {
     if on {
-        "Safe mode is on for this turn. The vehicle is a simulator (SITL) or the test bench checklist is confirmed. Every change to the connected vehicle starts without an approval card: set_param for any parameter name, set_mode, arm, disarm, reboot, erase_vehicle_logs, mav_command, rc_stick, firmware_flash start_bootloader, connect, and disconnect. Applied changes are automatically recorded and shown in the chat as applied proposal cards. If no vehicle is linked, connect with the url already returned before the change. Do not ask the user to type that port again. connect, disconnect, and reboot then wait until the link matches that action. The user can reject that wait. applied means the link matched. rejected_by_user means the user rejected the card or the wait. failed means it did not happen, and error says why. This is not a flight validation. Say when the vehicle is armed. Do not refuse an action only because it is armed. wizard_widget always stops the turn until the user finishes or cancels, including while safe mode is on. It does not start the calibration. vehicle_comment and profile_widget always stop the turn until the user saves or rejects the card, including while safe mode is on. The user can edit that card. Nothing is stored until they save it."
+        "Safe mode is on for this turn. The vehicle is a simulator (SITL) or the test bench checklist is confirmed. Every change to the connected vehicle runs at once, without an approval card, and is shown in the chat as an applied card. An applied change is not a flight validation. Say when the vehicle is armed. Do not refuse an action only because it is armed."
     } else {
-        "Safe mode is off. Changes to the connected vehicle do not run until the user approves a card. That includes set_param, set_mode, arm, disarm, reboot, connect, disconnect, erase_vehicle_logs, mav_command, rc_stick, and firmware_flash start_bootloader. If no vehicle is linked, connect with the url already returned before the change. Do not ask the user to type that port again. Call the tool anyway once the link is up. The turn stops until the user decides. connect, disconnect, and reboot then wait until the link matches that action, and the user can reject that wait. The tool result is applied, with results when there are any, rejected_by_user, or failed with error. Reads, log download, catalog, library, firmware prepare, ports, status, and wait still run immediately. wizard_widget always stops the turn until the user finishes or cancels. It does not start the calibration. vehicle_comment and profile_widget always stop the turn until the user saves or rejects the card. The user can edit that card. Nothing is stored until they save it."
+        "Safe mode is off. Every change to the connected vehicle waits for the user's card, and the turn stops until the user decides. A read runs at once."
     }
 }
 
@@ -597,6 +597,8 @@ fn leaked_call(name: &str, args: Value, index: usize) -> genai::chat::ToolCall {
 }
 
 fn take_leaked_calls(text: &str) -> (String, Vec<genai::chat::ToolCall>) {
+    // Gemini writes a call as text in two spellings: `tool:default_api:name{…}` and `call:default_api:name{…}`.
+    let text: &str = &text.replace("call:default_api:", "tool:default_api:");
     let mut calls = Vec::new();
     let mut out = String::new();
     let mut rest = text;
@@ -671,10 +673,10 @@ fn strip_tool_fences(text: &str) -> String {
 
 fn unfinished_leak(tail: &str) -> bool {
     let t = tail.trim_start();
-    if t.starts_with("tool:default_api:") || t.starts_with("print(default_api") || t.starts_with("```tool") {
+    if t.starts_with("tool:default_api:") || t.starts_with("call:default_api:") || t.starts_with("print(default_api") || t.starts_with("```tool") {
         return true;
     }
-    const MARKS: &[&str] = &["tool:default_api:", "print(default_api.", "```tool_code"];
+    const MARKS: &[&str] = &["tool:default_api:", "call:default_api:", "print(default_api.", "```tool_code"];
     t.len() >= 8 && MARKS.iter().any(|mark| mark.starts_with(t))
 }
 
@@ -702,13 +704,38 @@ fn apply_leaked_tools(turn: &mut ProviderTurn) {
 /// Streams carry tool arguments as JSON text, and a cut stream leaves that text
 /// incomplete. Every provider accepts tool arguments back only as an object.
 fn tool_args(value: Value) -> Value {
-    match value {
+    let args = match value {
         Value::Object(_) => value,
         Value::String(text) => match serde_json::from_str::<Value>(&text) {
             Ok(Value::Object(map)) => Value::Object(map),
             _ => json!({}),
         },
         _ => json!({}),
+    };
+    unquoted_keys(args)
+}
+
+/// A model can send a key with its quotes inside it (`"\"cat\""`): no tool knows that name, and the call is
+/// refused. The quotes are dropped, at every level, so the call runs and the history the model rereads is clean.
+fn unquoted_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, item)| {
+                    let trimmed = key.trim();
+                    let bare = trimmed
+                        .strip_prefix('"')
+                        .and_then(|k| k.strip_suffix('"'))
+                        .or_else(|| trimmed.strip_prefix("\\\"").and_then(|k| k.strip_suffix("\\\"")))
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or(key);
+                    (bare, unquoted_keys(item))
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(unquoted_keys).collect()),
+        other => other,
     }
 }
 

@@ -439,26 +439,24 @@ pub fn filter_review_bytes(
         phase_delay_at_30hz_ms: ((plan_result(&rec, &rec_centres, sample_hz, &spectrum).phase_delay_at_30hz_ms + other_delay_ms) * 10.0).round() / 10.0,
     };
 
+    // Every value of the recommended setting, the unchanged ones too: a measured result always
+    // proposes, and an empty proposal is left for a log that could not be measured.
     let mut proposed = serde_json::Map::new();
-    let mut put = |name: &str, now: f64, next: f64, always: bool| {
-        if always || (now - next).abs() > 1e-6 {
-            proposed.insert(name.to_string(), json!(next));
-        }
+    let mut needs_update = false;
+    let mut put = |name: &str, now: f64, next: f64| {
+        needs_update |= (now - next).abs() > 1e-6;
+        proposed.insert(name.to_string(), json!(next));
     };
-    // A disabled notch hides its other parameters (AP_PARAM_FLAG_ENABLE), so the log has only the
-    // defaults: turning it on, every value is written.
-    let all = !cur.enable;
-    put("INS_HNTCH_ENABLE", if cur.enable { 1.0 } else { 0.0 }, 1.0, false);
-    put("INS_HNTCH_MODE", cur.mode as f64, rec.mode as f64, all);
-    put("INS_HNTCH_FREQ", cur.freq, rec.freq, all);
-    put("INS_HNTCH_BW", cur.bw, rec.bw, all);
-    put("INS_HNTCH_HMNCS", cur.hmncs as f64, rec.hmncs as f64, all);
-    put("INS_HNTCH_OPTS", cur.opts as f64, rec.opts as f64, all);
-    put("INS_GYRO_FILTER", cur.lpf, rec.lpf, false);
+    put("INS_HNTCH_ENABLE", if cur.enable { 1.0 } else { 0.0 }, 1.0);
+    put("INS_HNTCH_MODE", cur.mode as f64, rec.mode as f64);
+    put("INS_HNTCH_FREQ", cur.freq, rec.freq);
+    put("INS_HNTCH_BW", cur.bw, rec.bw);
+    put("INS_HNTCH_HMNCS", cur.hmncs as f64, rec.hmncs as f64);
+    put("INS_HNTCH_OPTS", cur.opts as f64, rec.opts as f64);
+    put("INS_GYRO_FILTER", cur.lpf, rec.lpf);
     if rec.mode != 0 {
-        put("INS_HNTCH_REF", cur.reference, rec.reference, all);
+        put("INS_HNTCH_REF", cur.reference, rec.reference);
     }
-    let needs_update = !proposed.is_empty();
 
     let measured = post_view.map(|view| json!({
         "attenuation_db": view["attenuation_db"],
@@ -525,7 +523,7 @@ pub fn filter_review_bytes(
             "harmonics: each multiple of the motor line in the pre-filter spectrum, level_db against the fundamental, and notched when a harmonic of an enabled notch sits on it; a harmonic that is not notched reaches the controller through the gyro low-pass only. ",
             "other_notches lists the enabled second to fourth notches (INS_HNTC2_ to INS_HNTC4_). They are in every simulation as they are on the vehicle; proposed_params changes the first notch only. ",
             "motor_hz is each motor's median ESC RPM / 60; motor_spread_hz is the gap between the fastest and slowest. One notch at their average leaves the edges of the peak; Multi-Source (INS_HNTCH_OPTS bit 1) puts one notch on each motor and needs the ESC RPM source. ",
-            "proposed_params lists only values that change. Of the settings that leave no more simulated noise after all filters than the current ones, it is the one with the least delay at 30 Hz: it may notch harmonics louder than -30 dB, turn on Multi-Source, and raise INS_GYRO_FILTER. Empty means the current settings already are that. ",
+            "proposed_params is the whole recommended setting, each value against current_params; needs_update is true when one of them differs. Of the settings that leave no more simulated noise after all filters than the current ones, it is the one with the least delay at 30 Hz: it may notch harmonics louder than -30 dB, turn on Multi-Source, and raise INS_GYRO_FILTER. Values equal to current_params mean the current setting already is that. ",
             "attenuation_db is the noise above 20 Hz removed by all filters together, simulated batch by batch with the notch where it tracked at that moment, as WebTools FilterReview does; phase_delay_ms is their delay at 30 Hz, the lag the rate loop sees. ",
             "measured_post_filter is the post-filter batch capture, measured not simulated: attenuation of the motor line and of each harmonic between the raw and the filtered gyro. ",
             "A simulation uses one log; the next flight's spectrum is what confirms a change."

@@ -299,7 +299,7 @@ fn file_read_tool(args: &Value) -> Value {
     res
 }
 
-fn file_change_tool(name: &str, args: &Value, c: &Connection, chat: &str) -> Value {
+fn file_change_tool(name: &str, args: &Value, sample: &Sample, c: &Connection, chat: &str) -> Value {
     let path = match crate::link::file_path_ok(args["path"].as_str().unwrap_or("")) {
         Ok(path) if !path.is_empty() && path != "/" => path,
         Ok(_) => return json!({ "ok": false, "error": "path is required" }),
@@ -321,20 +321,37 @@ fn file_change_tool(name: &str, args: &Value, c: &Connection, chat: &str) -> Val
         _ => return json!({ "ok": false, "error": "Unknown file action" }),
     };
     let payload = json!({ "op": op, "path": path, "body": body }).to_string();
-    let mut held = hold_change(c, chat, "file", &path, None, body.len() as f64, &reason, &payload);
-    if let Some(obj) = held.as_object_mut() {
-        obj.insert("note".into(), json!("Nothing was sent. The user approves or rejects the card in the chat."));
+    let mut result = apply_or_hold(c, sample, chat, "file", &path, None, body.len() as f64, &reason, &payload);
+    if is_held(&result) {
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("note".into(), json!("Nothing was sent. The user approves or rejects the card in the chat."));
+        }
     }
-    held
+    result
 }
 
-fn script_change_tool(name: &str, args: &Value, _c: &Connection, chat: &str) -> Value {
+fn script_change_tool(name: &str, args: &Value, sample: &Sample, c: &Connection, chat: &str) -> Value {
     let op = match name {
         "script_write" => "write",
         "script_delete" => "delete",
         "script_restart" => "restart",
         _ => return json!({ "ok": false, "error": "Unknown script action" }),
     };
+    if safe_on_for(c, sample) {
+        let checked = script_request(
+            op,
+            args["name"].as_str().unwrap_or(""),
+            args["body"].as_str().unwrap_or(""),
+            args["reason"].as_str().unwrap_or(""),
+        );
+        return match checked {
+            Ok((title, stored, reason)) => {
+                let payload = json!({ "op": op, "name": title, "body": stored }).to_string();
+                apply_or_hold(c, sample, chat, "script", &title, None, stored.len() as f64, &reason, &payload)
+            }
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+    }
     match propose_script(
         chat,
         op,
@@ -532,6 +549,17 @@ fn fit_result(name: &str, mut result: Value) -> Value {
     if kept_whole(name) || result.get("chart").is_some() {
         return result;
     }
+    // A text result (docs, search, source, parameter metadata) reaches the model and the tool window as it is written.
+    if let Some(text) = result.as_str() {
+        if text.len() <= RESULT_CAP {
+            return result;
+        }
+        let head: String = text.chars().take(8_000).collect();
+        return Value::String(format!(
+            "{head}\n\n[Result was too large: {} bytes, the first 8000 characters are shown. Ask for a narrower page, file, line range or search.]",
+            text.len()
+        ));
+    }
     let result = if result.is_object() {
         result
     } else {
@@ -687,6 +715,30 @@ fn fresh_calls(planned: &[(String, Value)], seen: &HashMap<String, Value>) -> u3
 }
 
 fn source_read(frame: &str, args: &Value) -> Value {
+    let given = |key: &str| match &args[key] {
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(list) => !list.is_empty(),
+        _ => false,
+    };
+    // `find` beside `grep`, `ls` or `cat` runs as a call of its own, and both results come back, each in its section.
+    if given("find") && ["grep", "ls", "cat"].into_iter().any(|key| given(key)) {
+        let mut find_args = json!({ "find": args["find"].clone() });
+        let mut rest = args.clone();
+        if let Some(obj) = rest.as_object_mut() {
+            obj.remove("find");
+        }
+        // `in` scopes `find`; it scopes `grep` too unless `ls` or `cat` already names the files.
+        if given("in") {
+            find_args["in"] = args["in"].clone();
+            if given("ls") || given("cat") {
+                if let Some(obj) = rest.as_object_mut() {
+                    obj.remove("in");
+                }
+            }
+        }
+        let text = |value: Value| value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+        return Value::String(format!("{}{}", text(source_read(frame, &find_args)), text(source_read(frame, &rest))));
+    }
     if let Some(name) = args["find"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         let under = args["in"].as_str().unwrap_or("");
         let progress = |label: &str| {
@@ -732,7 +784,10 @@ fn source_read(frame: &str, args: &Value) -> Value {
         }
         // `in` scopes a `grep` as it scopes a `find`.
         if let Some(under) = args["in"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            paths.push(format!("{}/", under.trim_end_matches('/')));
+            // A file given as `in` is that file, not a folder of that name: a folder that does not exist would
+            // widen the search to the whole tree.
+            let is_file = !under.ends_with('/') && under.rsplit('/').next().is_some_and(|last| last.contains('.'));
+            paths.push(if is_file { under.to_string() } else { format!("{}/", under.trim_end_matches('/')) });
         }
         let mut glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
         // A glob without `*` names one file or folder: it is read as a path.

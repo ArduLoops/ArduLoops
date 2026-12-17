@@ -2,7 +2,8 @@
 // ArduPilot 4.1+ serves `@PARAM/param.pck` (AP_Filesystem_Param.cpp). A vehicle
 // without it keeps the PARAM_REQUEST_READ path in `fill_missing_params`.
 
-const PARAM_FILE: &str = "@PARAM/param.pck";
+// `withdefaults=1` adds the default beside each value that differs from it (4.3 and later; older firmware ignores it).
+const PARAM_FILE: &str = "@PARAM/param.pck?withdefaults=1";
 const PCK_MAGIC: u16 = 0x671b;
 const PCK_MAGIC_DEFAULTS: u16 = 0x671c;
 /// A slow radio link still finishes well inside this; the ATTITUDE watchdog is 12 s.
@@ -21,6 +22,8 @@ struct ParamPack {
     total: u16,
     /// In index order from 0, so the position is the parameter index.
     values: Vec<(String, f64)>,
+    /// The default of each parameter in `values`, same order; empty when the file came without defaults.
+    defaults: Vec<f64>,
 }
 
 /// Packed format: header `magic u16, num_params u16, total_params u16`, then per parameter
@@ -38,6 +41,7 @@ fn parse_param_pack(buf: &[u8]) -> Result<ParamPack, String> {
     let num = word(2) as usize;
     let total = word(4);
     let mut values = Vec::with_capacity(num);
+    let mut defaults = Vec::new();
     let mut last = String::new();
     let mut at = 6;
     while values.len() < num {
@@ -64,18 +68,25 @@ fn parse_param_pack(buf: &[u8]) -> Result<ParamPack, String> {
         let mut name = last[..common].to_string();
         name.push_str(&String::from_utf8_lossy(&buf[at..at + name_len]));
         at += name_len;
-        let raw = &buf[at..at + size];
-        let value = match kind {
+        let read = |raw: &[u8]| match kind {
             1 => raw[0] as i8 as f64,
             2 => i16::from_le_bytes([raw[0], raw[1]]) as f64,
             3 => i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as f64,
             _ => param_f64(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])),
         };
+        let value = read(&buf[at..at + size]);
+        if with_default && at + size * 2 > buf.len() {
+            break;
+        }
+        if magic == PCK_MAGIC_DEFAULTS {
+            // The file gives a default only where the value differs from it.
+            defaults.push(if with_default { read(&buf[at + size..at + size * 2]) } else { value });
+        }
         at += size * if with_default { 2 } else { 1 };
         last = name.clone();
         values.push((name, value));
     }
-    Ok(ParamPack { total, values })
+    Ok(ParamPack { total, values, defaults })
 }
 
 impl<'a> Ftp<'a> {
@@ -98,6 +109,9 @@ fn apply_pack(st: &mut LinkState, pack: &ParamPack, applied: &mut usize) {
     st.sample.param_count = pack.total;
     for (index, (name, value)) in pack.values.iter().enumerate().skip(*applied) {
         apply_param(st, name, *value, index as u16, pack.total);
+        if let Some(default) = pack.defaults.get(index) {
+            st.sample.param_defaults.insert(name.clone(), *default);
+        }
     }
     *applied = (*applied).max(pack.values.len());
 }

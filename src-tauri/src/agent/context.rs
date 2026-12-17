@@ -518,10 +518,44 @@ fn for_context(role: &str, body: &str) -> String {
         return body.to_string();
     };
     drop_long_notes(&mut value);
+    drop_skill_texts(&mut value);
+    // A text result is replayed as text after the call line, not escaped inside JSON.
+    if let (Some(name), Some(text)) = (value.get("name").and_then(Value::as_str), value.get("output").and_then(Value::as_str)) {
+        let input = value.get("input").map(Value::to_string).unwrap_or_default();
+        return format!("{name} {input}\n{text}");
+    }
     if let Some(output) = value.get_mut("output") {
         scrub_chart(output);
     }
     value.to_string()
+}
+
+/// A loaded skill's text is in the system prompt of every later turn, so the history keeps only its first line.
+fn drop_skill_texts(value: &mut Value) {
+    if value.get("name").and_then(Value::as_str) == Some("skill_load") {
+        if let Some(text) = value.get("output").and_then(Value::as_str).map(str::to_string) {
+            // Each `<skill …>` section keeps only its opening tag: the text is in the system prompt now. A line
+            // outside the sections (an unknown name) stays.
+            let mut short = Vec::new();
+            let mut inside = false;
+            for line in text.lines() {
+                if line.starts_with("<skill name=") {
+                    if line.ends_with("</skill>") {
+                        short.push(line.to_string());
+                    } else {
+                        let open = line.replace("state=\"loaded\"", "state=\"loaded, text in the instructions\"");
+                        short.push(format!("{open}</skill>"));
+                        inside = true;
+                    }
+                } else if line == "</skill>" {
+                    inside = false;
+                } else if !inside && !line.trim().is_empty() {
+                    short.push(line.to_string());
+                }
+            }
+            value["output"] = Value::String(short.join("\n"));
+        }
+    }
 }
 
 fn drop_long_notes(value: &mut Value) {

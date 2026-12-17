@@ -8,14 +8,14 @@ tools: list_logs, log_inspect, log_params, log_schema, log_query, log_compute, l
 ## Reach
 
 The log tools read a DataFlash file and do what the ArduPilot WebTools do with it:
-- `log_inspect` — file summary: firmware line, message list, logging quality, and the `modes` and `armed` time intervals. `log_schema` — columns and units of a message. `log_query` and `log_compute` — raw rows, statistics, tracking, and frequency response on one message and time interval (`start_us`..`end_us`). `log_params` — parameters recorded in the log.
+- `log_inspect` — file summary: firmware line, message list, logging quality, and the `modes` and `armed` time intervals. `log_schema` — columns and units of a message. `log_query` and `log_compute` — raw rows, statistics, tracking, and frequency response on one message and time interval (`start_us`..`end_us`). `log_params` — parameters recorded in the log, by name or by pattern, with the default the firmware recorded beside each, and the set that is not at its default.
 - `log_audit` (HardwareReport) — safety audit, health score (0..100, or not assessed when the log has no flight time to judge), vibrations, clipping, board voltage, battery sag and C-rate, EKF lane switches and innovations, in-flight GPS quality, motor saturation, and safety parameters.
 - `log_magfit` (MAGFit) — 3-axis compass calibration against World Magnetic Model. Lat/lon override for logs without GPS.
 - `log_filter_review` (FilterReview) — gyro vibration noise, motor peaks, estimated hover throttle, and harmonic notch filter tuning.
 - `log_pid_review` (PIDReview) — the measured response of one rate loop: step response with rise time and overshoot, frequency response with bandwidth, and phase and gain margins when the log supports them. It measures any interval where the target moved: stick motion, or the chirp ArduCopter's System ID mode (SYSTEMID, the SID_ parameters) puts on one axis.
 - `log_motor_balance` — in-flight motor thrust balance, center of gravity (CG) offsets, and motor twist.
 
-Precomputed `<log_tool_results>` and tool calls without `start_us` and `end_us` summarize the entire flight; when the user asks about a specific moment or phase (such as takeoff, liftoff, a mode transition, or a brief twitch), locate that stretch with `log_inspect` and inspect the interval with `log_query` or `log_compute`.
+Precomputed `<log_tool_results>` and tool calls without `start_us` and `end_us` summarize the entire flight: a moment or a phase (takeoff, liftoff, a mode transition, a brief twitch) is averaged into that summary and does not show in it. The `modes` and `armed` intervals of `log_inspect` give `start_us` and `end_us` for `log_query` and `log_compute`.
 
 Local files and on-board files are not the same log. `list_logs` is this computer. `vehicle_logs` is the vehicle. A download is a local file only after `download_vehicle_log` returns an id, or when `vehicle_logs` already names that file as `local`. That id is `file` for the local tools. Pass it through; do not rebuild it. `erase_vehicle_logs` clears every log on the vehicle and cannot be undone.
 
@@ -43,6 +43,20 @@ Read one loop in this order.
 - A PID share says which term's square was larger here. A large `d_share` is the D column following faster changes. It is not evidence that D is high.
 
 A poor match of desired and actual in one message, beside a small error on an outer loop of the same stretch, is a mismatch of those logged columns. It does not say that inner controller is poorly tuned. The cause stays unknown until a measurement separates the controller, the estimate, the filter, and the logging.
+
+## Loops in cascade
+
+The `desired` column of a message is the target of that controller after its own shaping and limits. It is not what the loop outside it asked for. A close match of actual and desired in `ATT` says the attitude followed the attitude target. It does not say the attitude followed the position controller, and it does not say there is no delay between the two loops.
+
+The delay between two loops is measured across them: from the outer loop's output to the inner loop's actual. On Copter the horizontal position controller's output is the target acceleration, `PSCN.TAN` and `PSCE.TAE`, and `AN` and `AE` are the acceleration the vehicle made. The attitude controller shapes that request into `ATT.DesRoll` and `ATT.DesPitch` under `ATC_INPUT_TC`, `ATC_ACC_R_MAX`, `ATC_ACC_P_MAX`, `ATC_RATE_R_MAX`, and `ATC_RATE_P_MAX`, in every mode the position controller flies. A delay from `TAN` to `AN` beside none from `DesRoll` to `Roll` sits in that shaping, not in the rate loops and not in the position gains.
+
+A limit acted in a flight only where the logged command reached it: a rate limit where `RATE.RDes` or `RATE.PDes` sat at it, an angle limit where `ATT.DesRoll` or `ATT.DesPitch` did. A limit the command stayed under changed nothing in that flight. A time constant acts on every sample. `ATC_INPUT_TC` is the time constant of a second-order shaping: a slow request leaves it about two of its values later, 0.5 s at 0.25. The delay an answer states is the one the log measured, and a share given to one parameter adds up to it. A faster shaping asks for more angular rate and acceleration from the same request, so a limit the command stayed under with the slow one can be reached with the fast one.
+
+A slow oscillation of an outer loop while the inner loop follows its own target has two candidate causes that a log separates: the outer gains, and the delay between the outer loop's output and the vehicle's response. Lower outer gains or softer limits hide a delay and leave it in place. A cause named for that oscillation is one the measurement across the loops showed. The outer gains and limits in the log flew with that delay. What they do without it is known only from a flight without it, so a lower position gain or a softer Loiter limit proposed in the same change as the removal of the delay rests on no measurement.
+
+Added mass or a changed airframe shows in the loops that move it: `RATE` and `ATT` tracking, and the hover throttle. The shaping between two loops is arithmetic on the request. It is the same with and without a payload, so a delay found there is a setting, not the payload. No Copter controller scales its gains with the mass of the vehicle. `MOT_THST_HOVER` moves the throttle and not the attitude gains, and `ATC_THR_G_BOOST` raises the gains only while the throttle rises fast.
+
+A parameter that is not at its default is a setting someone made, and it is part of the flight that was logged. `log_params` with `off_default` and a pattern such as `ATC_*` returns that set without a name being known in advance; a list of names returns only what was thought of. Every such setting in the path between the loop that oscillates and the motors belongs to an answer about that oscillation, with the default beside its value. A proposal from another person is read the same way: each value against the value in the log and the default, and each stated cause against a measurement.
 
 ## Analysis reports
 

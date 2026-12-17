@@ -2,8 +2,9 @@
 // background, and their results are cached per file hash in .findings/{hash}.json. The same
 // cache answers the assistant's calls of these tools with the same arguments.
 
-/// Bump when a tool's result or the findings change shape, so cached results are computed again.
-const FINDINGS_VERSION: u64 = 6;
+/// Bump with every change to what a log tool returns for the same log: a field, a value, a rule, or the `note`.
+/// Without it a stored log keeps answering from the cache, and the change reaches no log already imported.
+const FINDINGS_VERSION: u64 = 10;
 
 /// One writer at a time for .findings/.
 static FINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -146,15 +147,10 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             )
         }).collect(),
         "log_filter_review" => {
-            let proposed = res["proposed_params"].as_object().cloned().unwrap_or_default();
-            if proposed.is_empty() {
+            let changes = proposed_changes(res);
+            if changes.is_empty() {
                 return Vec::new();
             }
-            let changes: Vec<Value> = proposed.iter().map(|(name, to)| json!({
-                "name": name,
-                "from": res["current_params"].get(name).cloned().unwrap_or(Value::Null),
-                "to": to,
-            })).collect();
             let list = changes.iter().map(|c| change_text(c)).collect::<Vec<_>>().join(", ");
             let tracked = res["tracked_notch_hz"].as_f64().map(|hz| format!(", notch tracked at {hz} Hz")).unwrap_or_default();
             let text = format!("Gyro noise peak at {} Hz{tracked}. proposed_params: {list}.", res["primary_peak_hz"].as_f64().unwrap_or(0.0));
@@ -204,9 +200,9 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             }))]
         }
         "log_pid_review" => {
-            let proposed = res["proposed_params"].as_object().cloned().unwrap_or_default();
+            let changes = proposed_changes(res);
             let oscillation = res["key_intervals"].get("oscillation_event").cloned();
-            if proposed.is_empty() && oscillation.is_none() {
+            if changes.is_empty() && oscillation.is_none() {
                 return Vec::new();
             }
             let m = &res["metrics"];
@@ -223,11 +219,6 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             if !margins.is_empty() {
                 text.push_str(&format!(" {}.", margins.join(", ")));
             }
-            let changes: Vec<Value> = proposed.iter().map(|(name, to)| json!({
-                "name": name,
-                "from": res["current_params"].get(name).cloned().unwrap_or(Value::Null),
-                "to": to,
-            })).collect();
             if !changes.is_empty() {
                 let list = changes.iter().map(|c| change_text(c)).collect::<Vec<_>>().join(", ");
                 text.push_str(&format!(" proposed_params: {list}."));
@@ -492,10 +483,24 @@ fn result_digest(tool: &str, res: &Value) -> Value {
 /// The cached tool results of a log, as text for the assistant's context: each call with its
 /// arguments and its numbers, the findings, and each tool's note once. A log that is not stored on
 /// this computer, or that the tools cannot read, has none. Runs the tools when they have not run.
+/// The proposed values that differ from the logged ones. A review proposes the values it keeps
+/// too, so a value equal to `current_params` is not a change.
+fn proposed_changes(res: &Value) -> Vec<Value> {
+    let current = &res["current_params"];
+    res["proposed_params"].as_object().into_iter().flatten().filter_map(|(name, to)| {
+        let from = current.get(name).cloned().unwrap_or(Value::Null);
+        let same = match (from.as_f64(), to.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.abs().max(1.0),
+            _ => from == *to,
+        };
+        (!same).then(|| json!({ "name": name, "from": from, "to": to }))
+    }).collect()
+}
+
 pub fn findings_context(id: &str) -> Option<String> {
     let body = findings_detail(id, true)?;
     Some(format!(
-        "ArduLoops ran the local log tools on this file when it was stored. calls lists each call with its arguments and the numbers it returned; the chart and curve samples are left out. Calls without start_us and end_us cover the whole file and do not isolate a single phase or brief event such as takeoff or landing; inspect that interval with log_inspect and log_query or log_compute when the question is about a specific moment. The same call with the same arguments returns the full cached result. A call with skipped true was not made, and error says why. log_magfit ran with its defaults: compass 1, fit_type iron, motor_comp none. findings lists the rules those results fired, in the tools' own words and numbers; an empty list means none fired. current_params in a result are the logged settings that tool read; when proposed_params is empty, that tool found no defect in those parameters. notes has each tool's own reading of its fields.\n{body}"
+        "ArduLoops ran the local log tools on this file when it was stored. calls lists each call with its arguments and the numbers it returned; the chart and curve samples are left out. Calls without start_us and end_us cover the whole file and do not isolate a single phase or brief event such as takeoff or landing; inspect that interval with log_inspect and log_query or log_compute when the question is about a specific moment. The same call with the same arguments returns the full cached result. A call with skipped true was not made, and error says why. log_magfit ran with its defaults: compass 1, fit_type iron, motor_comp none. findings lists the rules those results fired, in the tools' own words and numbers; an empty list means none fired. current_params in a result are the logged settings that tool read. proposed_params is what that tool proposes from a measurement: a value equal to current_params is one the measurement supports, and an empty proposed_params means nothing was measured to propose from; that result says why. notes has each tool's own reading of its fields.\n{body}"
     ))
 }
 
@@ -551,6 +556,19 @@ mod findings_tests {
 
     fn has(doc: &Value, kind: &str, category: &str) -> bool {
         kinds(doc).iter().any(|(k, c)| k == kind && (category.is_empty() || c == category))
+    }
+
+    #[test]
+    fn a_kept_value_is_not_a_change() {
+        let res = json!({
+            "current_params": { "ATC_RAT_RLL_P": 0.135, "ATC_RAT_RLL_I": 0.135 },
+            "proposed_params": { "ATC_RAT_RLL_P": 0.1620000000001, "ATC_RAT_RLL_I": 0.135 },
+        });
+        let changes = proposed_changes(&res);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0]["name"], json!("ATC_RAT_RLL_P"));
+        let kept = json!({ "current_params": { "INS_GYRO_FILTER": 20 }, "proposed_params": { "INS_GYRO_FILTER": 20.0 } });
+        assert!(proposed_changes(&kept).is_empty());
     }
 
     #[test]

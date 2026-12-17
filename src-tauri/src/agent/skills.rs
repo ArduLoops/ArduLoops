@@ -108,6 +108,14 @@ fn skill_texts(loaded: &[String]) -> String {
     format!("Loaded skills. Their tools are declared.\n\n{}", texts.join("\n\n"))
 }
 
+/// What `skill_load` returns for one skill: a line, then the skill text when it was not loaded before.
+fn skill_text(skill: &SkillDoc, fresh: bool) -> String {
+    if !fresh {
+        return format!("<skill name=\"{}\" state=\"already loaded\">Its text is in the instructions.</skill>", skill.name);
+    }
+    format!("<skill name=\"{}\" state=\"loaded\">\n{}\n</skill>", skill.name, skill.body.trim_end())
+}
+
 fn skill_result(skill: &SkillDoc, fresh: bool) -> Value {
     json!({
         "skill": skill.name,
@@ -133,20 +141,25 @@ fn skill_call(name: &str, args: &Value, loaded: &mut Vec<String>, c: &Connection
             match skill_doc(n) {
                 Some(skill) => {
                     let fresh = add_skill(c, chat, loaded, skill.name);
-                    skills.push(skill_result(skill, fresh));
+                    skills.push(skill_text(skill, fresh));
                 }
                 None => unknown.push(n.clone()),
             }
         }
-        let mut out = json!({ "ok": unknown.is_empty(), "skills": skills });
+        // Plain Markdown, not JSON: the skill text reaches the model and the tool window as it is written.
+        let mut parts = skills;
         if !unknown.is_empty() {
-            out["error"] = json!(format!(
+            let error = format!(
                 "Not a skill: {}. Skills: {}.",
                 unknown.join(", "),
                 SKILLS.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
-            ));
+            );
+            if parts.is_empty() {
+                return Some(json!({ "ok": false, "error": error }));
+            }
+            parts.push(error);
         }
-        return Some(out);
+        return Some(Value::String(parts.join("\n\n")));
     }
     let skill = skill_of_tool(name)?;
     if loaded.iter().any(|s| s == skill.name) {
@@ -230,11 +243,14 @@ mod skill_tests {
         let mut loaded = Vec::new();
         let r = skill_call("skill_load", &json!({ "names": ["logs", "nope"] }), &mut loaded, &c, "").unwrap();
         assert_eq!(loaded, vec!["logs".to_string()]);
-        assert_eq!(r["ok"], false);
-        assert!(r["error"].as_str().unwrap().contains("nope"));
-        assert_eq!(r["skills"][0]["already"], false);
+        let text = r.as_str().unwrap();
+        assert!(text.starts_with("<skill name=\"logs\" state=\"loaded\">\n# "), "plain text, not JSON");
+        assert!(text.contains(super::skill_doc("logs").unwrap().body));
+        assert!(text.contains("Not a skill: nope"));
         let again = skill_call("skill_load", &json!({ "names": ["logs"] }), &mut loaded, &c, "").unwrap();
-        assert_eq!(again["skills"][0]["already"], true);
+        assert_eq!(again.as_str().unwrap(), "<skill name=\"logs\" state=\"already loaded\">Its text is in the instructions.</skill>");
+        let none = skill_call("skill_load", &json!({ "names": ["nope"] }), &mut loaded, &c, "").unwrap();
+        assert_eq!(none["ok"], false);
         assert!(skill_call("log_query", &json!({}), &mut loaded, &c, "").is_none(), "a loaded skill's tool runs");
         let r = skill_call("mission_edit", &json!({}), &mut loaded, &c, "").unwrap();
         assert_eq!(r["not_run"], true);

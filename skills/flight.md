@@ -12,7 +12,6 @@ tools: set_mode, arm, disarm, wait, mav_command, rc_stick
 - `mav_command` — one or more COMMAND_LONG, sent back to back with no pause between them.
 - `wait` — holds for some seconds, or until an altitude or a mode is reached. A climb or a mode change takes flight time; a command sent right after the first one meets the vehicle before that.
 - `rc_stick` — virtual sticks through RC override. While it holds, RC_CHANNELS shows these values, not the receiver.
-- With safe mode on, or in the simulator, these run at once and appear as applied cards. With safe mode off, each waits for the user's card and the turn stops.
 
 ## Out of reach
 

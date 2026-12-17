@@ -1174,7 +1174,7 @@ const PID_REVIEW_NOTE: &str = concat!(
     "phase_margin_deg, gain_margin_db, and sensitivity_peak_db are of the open loop L = T/(1-T). ",
     "That holds when the pair is Tar and Act of the PID message and the feed-forward gains are zero; margins_unavailable names the condition that failed. ",
     "A null field was not measured. It is not zero. ",
-    "current_params are the gains recorded in the log for this loop; proposed_params is empty when no measured number supports a change, which means this tool found no defect in current_params. ",
+    "current_params are the gains recorded in the log for this loop. proposed_params holds the gains this tool proposes from a measured response: changed values when a measured number supports a change, the values of current_params when the measured response supports them. Empty means no proposal could be measured: the response was not measured, not established, or this controller is not one the tool tunes; diagnosis says which and what would measure it. ",
     "logging is the log's own logging setup: firmware is the firmware that wrote it, and sample_hz the rate the source message was written at. ",
     "attitude_fast, attitude_med, pid, and attitude_fullrate read LOG_BITMASK with the bit numbers of ArduPilot 4.x: bits 0, 1, and 12 on ArduCopter, bits 0, 1, and 20 on ArduPlane. For another firmware the bit list at docs.LOG_BITMASK is the reference, and bits_set is the raw value. ",
     "In the ArduPilot 4.x source (docs.rates), ArduCopter writes RATE and PIDR, PIDP, PIDY at the main loop rate with bit 0, and at 10 Hz with only bit 1; the PID messages also need bit 12. ArduPlane writes its rate loops at the main loop rate with bit 20, at 25 Hz with bit 0, and at 10 Hz with bit 1. ",
@@ -1290,21 +1290,39 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
         }
         (Some(m), _) if !established(m) => {
             diagnosis.push(format!(
-                "The {target_axis} step response is not established (standard error {}, ends at {:.2} of the target), so no gain change follows from its overshoot of {:.1}%.",
+                "The {target_axis} step response is not established (standard error {}, ends at {:.2} of the target), so no gain change follows from its overshoot of {:.1}%. More held stick inputs on this axis, a longer flight, or System ID mode on it give the blocks of the flight a response to agree on.",
                 m.spread.map(|v| format!("{v:.2}")).unwrap_or_else(|| "not measured: too few windows".into()), m.steady_state, m.overshoot_pct,
             ));
         }
-        (Some(m), _) => {
+        (Some(m), p) => {
             diagnosis.push(format!(
                 "The {target_axis} rate loop reaches the target in {} ms with {:.1}% overshoot. No measured number supports a gain change.",
                 m.rise_time_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "an unmeasured".into()), m.overshoot_pct,
             ));
+            // Measured and sound: the gains in the log are the proposal.
+            if p.is_some() {
+                for (name, cur) in [("P", p_cur), ("I", i_cur), ("D", d_cur)] {
+                    if let Some(cur) = cur {
+                        proposed.insert(format!("{prefix}{name}"), json!(cur));
+                    }
+                }
+            }
         }
         (None, _) => {
-            diagnosis.push(format!(
+            let mut text = format!(
                 "No step response is measured on the {target_axis} axis: {}",
                 response.step_missing.clone().unwrap_or_else(|| "the estimate did not settle near a steady value in this interval.".into()),
-            ));
+            );
+            if response.fs < PID_STEP_MIN_HZ {
+                text.push_str(if chosen.controller == "copter" {
+                    " On ArduCopter, LOG_BITMASK bit 0 writes RATE and the PID messages at the main loop rate; the PID messages also need bit 12."
+                } else {
+                    " On ArduPlane, LOG_BITMASK bit 20 writes the rate loops at the main loop rate."
+                });
+            } else if response.not_measured.is_some() {
+                text.push_str(" Sharp, held stick inputs on this axis, or System ID mode on it, give the loop a commanded motion to measure.");
+            }
+            diagnosis.push(text);
         }
     }
     if let Some((_, _, hz)) = events.oscillation {

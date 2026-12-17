@@ -8,9 +8,9 @@ tools: file_list, file_read, file_write, file_delete, crash_dump
 ## Reach
 
 - `file_list`, `file_read` — any directory or file the vehicle serves over MAVLink file transfer.
-- `file_write`, `file_delete` — one file on the vehicle, each through a card the user approves.
+- `file_write`, `file_delete` — one file on the vehicle.
 - `crash_dump` — `@SYS/crash_dump.bin` decoded, and `@SYS/persistent.parm`.
-- Lua scripts have their own tools in the scripts skill (`script_list`, `script_read`, `script_write`).
+- Lua scripts are the scripts skill.
 - Flashing firmware is the firmware skill's `firmware_flash`.
 
 ## Out of reach

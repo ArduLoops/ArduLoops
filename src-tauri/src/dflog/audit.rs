@@ -331,6 +331,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // Motors & actuators
     let mut motor_saturation_count = 0usize;
     let mut first_motor_saturation_us = 0u64;
+    let mut last_motor_saturation_us = 0u64;
+    // The throttle the controller asked for (CTUN.ThO, 0..1) at the saturated samples, in any mode: outputs at their
+    // ceiling under a full throttle demand are that demand, and under a demand near hover they are a missing margin.
+    let mut last_pilot_throttle: Option<f64> = None;
+    // An output counts as saturated within 50 us of the log's own MOT_PWM_MAX; 2000 us where the log does not set one.
+    let mut saturation_pwm = 1950.0f64;
+    let (mut saturation_throttle_sum, mut saturation_throttle_count) = (0.0f64, 0usize);
     let mut hover_throttle_sum = 0.0f64;
     let mut hover_throttle_count = 0usize;
     let mut rcou_samples = 0usize;
@@ -352,7 +359,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // As for GPS: the figures before the first arming are dropped at that arming.
     let mut imu_armed_from_start = false;
 
-    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
+    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "CTUN", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
         let us = time_us(fmt, values).unwrap_or(0);
         last_us = last_us.max(us);
         if armed_from_start && first_armed_us == 0 && us > 0 {
@@ -692,16 +699,22 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             // Motor saturation and hover throttle in flight: spool-up on the ground is not hover.
             if flying {
                 rcou_samples += 1;
+                saturation_pwm = parms.get("MOT_PWM_MAX").copied().filter(|max| (1100.0..=2200.0).contains(max)).unwrap_or(2000.0) - 50.0;
                 let mut sum_pwm = 0.0f64;
                 let mut active_count = 0usize;
                 for i in 1..=8 {
                     let col = format!("C{}", i);
                     if let Some(v) = field_f64(fmt, values, &col) {
                         if v > 900.0 && v < 2200.0 {
-                            if v >= 1950.0 {
+                            if v >= saturation_pwm {
                                 motor_saturation_count += 1;
                                 if first_motor_saturation_us == 0 && us > 0 {
                                     first_motor_saturation_us = us;
+                                }
+                                last_motor_saturation_us = us;
+                                if let Some(thi) = last_pilot_throttle {
+                                    saturation_throttle_sum += thi;
+                                    saturation_throttle_count += 1;
                                 }
                             }
                             sum_pwm += v;
@@ -717,10 +730,16 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                     }
                 }
             }
-        } else if fmt.name == "MOT" {
+        } else if fmt.name == "MOT" || fmt.name == "CTUN" {
+            // The hover throttle the firmware learned: Copter writes it in CTUN.ThH. The last row is the value it ended on.
             if let Some(thh) = field_f64(fmt, values, "ThH") {
                 if thh > 0.05 && thh < 1.0 {
                     mot_thh = Some(thh);
+                }
+            }
+            if fmt.name == "CTUN" {
+                if let Some(thi) = field_f64(fmt, values, "ThO") {
+                    last_pilot_throttle = Some(thi);
                 }
             }
         } else if fmt.name == "WDOG" {
@@ -1041,24 +1060,36 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     }
 
     // 7. Motor Saturation & Thrust Headroom
+    let saturation_pilot_throttle = (saturation_throttle_count > 0).then(|| saturation_throttle_sum / saturation_throttle_count as f64);
     if motor_saturation_count > 10 {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "motors".into(),
-            message: format!("Motor output saturation detected: {} samples at maximum output (>= 1950 us).", motor_saturation_count),
-            recommendation: "Actuators hit ceiling. Attitude control authority compromised during full throttle or high-wind maneuvers.".into(),
+            message: match saturation_pilot_throttle {
+                Some(thi) => format!(
+                    "Motor output saturation detected: {} samples at maximum output (>= {:.0} us), with the throttle demand at {:.0} % on average at those samples (CTUN.ThO).",
+                    motor_saturation_count,
+                    saturation_pwm,
+                    thi * 100.0
+                ),
+                None => format!("Motor output saturation detected: {} samples at maximum output (>= {:.0} us).", motor_saturation_count, saturation_pwm),
+            },
+            recommendation: "An output at its ceiling has no room left for attitude control. Under a throttle demand near full it is that demand, from the pilot or from the controller; under a demand near the hover throttle it is a missing thrust margin.".into(),
         });
     }
 
-    let estimated_hover_pct = if let Some(thh) = mot_thh {
-        ((thh * 100.0) * 10.0).round() / 10.0
-    } else if hover_throttle_count > 0 {
+    // The mean motor PWM is not the throttle: the thrust curve and the PWM range stand between them. It is reported
+    // apart, as an output level, and no verdict on the thrust margin is built on it.
+    let mean_output_pct = (hover_throttle_count > 0).then(|| {
         let avg_pwm = hover_throttle_sum / hover_throttle_count as f64;
-        let pct = ((avg_pwm - 1000.0) / 10.0).clamp(0.0, 100.0);
-        (pct * 10.0).round() / 10.0
-    } else {
-        0.0
+        (((avg_pwm - 1000.0) / 10.0).clamp(0.0, 100.0) * 10.0).round() / 10.0
+    });
+    let (hover_pct, hover_source) = match (mot_thh, parms.get("MOT_THST_HOVER")) {
+        (Some(thh), _) => (Some(((thh * 100.0) * 10.0).round() / 10.0), "ThH, the hover throttle the firmware learned, at the end of the log"),
+        (None, Some(&p)) if p > 0.0 => (Some(((p * 100.0) * 10.0).round() / 10.0), "MOT_THST_HOVER in the log's parameters"),
+        _ => (None, "not in this log"),
     };
+    let estimated_hover_pct = hover_pct.unwrap_or(0.0);
 
     if estimated_hover_pct > 65.0 {
         issues.push(AuditIssue {
@@ -1425,8 +1456,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         },
         "motors": {
             "saturation_count": motor_saturation_count,
-            "hover_throttle_pct": estimated_hover_pct,
-            "first_saturation_us": if first_motor_saturation_us > 0 { Some(first_motor_saturation_us) } else { None }
+            "hover_throttle_pct": hover_pct,
+            "hover_throttle_from": hover_source,
+            "mean_output_pct": mean_output_pct,
+            "first_saturation_us": if first_motor_saturation_us > 0 { Some(first_motor_saturation_us) } else { None },
+            "last_saturation_us": if last_motor_saturation_us > 0 { Some(last_motor_saturation_us) } else { None },
+            "saturation_pwm_us": saturation_pwm,
+            "saturation_throttle_demand_pct": saturation_pilot_throttle.map(|t| (t * 1000.0).round() / 10.0)
         },
         "flight": {
             "armed_detected": first_armed_us > 0,
@@ -1464,6 +1500,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "The board voltage counts armed time without USB power (POWR.Flags), against BRD_VBUS_MIN (4.3 V by default) to 5.8 V, the range ArduPilot's arming check accepts. ",
             "power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.35 V, rounded up; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. ",
             "navigation.armed_max_gps_hdop is the highest HDop median over 2 s with a 3D fix. ",
+            "motors.hover_throttle_pct is the throttle the vehicle hovers at, from the source motors.hover_throttle_from names; null when the log has neither. ",
+            "motors.saturation_samples counts the motor outputs at saturation_pwm_us or above in flight (50 us under the log's MOT_PWM_MAX), between first_saturation_us and last_saturation_us; saturation_throttle_demand_pct is the mean throttle the controller asked for (CTUN.ThO) at those samples, in any mode. Outputs saturated under a demand near full are that demand; outputs saturated under a demand near hover_throttle_pct are a missing thrust margin. ",
+            "motors.mean_output_pct is the mean motor PWM in flight as a share of 1000 to 2000 us. It is an output level and not the hover throttle: the thrust curve and the PWM range stand between the two. ",
             "Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. ",
             "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. ",
             "verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. ",

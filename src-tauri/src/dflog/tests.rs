@@ -992,12 +992,51 @@ mod tests {
         };
         row(&mut buf, 0, "ATC_RAT_RLL_P", 0.5);
         row(&mut buf, 1_000_000, "ATC_RAT_RLL_P", 0.25);
-        let out = parm_bytes(&buf, &["ATC_RAT_RLL_P".into(), "ATC_RAT_YAW_P".into()]);
+        let out = parm_bytes(&buf, &["ATC_RAT_RLL_P".into(), "ATC_RAT_YAW_P".into()], false);
         let params = out["params"].as_array().unwrap();
         assert_eq!(params[0]["value"], json!(0.25));
         assert_eq!(params[0]["first"], json!(0.5));
         assert_eq!(params[0]["changed"], json!(true));
+        assert!(params[0]["default"].is_null(), "this log wrote no default: {out}");
         assert_eq!(params[1]["known"], json!(false));
+        assert_eq!(parm_bytes(&buf, &[], true)["ok"], json!(false), "no default to compare with");
+    }
+
+    #[test]
+    fn parm_rows_off_their_default_are_listed_by_pattern() {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 140, "PARM", "QNff", "TimeUS,Name,Value,Default");
+        let row = |buf: &mut Vec<u8>, name: &str, value: f32, default: f32| {
+            buf.extend_from_slice(&[HEAD1, HEAD2, 140]);
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            let mut bytes = [0u8; 16];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            buf.extend_from_slice(&bytes);
+            buf.extend_from_slice(&value.to_le_bytes());
+            buf.extend_from_slice(&default.to_le_bytes());
+        };
+        row(&mut buf, "ATC_INPUT_TC", 0.25, 0.15);
+        row(&mut buf, "ATC_RATE_R_MAX", 60.0, 0.0);
+        row(&mut buf, "ATC_ANG_RLL_P", 4.5, 4.5);
+        row(&mut buf, "LOIT_SPEED_MS", 5.0, 12.5);
+        let names = |out: &Value| -> Vec<String> {
+            out["params"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
+        };
+        let out = parm_bytes(&buf, &["atc_*".into()], false);
+        assert_eq!(names(&out), ["ATC_ANG_RLL_P", "ATC_INPUT_TC", "ATC_RATE_R_MAX"], "{out}");
+        assert_eq!(out["params"][0]["off_default"], json!(false), "{out}");
+        assert_eq!(out["params"][1]["off_default"], json!(true), "{out}");
+        assert!((out["params"][1]["default"].as_f64().unwrap() - 0.15).abs() < 1e-6, "{out}");
+        let out = parm_bytes(&buf, &["ATC_*".into()], true);
+        assert_eq!(names(&out), ["ATC_INPUT_TC", "ATC_RATE_R_MAX"], "{out}");
+        // Asking for one name also says which other settings of that group were changed.
+        let out = parm_bytes(&buf, &["ATC_INPUT_TC".into(), "ATC_ACCEL_R_MAX".into()], false);
+        assert_eq!(out["also_off_default"], json!([{ "name": "ATC_RATE_R_MAX", "value": 60.0, "default": 0.0 }]), "{out}");
+        let out = parm_bytes(&buf, &[], true);
+        assert_eq!(names(&out), ["ATC_INPUT_TC", "ATC_RATE_R_MAX", "LOIT_SPEED_MS"], "{out}");
+        let out = parm_bytes(&buf, &["PSC_*".into(), "*_MAX".into()], false);
+        assert_eq!(out["params"][0], json!({ "name": "PSC_*", "known": false }), "{out}");
+        assert_eq!(out["params"][1]["name"], json!("ATC_RATE_R_MAX"), "{out}");
     }
 
     #[test]
@@ -1410,6 +1449,10 @@ mod tests {
         let proposed = &res["proposed_params"];
         assert!((proposed["INS_HNTCH_FREQ"].as_f64().unwrap() - peak).abs() <= 5.0, "{proposed}");
         assert!((0.25..=0.5).contains(&proposed["INS_HNTCH_REF"].as_f64().unwrap()), "{proposed}");
+        // The whole recommended setting, the values it keeps too.
+        assert_eq!(proposed["INS_HNTCH_ENABLE"], json!(1.0), "{proposed}");
+        assert!(proposed["INS_GYRO_FILTER"].is_number() && proposed["INS_HNTCH_BW"].is_number(), "{proposed}");
+        assert_eq!(res["needs_update"], json!(true), "{res}");
         // The post-filter batch (INS_LOG_BAT_OPT 4) is read as such, not guessed from its level.
         assert!(res["measured_post_filter"]["attenuation_db"].as_f64().unwrap() > 0.0, "{res}");
     }
@@ -1470,6 +1513,16 @@ mod tests {
             // A 100 Hz log measures up to 50 Hz; the phase may not cross -180° below that, and then
             // there is no gain margin to report.
             assert!(m["gain_margin_db"].as_f64().map_or(true, |gm| gm > 0.0), "{axis}: {m}");
+            // An established response always proposes: changed gains, or the logged ones it supports.
+            // An empty proposal says why.
+            let proposed = res["proposed_params"].as_object().unwrap();
+            let diagnosis = res["diagnosis"].to_string();
+            assert_eq!(proposed.is_empty(), diagnosis.contains("not established"), "{axis}: {res}");
+            if diagnosis.contains("No measured number supports") {
+                for (name, value) in proposed {
+                    assert_eq!(Some(value), res["current_params"].get(name), "{axis}: {name}");
+                }
+            }
         }
         // Yaw follows its target slowly in these doublets: the result says so instead of a number.
         let yaw = pid_review_bytes(&bytes, Some("yaw"), None, None);
@@ -1796,6 +1849,8 @@ mod tests {
         assert!(out["step_response_unavailable"].as_str().unwrap().contains("10 Hz"), "{out}");
         assert!(out["metrics"]["overshoot_pct"].is_null());
         assert_eq!(out["proposed_params"], json!({}));
+        // An empty proposal says why and what would measure it.
+        assert!(out["diagnosis"].to_string().contains("LOG_BITMASK bit 0"), "{}", out["diagnosis"]);
 
         // Actual is noise that ignores the target.
         let mut seed = 7u32;

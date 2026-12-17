@@ -264,6 +264,10 @@ pub struct Sample {
     pub params: HashMap<String, f64>,
     /// RC_CHANNELS raw PWM, channel 1 first.
     pub rc: Vec<u16>,
+    /// The firmware's own default of each parameter on this board, as its parameter file gives it. Empty when the
+    /// firmware sends the file without defaults, or the parameters came one by one.
+    #[serde(skip)]
+    pub param_defaults: HashMap<String, f64>,
     #[serde(skip)]
     pub param_received: HashMap<String, f64>,
     #[serde(skip)]
@@ -288,6 +292,10 @@ pub struct Sample {
     pub events: Vec<serde_json::Value>,
     /// Newest first. STATUSTEXT from the vehicle.
     pub texts: Vec<String>,
+    /// How many lines `texts` has received on this link, the dropped ones included: a tool tells the lines
+    /// that arrived during its action by this count, which a line repeated word for word does not confuse.
+    #[serde(default)]
+    pub texts_seen: u64,
     /// Distinct `PreArm:` lines with the time each last arrived. Newest first.
     pub prearm: Vec<PreArmLine>,
     /// `PreArm:` lines of checks skipped in ARMING_SKIPCHK: ArduPilot still reports them, at DEBUG severity,
@@ -344,6 +352,13 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// A status line, newest first, the list kept to 256.
+    pub fn add_text(&mut self, line: String) {
+        self.texts.insert(0, line);
+        self.texts.truncate(256);
+        self.texts_seen += 1;
+    }
+
     pub fn empty() -> Self {
         Self {
             ok: false,
@@ -418,6 +433,7 @@ impl Sample {
             log_dir: String::new(),
             params: HashMap::new(),
             rc: Vec::new(),
+            param_defaults: HashMap::new(),
             param_received: HashMap::new(),
             param_indices: HashSet::new(),
             param_count: 0,
@@ -429,6 +445,7 @@ impl Sample {
             live_nums: HashMap::new(),
             events: Vec::new(),
             texts: Vec::new(),
+            texts_seen: 0,
             prearm: Vec::new(),
             prearm_skipped: Vec::new(),
             mag_cal: Vec::new(),

@@ -2891,7 +2891,7 @@ function formatTool(detail: string): string {
 function toolFailed(output: string): boolean {
   const text = output.trim();
   if (!text) return false;
-  if (text.includes("<metadata>")) return metadataFailed(text);
+  if (/^<(call|parameter|page|file|search|listing|article)>$/m.test(text)) return sectionFailed(text);
   try {
     return jsonFailed(JSON.parse(text));
   } catch {
@@ -2899,11 +2899,9 @@ function toolFailed(output: string): boolean {
   }
 }
 
-function metadataFailed(text: string): boolean {
-  return text.split("<metadata>").slice(1).some((block) => {
-    const body = block.split("</metadata>")[0] ?? "";
-    return /^ok:\s*false\s*$/m.test(body) || /^error:\s*\S/m.test(body);
-  });
+/** A text result failed when a line outside its `<text>` bodies is an `error:` line. */
+function sectionFailed(text: string): boolean {
+  return /^error:\s*\S/m.test(text.replace(/<text>[\s\S]*?<\/text>/g, ""));
 }
 
 function jsonFailed(value: unknown): boolean {

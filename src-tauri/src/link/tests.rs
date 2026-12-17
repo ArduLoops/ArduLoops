@@ -631,7 +631,8 @@ mod param_file {
             out.extend_from_slice(rest.as_bytes());
             out.extend_from_slice(&raw);
             if with_default {
-                out.extend_from_slice(&raw);
+                // The default of a float is twice its value here, so the two cannot be mixed up.
+                out.extend_from_slice(&((*value * 2.0) as f32).to_le_bytes());
             }
             last = name.to_string();
         }
@@ -654,7 +655,13 @@ mod param_file {
         ];
         for read_size in [7usize, 16, 239] {
             for defaults in [false, true] {
-                let ParamPack { total, values } = parse_param_pack(&pack(&params, defaults, read_size)).unwrap();
+                let ParamPack { total, values, defaults: got } = parse_param_pack(&pack(&params, defaults, read_size)).unwrap();
+                // A file with defaults gives one for every parameter: its own where the file carries it, else the value.
+                assert_eq!(got.len(), if defaults { params.len() } else { 0 });
+                for (default, (name, kind, value)) in got.iter().zip(params.iter()) {
+                    let want = if *kind == 4 { value * 2.0 } else { *value };
+                    assert!((default - want).abs() < 1e-6, "{name}: default {default} != {want}");
+                }
                 assert_eq!(total, params.len() as u16 + 3);
                 assert_eq!(values.len(), params.len());
                 for ((name, value), (want, _, want_value)) in values.iter().zip(params.iter()) {
