@@ -119,8 +119,10 @@ pub fn route(
 const HOSTED_MODEL: (&str, &str) = ("gemini", "gemini-3.8-flash");
 
 /// Cloud has no model choice. A key of the user's own keeps the provider and model they set.
-fn turn_model(provider: String, model: String, hosted: bool) -> (String, String) {
-    if hosted {
+/// A development build keeps a model the turn names on Cloud too, for comparing models; the cloud
+/// account still has to allow it.
+fn turn_model(provider: String, model: String, hosted: bool, named: bool) -> (String, String) {
+    if hosted && !(named && cfg!(debug_assertions)) {
         (HOSTED_MODEL.0.to_string(), HOSTED_MODEL.1.to_string())
     } else {
         (provider, model)
@@ -689,7 +691,8 @@ fn complete_turn(
     // A follow-up without a new log keeps the log this chat already has.
     let earlier = if log_id.is_empty() { latest_chat_log(c, chat) } else { None };
     let log_id = earlier.as_deref().unwrap_or(log_id);
-    let (provider, model) = turn_model(provider, model, key.is_empty());
+    let named = body["model"].as_str().is_some_and(|m| !m.is_empty());
+    let (provider, model) = turn_model(provider, model, key.is_empty(), named);
     let bench = bench_left(c).is_some() || sample.is_simulator();
     let skills = turn_skills(c, chat, body, sample, log_id);
     let detailed = body["detailed"].as_bool().unwrap_or(false);
