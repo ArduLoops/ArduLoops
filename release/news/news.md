@@ -1,10 +1,10 @@
-### What's new in 2.16.0
+### What's new in 2.17.0
 
-The assistant is tuned for fast, accurate and cheap answers, and now you decide how much it writes.
+Cloud now answers with a new model, GPT-6.1 Sol: we put six models through an exam of real pilot questions, and Sol gave the best accuracy for its price.
 
-- **A faster assistant** — its instructions are tuned for fast, accurate and cheap answers: it gets to the point in fewer steps, and a question costs fewer AI credits. A separate quality check on real pilot questions keeps the answers right. Ask it something you asked before and compare.
-- **Replies your way** — you now control how the assistant answers. By default it is short and to the point, with no filler, and the explanation and the alternatives are one click away. Want it all in the reply? Turn on Detailed replies in Options, More settings.
-- **Docs of your firmware** — parameter docs and source code come from the release your vehicle runs. With no vehicle, from the latest stable release.
-- **Renamed parameters** — advice written for an older release is read right: the assistant knows what 4.5 to 4.7 renamed, rescaled or inverted, such as ARMING_CHECK and ARMING_SKIPCHK.
-- **Chats side by side** — a chat keeps answering while you work in another. The list marks the chats that are answering and those with a new answer.
-- **Search in the docs** — a pre-arm message or any phrase finds the page that has it, not only a page title.
+- **A new Cloud model** — Cloud now runs on GPT-6.1 Sol from OpenAI. On our exam of 70 real pilot questions, graded blind against an expert checklist, it scored 9.1 out of 10 with no weak answers: level with the strongest models, at a lower cost. Nothing to set up: Cloud picks its model itself. Your Cloud questions now go to OpenAI instead of Google; the privacy policy is updated.
+- **The same price for a question** — a typical question costs about the same as before: about 14 AI credits. The previous model doubles in price on 1 January; with Sol, your questions do not.
+- **Using your own key?** — in our tests GPT-6.1 Sol gave the best quality for the price. Claude Sonnet 5.5 was a touch more accurate and the most expensive; Gemini 3.8 Flash was close behind Sol.
+- **Sharper log reviews** — PID and filter reviews suggest values only from what the log actually measured. When a log cannot show it, the review tells you what to record next time.
+- **Steadier SITL** — the simulator starts cleanly again after a reboot.
+- **Video soon** — how we tested the models and picked one: on our YouTube channel on 22 December.
