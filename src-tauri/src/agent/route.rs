@@ -113,17 +113,20 @@ pub fn route(
     }
 }
 
-/// The one Cloud model. Users ask it to download a log and investigate it, and on real crash logs
-/// Flash found the evidence where Luna stopped early (crash-log comparison, November 2026).
-/// Every plan includes it.
-const HOSTED_MODEL: (&str, &str) = ("gemini", "gemini-3.8-flash");
+/// A Cloud turn names no model: the server picks it (CLOUD_MODEL in arduloops-api; GPT-6.1 Sol since
+/// 2026-12-18), so Cloud can change models without an app update (owner, 2026-12-18).
+const CLOUD: &str = "cloud";
 
-/// Cloud has no model choice. A key of the user's own keeps the provider and model they set.
-/// A development build keeps a model the turn names on Cloud too, for comparing models; the cloud
-/// account still has to allow it.
+/// The settings row that stands for Cloud. It stays "gemini", the row earlier versions made, so an
+/// OpenAI or Gemini key of the user's own is not mixed up with it by a new name.
+const HOSTED_ROW: &str = "gemini";
+
+/// Cloud has no model choice: the turn asks for "cloud". A key of the user's own keeps the provider
+/// and model they set. A development build keeps a model the turn names on Cloud, for comparing
+/// models; the cloud account still has to allow it.
 fn turn_model(provider: String, model: String, hosted: bool, named: bool) -> (String, String) {
     if hosted && !(named && cfg!(debug_assertions)) {
-        (HOSTED_MODEL.0.to_string(), HOSTED_MODEL.1.to_string())
+        (CLOUD.to_string(), String::new())
     } else {
         (provider, model)
     }
@@ -136,7 +139,7 @@ fn arm_default_hosted(c: &Connection) {
     if hosted_active > 0 {
         return;
     }
-    let (provider, model) = HOSTED_MODEL;
+    let (provider, model) = (HOSTED_ROW, CLOUD);
     let _ = c.execute("UPDATE ai_provider SET active=0", []).ok();
     let _ = c.execute(
         "INSERT INTO ai_provider (provider, active, model, status, storage, updated_at) VALUES (?1, 1, ?2, 'ready', 'hosted', ?3)

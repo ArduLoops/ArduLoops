@@ -1233,14 +1233,15 @@ mod turn_model_tests {
 
     #[test]
     fn cloud_always_uses_its_one_model() {
-        let flash = ("gemini".to_string(), "gemini-3.8-flash".to_string());
-        assert_eq!(turn_model("openai".into(), "gpt-6-luna".into(), true, false), flash);
-        assert_eq!(turn_model("gemini".into(), "gemini-3.1-pro-preview".into(), true, false), flash);
+        // Cloud names no model: the server picks it.
+        let cloud = ("cloud".to_string(), String::new());
+        assert_eq!(turn_model("openai".into(), "gpt-6-luna".into(), true, false), cloud);
+        assert_eq!(turn_model("gemini".into(), "gemini-3.8-flash".into(), true, false), cloud);
         // An own key keeps its provider and model.
         assert_eq!(turn_model("openai".into(), "gpt-6-sol".into(), false, false), ("openai".into(), "gpt-6-sol".into()));
         // A development build keeps a model the turn names.
         let named = turn_model("openai".into(), "gpt-6-luna".into(), true, true);
-        assert_eq!(named == flash, !cfg!(debug_assertions));
+        assert_eq!(named == cloud, !cfg!(debug_assertions));
     }
 }
 
