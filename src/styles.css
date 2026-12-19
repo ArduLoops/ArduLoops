@@ -226,6 +226,14 @@
   .studio-tabs button[aria-selected="true"] span {
     text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px;
   }
+  /* The phone's workspace tabs (WorkspaceTabs on a phone width): equal segments a finger can hit, a row of their own. */
+  .studio-tabs.phone-tabs { flex: none; width: 100%; box-sizing: border-box; gap: 2px; padding: 2px; border-radius: 9px; background: var(--sunk); }
+  .studio-tabs.phone-tabs button,
+  .studio-tabs.phone-tabs button:not(:first-child) { flex: 1; justify-content: center; height: 32px; margin: 0; border-radius: 7px; }
+  .studio-tabs.phone-tabs button:not(:first-child)::before { content: none; }
+  .studio-tabs.phone-tabs button[aria-selected="true"] { background: var(--btn); }
+  .studio-tabs.phone-tabs button[aria-selected="true"] span { text-decoration: none; }
+  .work-bar:has(> .phone-tabs) { flex-wrap: wrap; row-gap: 6px; }
   .work { padding: 6px 10px 8px; gap: 6px; overflow: hidden; }
   .controller-tabs { gap: 18px; padding: 6px 2px 0; border-bottom: 1px solid #1d232c; margin-bottom: 4px; }
   .controller-tabs button { padding-bottom: 7px; }
@@ -282,10 +290,9 @@
     padding-right: env(safe-area-inset-right, 0px);
   }
   @media (max-width: 720px) {
-    .sitl-btn, .app.sitl-open .sim-rail { display: none; }
     .app.android header { padding-left: 12px; }
     header { padding: 6px 10px 6px 12px; }
-    header { flex-wrap: nowrap; }
+    header { flex-wrap: nowrap; column-gap: 8px; }
     .hdr-right { flex: 1 1 auto; width: auto; min-width: 0; margin-left: auto; justify-content: flex-end; gap: 6px; }
     header h1 { align-items: center; }
     .hdr-title { flex: none; }
@@ -293,6 +300,9 @@
     header h1 .hdr-brand { display: flex; align-items: center; position: relative; }
     header h1 .hdr-brand:hover { color: inherit; }
     .hdr-mark { display: block; width: 22px; height: 22px; border-radius: 4px; }
+    /* A phone header keeps the view menu (it has Home), the link and the options: the mark and the SITL icon give their room to the link. */
+    header h1 .hdr-brand, header h1 .hdr-dot, header .sitl-btn svg { display: none; }
+    header .sitl-btn { padding: 0 10px; }
     .hdr-name {
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -302,9 +312,13 @@
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
       overflow: hidden;
-      padding: 0 8px 12px;
+      padding: 0 0 max(env(safe-area-inset-bottom, 0px), 6px);
     }
+    /* One frame on a phone: the panel fills the screen with no card of its own around the cards inside it. */
+    main > aside, main > .scope { border-radius: 0; background: var(--panel); padding: 8px 10px 6px; }
     main > .scope { display: none; }
+    /* The mission and the Lua scripts take the whole screen in place of the flight panel (the phone tabs). */
+    main > .scope.mission, main > .scope.scripts, main > .scope.controller { display: flex; flex-direction: column; min-height: 0; }
     /* A board (saved, or the one on the link) is the whole screen, not a side scope. */
     main.board-main > .scope { display: flex; flex-direction: column; min-height: 0; }
     aside { display: flex; overflow: auto; }

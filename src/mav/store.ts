@@ -163,6 +163,19 @@ export function getParamsSnapshot(): Record<string, number> {
 type LinkBits = { ok: boolean; frame: Sample["frame"] };
 let linkBits: LinkBits = { ok: false, frame: "" };
 
+/**
+ * Every parameter the vehicle counts has arrived. Asking for the list again makes the board send all of
+ * them, and ArduPilot holds its telemetry streams back while it does (ATTITUDE near 0 Hz for seconds).
+ */
+export function paramsComplete(s: Sample = snapshot): boolean {
+  const count = s.param_count ?? 0;
+  if (!count) return false;
+  const params = s.params ?? {};
+  let received = 0;
+  for (const name in params) if (Number.isFinite(params[name])) received += 1;
+  return received >= count;
+}
+
 export function getLinkBits(): LinkBits {
   if (linkBits.ok === snapshot.ok && linkBits.frame === snapshot.frame) return linkBits;
   linkBits = { ok: snapshot.ok, frame: snapshot.frame };

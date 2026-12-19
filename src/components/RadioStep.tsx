@@ -187,7 +187,7 @@ export function RadioStep() {
                 <span>{t("Transmitter on, and the model selected on it")}</span>
                 <span>{t("Receiver bound: its light is solid, not blinking")}</span>
                 <span>{t("Receiver on the port ArduPilot reads (SERIALn_PROTOCOL 23)")}</span>
-                <button type="button" className="setup-fix" onClick={() => askAssistant(t(STEP_BUTTONS.receiver.text))}>{t(STEP_BUTTONS.receiver.label)}</button>
+                <button type="button" className="setup-fix" onClick={() => askAssistant(t(STEP_BUTTONS.receiver.text), STEP_BUTTONS.receiver.label)}>{t(STEP_BUTTONS.receiver.label)}</button>
               </div>
             ) : null}
             {job(2, calibrated ? "done" : sending ? "warn" : "todo", "Stick ends", !sending ? t("Needs a signal") : calibrated ? t("Calibrated") : t("ArduPilot's defaults, 1100 to 1900: not calibrated"), t("Calibrate"), () => setOpen("ends"), !calibrated)}

@@ -91,7 +91,8 @@ function PlaneWorkspaces({
   if (workspace === "scripts") {
     return (
       <MainSplit>
-        <Suspense fallback={<section className="scope work"><p className="work-empty">…</p></section>}>
+        {/* The placeholder has the scripts class, so the phone keeps its strip layout while the code loads. */}
+        <Suspense fallback={<section className="scope work scripts"><p className="work-empty">…</p></section>}>
           <ScriptsLibrary current="scripts" ids={PLANE_WORKSPACES} onWorkspace={setWorkspace} />
         </Suspense>
         <Aside

@@ -163,6 +163,15 @@
   .log-pop .cyan { color: var(--cyan); }
   .log-scrim { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; background: #000a; border-radius: 8px; }
   .log-dlg { display: flex; flex-direction: column; width: min(480px, calc(100% - 32px)); max-height: calc(100% - 24px); border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 12px 40px #000a; }
+  /* Phone: the log list grows with its rows and the page scrolls, so a scrim inside it centred the dialog
+     below the screen. Cover the screen instead. */
+  @media (max-width: 720px) {
+    .log-scrim {
+      position: fixed; z-index: var(--z-sheet); border-radius: 0;
+      padding: max(var(--status-top, 0px), 12px) 0 max(env(safe-area-inset-bottom, 0px), 12px); box-sizing: border-box;
+    }
+    .log-scrim .log-dlg { max-height: 100%; }
+  }
   .log-dlg.wide { width: min(720px, calc(100% - 32px)); }
   .log-dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); }
   .log-dlg-head b { font-size: 15px; }

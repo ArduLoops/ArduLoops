@@ -50,6 +50,12 @@ jobs:
           sed -i 's/usesCleartextTraffic"\] = "false"/usesCleartextTraffic"] = "true"/' "$gradle"
           grep -q 'usesCleartextTraffic"\] = "false"' "$gradle" && exit 1
           grep -q 'usesCleartextTraffic"\] = "true"' "$gradle"
+          # SITL: the arducopter and arduplane programs, prebuilt and committed (scripts/build-sitl-android.sh).
+          # Android starts a program only from the app's native library folder, and only when the
+          # libraries are extracted there at install, so they ship as lib*.so with legacy packaging.
+          mkdir -p src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
+          cp src-tauri/sitl/android/arm64-v8a/*.so src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/
+          printf '\nandroid { packaging { jniLibs { useLegacyPackaging = true } } }\n' >> "$gradle"
       - name: Version
         # The version lives in Cargo.toml only. Desktop builds read it from there; the Android build does
         # not, and without it the APK is versionName 1.0 / versionCode 1, which cannot update an installed app.
@@ -94,6 +100,9 @@ jobs:
             --out "$out" \
             "$aligned"
           "$bt/apksigner" verify --verbose "$out"
+          # The SITL programs are in the APK and extracted at install.
+          unzip -l "$out" | grep -q 'lib/arm64-v8a/libarducopter.so' || { echo "APK has no SITL"; exit 1; }
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$out" | grep -q 'extractNativeLibs.*=true' || { echo "APK does not extract native libraries"; exit 1; }
           new_cert=09825e2c87aa57923cd59b63f6c659afc21c224ee3d6cba0f646c8571e19a038
           "$bt/apksigner" verify --print-certs --min-sdk-version 28 "$out" | grep -q "SHA-256 digest: $new_cert" || { echo "APK is not signed with the new key for Android 9+"; exit 1; }
           # An APK whose versionCode is not this release's cannot update the installed app.

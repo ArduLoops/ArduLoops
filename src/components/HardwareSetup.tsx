@@ -251,7 +251,7 @@ export function FixButton({ text, focus, small, onSent }: { text: string; focus?
       onClick={(ev) => {
         ev.stopPropagation();
         setViewFocus(focus);
-        askAssistant(text);
+        askAssistant(text, "Fix");
         onSent?.();
       }}
     >
@@ -711,7 +711,7 @@ export const HardwareSetup = memo(function HardwareSetup() {
               <p>{simOpen ? t("What this simulation was started with: settings, command, and the files it reads.") : sensOpen ? t("The board's sensors with live health, its memory, and its page in the ArduPilot tree.") : overview ? t("First setup for a {frame}. Work top to bottom; the order matters.", { frame: t(frame) }) : t(step.body)}</p>
             </div>
             {page ? null : overview ? (
-              <AskButton label={t(WALK.label)} onClick={() => askAssistant(t(WALK.text, { frame: t(frame) }))} />
+              <AskButton label={t(WALK.label)} onClick={() => askAssistant(t(WALK.text, { frame: t(frame) }), WALK.label)} />
             ) : (
               <AskButton
                 label={t("Ask")}

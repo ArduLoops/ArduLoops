@@ -691,6 +691,7 @@ fn complete_turn(
     claim_steers_through(c, chat, latest_message_id(c, chat));
     let history = prepare_context(c, chat);
     let reasoning = body["reasoning"].as_str().unwrap_or("");
+    set_turn_starter(chat, &body["starter"]);
     // A follow-up without a new log keeps the log this chat already has.
     let earlier = if log_id.is_empty() { latest_chat_log(c, chat) } else { None };
     let log_id = earlier.as_deref().unwrap_or(log_id);

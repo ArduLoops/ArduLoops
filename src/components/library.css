@@ -45,11 +45,13 @@
   .work-row { display: grid; align-items: center; gap: 8px; min-height: 28px; padding: 3px 8px; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   @media (max-width: 680px) {
-    .split { grid-template-columns: 1fr; }
+    /* The list fills the height and the category row keeps its own, also while the list is empty. */
+    .split { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
     .param-main, .side-nav { grid-column: 1; grid-row: auto; }
     .param-main > .table-tools { flex-wrap: nowrap; }
     /* One row that scrolls sideways, so the list keeps the height. */
-    .side-nav { flex-direction: row; flex-wrap: nowrap; overflow: auto hidden; max-height: none; scrollbar-width: none; }
+    /* The end has room to scroll out from under the assistant button. */
+    .side-nav { flex-direction: row; flex-wrap: nowrap; overflow: auto hidden; max-height: none; scrollbar-width: none; padding-right: 60px; }
     .side-nav b { flex: none; align-self: center; }
     .side-nav button { flex: none; width: auto; white-space: nowrap; }
   }

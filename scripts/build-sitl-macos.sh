@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build ArduPilot SITL for the macOS release and stage it for Tauri resources.
+# Build ArduPilot SITL for macOS into src-tauri/sitl/macos/<target>. The binaries are committed:
+# the release copies them into the app's resources and does not build them. Run on a Mac.
 # Usage: scripts/build-sitl-macos.sh aarch64-apple-darwin|x86_64-apple-darwin
 set -euo pipefail
 
@@ -14,7 +15,7 @@ case "$TARGET" in
 esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$ROOT/src-tauri/resources/sitl"
+DEST="$ROOT/src-tauri/sitl/macos/$TARGET"
 TAG="${ARDUPILOT_TAG:-Copter-4.7.0}"
 SRC="${RUNNER_TEMP:-/tmp}/ardupilot-$TAG"
 
@@ -50,4 +51,4 @@ if [ "$TARGET" = "x86_64-apple-darwin" ]; then
 else
   file "$DEST/arducopter" | grep -q arm64
 fi
-echo "staged $DEST for $TARGET"
+echo "built $DEST for $TARGET; update src-tauri/sitl/macos/NOTICE.txt if the tag changed"

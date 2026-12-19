@@ -17,10 +17,34 @@
   .side-nav.shut { padding: 4px 3px; overflow: hidden; }
   .side-nav.shut .lua-files-toggle { margin: 0 auto; }
   .lua-main { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-  .lua-bar { flex-wrap: wrap; }
+  .lua-bar, .param-main > .lua-bar { flex-wrap: wrap; }
+  /* Narrow: the script list is one row on top, and the editor fills the rest. */
+  @media (max-width: 680px) {
+    .split.lua-split { grid-template-rows: auto minmax(0, 1fr); }
+  }
   .lua-bar b { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-size: 12px; font-weight: 650; }
   .lua-editor.busy { pointer-events: none; user-select: none; }
-  .lua-bar button { margin: 0; padding: 2px 8px; font-size: 11px; }
+  .lua-bar { gap: 10px; min-height: 30px; padding: 0 0 2px; }
+  .lua-bar .lua-file { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 13px; font-weight: 500; }
+  .lua-dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+  .lua-heap {
+    padding: 2px 8px; border-radius: 999px; background: var(--sunk); color: var(--dim);
+    font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .lua-acts { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+  .lua-ask { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 12px; }
+  .lua-bar button.lua-act {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px; margin: 0; padding: 0 10px;
+    border-radius: 6px; background: transparent; color: var(--dim); font-size: 12px;
+  }
+  .lua-bar button.lua-act:hover:not(:disabled) { background: #202b38; color: var(--ink); }
+  .lua-bar button.lua-act.icon { width: 26px; padding: 0; justify-content: center; }
+  .lua-bar button.lua-act.del:hover:not(:disabled), .lua-bar button.lua-act.hot { color: var(--hot); }
+  .lua-bar button.lua-act:disabled { opacity: .35; }
+  .lua-bar button.lua-act.save { margin-left: 4px; box-shadow: inset 0 0 0 1px var(--line); }
+  .lua-bar button.lua-act.save.ready { background: var(--cyan); color: #06121a; box-shadow: none; opacity: 1; }
+  .lua-bar button.lua-act.save.ready:hover { background: #7dd3fa; color: #06121a; }
+  .lua-bar .lua-name button { margin: 0; padding: 2px 8px; font-size: 11px; }
   .lua-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
   .lua-lead { margin: 0; color: var(--dim); font-size: 12px; line-height: 1.4; }
   .lua-lead button { margin-top: 6px; }
@@ -33,4 +57,29 @@
   .lua-editor .cm-scroller { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
   .lua-editor .cm-line.cm-lua-quote { background: rgba(120, 190, 220, 0.10); }
   .lua-editor .cm-gutterElement.cm-lua-quote-gutter { color: var(--cyan); background: rgba(120, 190, 220, 0.18); }
+  /* Phone (ScriptsLibrary with usePhone): the list of scripts, or one open script with a way back. */
+  .lua-phone { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .lua-phone-bar { display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  .lua-phone-bar > b { flex: 1; min-width: 0; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  .lua-phone-bar > b small { color: var(--dim); font-weight: 400; font-size: 12px; }
+  .lua-phone-bar button { margin: 0; height: 34px; padding: 0 12px; font-size: 13px; }
+  .lua-phone-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-weight: 500; }
+  .lua-phone-bar .lua-back { display: inline-flex; align-items: center; gap: 4px; padding: 0 10px 0 6px; background: transparent; color: var(--cyan); }
+  .lua-phone-bar .lua-icon { width: 34px; padding: 0; display: grid; place-items: center; }
+  .lua-phone-bar .lua-name { display: flex; gap: 6px; flex: 1; min-width: 0; }
+  .lua-phone-bar .lua-name input { flex: 1; min-width: 0; height: 34px; box-sizing: border-box; }
+  .lua-phone-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; overflow: auto; min-height: 0; }
+  .lua-phone-list button {
+    width: 100%; margin: 0; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 12px;
+    border-radius: 10px; background: var(--sunk); color: var(--ink); text-align: left; font-size: 14px;
+  }
+  .lua-phone-list button > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
+  .lua-phone-list button > small { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .lua-phone-list button > svg { color: var(--dim); flex: none; }
+  .lua-phone-reload { align-self: flex-start; flex: none; margin: 0; }
+  .lua-phone-list { padding-bottom: 4px; }
+  .lua-phone > .lua-editor { flex: 1; min-height: 0; }
+  .lua-ask { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+  .lua-ask > span { flex: 1; min-width: 0; }
+  .lua-ask button { margin: 0; }
 }

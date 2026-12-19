@@ -194,7 +194,8 @@ export const SITL_LINK_EVENT = "arduloops:sitl-link";
 /** Start SITL with the saved rail settings for this frame, from outside the rail (the home page). */
 export function startSitl(vehicle: "copter" | "plane"): void {
   const prefs = { ...loadSitlPrefs(), vehicle };
-  saveSitlPrefs(prefs);
+  // Wipe is for one start: the next start keeps the parameters.
+  saveSitlPrefs({ ...prefs, wipe: false });
   window.dispatchEvent(new CustomEvent(SITL_LINK_EVENT, { detail: SITL_LINK }));
   send(startCmd(prefs, prefs.engine));
 }
@@ -340,7 +341,9 @@ function SitlLaunch({
   function launch(p: SitlPrefs, e: SitlEngine | undefined) {
     onSitlLink(SITL_LINK);
     send(startCmd(p, e));
-    addLog(t("Start") + " · " + t(p.vehicle) + (e === "wasm" ? " · WASM" : ""), "cmd");
+    addLog(t("Start") + " · " + t(p.vehicle) + (e === "wasm" ? " · WASM" : "") + (p.wipe ? " · " + t("Wipe") : ""), "cmd");
+    // Wipe is for one start: the next start, and a reboot, keep the parameters.
+    if (p.wipe) setPref({ wipe: false });
   }
 
   function onStart() {

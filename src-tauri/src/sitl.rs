@@ -1,6 +1,7 @@
 //! In-app SITL: Mission Planner Cygwin binaries on Windows, firmware
 //! `SITL_x86_64_linux_gnu` ELFs on Linux, and the macOS release bundle
-//! (`resources/sitl`). Spawn `--serial0 tcp:5770` for this app, `--serial1 tcp:5760`
+//! (`resources/sitl`), and on Android arm64 the programs packaged as `libarducopter.so` and
+//! `libarduplane.so` in the APK (`src-tauri/sitl/android`, `scripts/build-sitl-android.sh`). Spawn `--serial0 tcp:5770` for this app, `--serial1 tcp:5760`
 //! for another ground station, and `--serial2 udpclient:127.0.0.1:14550`.
 //! A broadcast target drops the GCS reply, so Mission Planner never gets MISSION_COUNT.
 //! On Linux (or with `ARDULOOPS_SITL=wasm`) the WebAssembly build runs instead, in a hidden
@@ -599,8 +600,10 @@ fn run_job(
     let log = File::create(run_dir.join("sitl.log")).map_err(|e| format!("sitl.log: {e}"))?;
     let log_err = log.try_clone().map_err(|e| e.to_string())?;
     cmd.stdout(Stdio::from(log)).stderr(Stdio::from(log_err));
+    // `-w`, not `--wipe`: on reboot SITL starts itself again with the same arguments and drops only `-w`.
+    // With `--wipe` every reboot erased the parameters, and the defaults put the physics' frame back.
     if opts.wipe {
-        cmd.arg("--wipe");
+        cmd.arg("-w");
     }
     // A fresh EEPROM takes the frame or outputs the model simulates. A stored value stays as it is.
     if !defaults.is_empty() {
@@ -653,7 +656,7 @@ fn run_job(
     log::info!(
         "sitl spawn {} -M{model} -O{home} -s{speedup} --serial0 tcp:5770 --serial1 tcp:5760 --serial2 udpclient:127.0.0.1:14550{}",
         exe.display(),
-        if opts.wipe { " --wipe" } else { "" }
+        if opts.wipe { " -w" } else { "" }
     );
 
     // A run stopped just now can still hold its ports; a new one that finds them taken exits at once.
@@ -861,14 +864,20 @@ fn fetch_sitl(
         install_bundled(&src, &dest)?;
         Ok(dest)
     }
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    {
+        let _ = (ctl, gen, latest, root);
+        android_bundled(vehicle)
+    }
     #[cfg(not(any(
         windows,
         target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64")
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "android", target_arch = "aarch64")
     )))]
     {
         let _ = (ctl, gen, latest, root, vehicle);
-        Err("in-app SITL needs Windows, Linux x86_64, or the macOS release bundle".into())
+        Err("in-app SITL needs Windows, Linux x86_64, macOS or Android arm64".into())
     }
 }
 
@@ -934,7 +943,31 @@ fn install_bundled(src: &Path, dest: &Path) -> Result<(), String> {
     chmod_exec(dest)
 }
 
-#[cfg(unix)]
+/// The SITL program in the APK. Android starts programs only from the app's native library folder, where
+/// it put this app's own library too, so it is found next to that one and run from there.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+fn android_bundled(vehicle: &str) -> Result<PathBuf, String> {
+    let name = if vehicle == "plane" { "libarduplane.so" } else { "libarducopter.so" };
+    let maps = fs::read_to_string("/proc/self/maps").map_err(|e| format!("/proc/self/maps: {e}"))?;
+    let dir = native_lib_dir(&maps).ok_or("the app's native library folder was not found")?;
+    let path = dir.join(name);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("no {name} in this APK"))
+    }
+}
+
+/// The folder of this app's own library (`libarduloops_lib.so`) in `/proc/self/maps`.
+#[cfg(any(test, all(target_os = "android", target_arch = "aarch64")))]
+fn native_lib_dir(maps: &str) -> Option<PathBuf> {
+    maps.lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| path.ends_with("/libarduloops_lib.so"))
+        .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 fn chmod_exec(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
@@ -1132,12 +1165,17 @@ fn download_powershell(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 fn sitl_root() -> Result<PathBuf, String> {
+    // Android sets no HOME: the app's own data folder.
+    #[cfg(target_os = "android")]
+    {
+        Ok(crate::db::data_dir().join("sitl"))
+    }
     #[cfg(windows)]
     {
         let base = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
         Ok(PathBuf::from(base).join("ArduLoops").join("sitl"))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
             return Ok(PathBuf::from(xdg).join("ArduLoops").join("sitl"));
@@ -1630,6 +1668,14 @@ mod win_proc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_native_library_folder_is_where_the_app_library_is_mapped() {
+        let maps = "7a1c000000-7a1c100000 r--p 00000000 fe:2b 123 /data/app/~~x==/com.iampm.arduloops-y==/lib/arm64/libarduloops_lib.so\n\
+                    7a1d000000-7a1d001000 r--p 00000000 00:00 0 [anon:x]\n";
+        assert_eq!(native_lib_dir(maps), Some(PathBuf::from("/data/app/~~x==/com.iampm.arduloops-y==/lib/arm64")));
+        assert_eq!(native_lib_dir("7a1d000000-7a1d001000 r--p 00000000 00:00 0 /system/lib64/libc.so\n"), None);
+    }
 
     #[test]
     fn a_launch_becomes_one_shell_line() {

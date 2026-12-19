@@ -7,7 +7,7 @@ import { noteUi, sameParam, send, writeParam } from "../mav/cmd";
 import { APP_HTTP } from "../mav/link";
 import { downloadParamBackup } from "../mav/paramBackup";
 import { parseParamFile } from "../mav/paramFile";
-import { getLinkBits, getParamsSnapshot, getSnapshot, subscribe } from "../mav/store";
+import { getLinkBits, getParamsSnapshot, getSnapshot, paramsComplete, subscribe } from "../mav/store";
 import { toggleParamStar, useParamStars } from "../lib/paramStars";
 
 type ParamDoc = { human?: string; doc?: string; min?: string; max?: string; range?: string; units?: string };
@@ -89,8 +89,9 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
   const [limit, setLimit] = useState(24);
   const [listH, setListH] = useState(0);
 
+  // A list that is already complete is not asked for again on open: the Refresh button does that.
   useEffect(() => {
-    if (focus || !link.ok) return;
+    if (focus || !link.ok || paramsComplete()) return;
     send({ op: "params_list" });
   }, [focus, link.ok]);
 

@@ -11,8 +11,8 @@ import type { StepState } from "../lib/setupSteps";
  * `{name}` placeholders are filled when the phrase is translated.
  */
 
-/** A short button label and the longer text it puts in the composer. */
-export type Phrase = { label: string; text: string };
+/** A short button label and the longer text it puts in the composer; `id` is the English label once the phrase is translated. */
+export type Phrase = { label: string; text: string; id?: string };
 /** A phrase whose button label is the text itself, or lives elsewhere. */
 export type Text = { text: string };
 
@@ -44,9 +44,9 @@ const EMPTY_LINKED: Record<"plane" | "copter" | "other", Phrase[]> = {
 
 // ── Empty chat, no link ──────────────────────────────────────────────────────
 
-/** Nothing can be read from the board, so they work on the log attached to the chat and help to connect. */
+/** Nothing can be read from the board, so they start the simulator to try the app, or work on the log attached to the chat. */
 const EMPTY_OFFLINE: Phrase[] = [
-  { label: "Connect the vehicle", text: "Help me connect my vehicle to ArduLoops: USB, telemetry radio, Wi-Fi or SITL. Ask what I have first." },
+  { label: "Try it in the simulator", text: "Start the simulator with a copter and link ArduLoops to it, so I can try the app without a vehicle." },
   { label: "Review the log", text: "Review the attached log: what the vehicle did, every warning, failsafe and error, vibration and power, and how well the control loops and filters are tuned. What should be fixed, and why? I will write the changes when the vehicle is linked." },
   { label: "WebTools check of the log", text: "Check the attached log with the WebTools that apply to it. Give each finding with its number and the parameter it points to." },
 ];
@@ -77,7 +77,7 @@ const LUA_FILE: Phrase[] = [
 
 /** One-tap questions for the screen the assistant sees; null where the screen has none of its own. Already translated. */
 export function screenStarters(v: SetupView, linked: boolean, t: Tr): Phrase[] | null {
-  const tr = (p: Phrase, vars?: Record<string, string>) => ({ label: t(p.label), text: t(p.text, vars) });
+  const tr = (p: Phrase, vars?: Record<string, string>) => ({ label: t(p.label), text: t(p.text, vars), id: p.label });
   if (v.view === "mission") return [...MISSION, ...(v.vehicle === "copter" ? [MISSION_SPLINES] : []), MISSION_HOME].map((p) => tr(p));
   if (v.view === "lua") {
     const file = v.detail && "file" in v.detail ? v.detail.file : "";
@@ -112,13 +112,17 @@ const STEP_ASK = {
 };
 
 /** Questions offered when Ask opens the chat on a setup step, from what the step shows now. Translated. */
-export function stepAskStarters(t: Tr, title: string, frame: string, st: { state: StepState; reason: string } | undefined, drafted: boolean): string[] {
-  const out: string[] = [];
-  if (drafted) out.push(t(STEP_ASK.drafted.text, { frame: t(frame) }));
-  if (st?.state === "fail") out.push(t(STEP_ASK.fail.text, { reason: st.reason }));
-  else if (st?.state === "warn" && st.reason) out.push(t(STEP_ASK.warn.text, { reason: st.reason }));
-  else if (st?.state === "todo") out.push(t(STEP_ASK.todo.text, { step: t(title) }));
-  if (!out.length) out.push(t(STEP_ASK.explain.text, { step: t(title), frame: t(frame) }));
+export function stepAskStarters(t: Tr, title: string, frame: string, st: { state: StepState; reason: string } | undefined, drafted: boolean): Phrase[] {
+  const out: Phrase[] = [];
+  const add = (key: keyof typeof STEP_ASK, vars: Record<string, string>) => {
+    const text = t(STEP_ASK[key].text, vars);
+    out.push({ label: text, text, id: STEP_ASK[key].text });
+  };
+  if (drafted) add("drafted", { frame: t(frame) });
+  if (st?.state === "fail") add("fail", { reason: st.reason });
+  else if (st?.state === "warn" && st.reason) add("warn", { reason: st.reason });
+  else if (st?.state === "todo") add("todo", { step: t(title) });
+  if (!out.length) add("explain", { step: t(title), frame: t(frame) });
   return out;
 }
 

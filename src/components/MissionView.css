@@ -52,7 +52,7 @@
   .mission-side input[type="number"] {
     width: 5.2em; background: var(--sunk); color: var(--ink); border: 0; border-radius: 6px; padding: 3px 6px;
   }
-  .mission-rtl { justify-content: flex-start; }
+  .mission-side .mission-rtl { justify-content: flex-start; }
   .mission-presets, .mission-pts-head { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
   .mission-presets button, .mission-side > button, .mission-pts-head button { margin: 0; padding: 3px 8px; font-size: 12px; }
   .mission-pts-head { justify-content: space-between; }
@@ -202,4 +202,21 @@
     .mission-split { display: none; }
     .mission-side { max-height: 220px; }
   }
+  /* Phone (MissionView's data-pane): the map or the waypoints fill the screen, one at a time. */
+  .mission-panes { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--sunk); }
+  /* The actions stay the same on both panes, so the pane tabs sit under them, next to what they switch. */
+  .mission-panes { flex: none; order: 1; width: 100%; box-sizing: border-box; }
+  .mission-panes button { flex: 1; margin: 0; height: 34px; padding: 0 8px; border-radius: 6px; background: transparent; color: var(--dim); font-size: 12px; }
+  .mission-panes button[aria-selected="true"], .mission-panes button[aria-pressed="true"] { background: var(--btn); color: var(--ink); }
+  .mission[data-pane] .mission-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .mission[data-pane="map"] .mission-side { display: none; }
+  .mission[data-pane="points"] .mission-map { display: none; }
+  .mission[data-pane="points"] .mission-side { max-height: none; }
+  /* The phone's actions are a row of their own, sized for a finger: the load and erase icons, Upload, AUTO and RTL. */
+  .mission[data-pane] .mission-acts { flex: none; width: 100%; margin-left: 0; gap: 6px; }
+  .mission[data-pane] .mission-acts > button { height: 38px; min-width: 38px; margin: 0; padding: 0 12px; font-size: 13px; }
+  .mission[data-pane] .mission-acts > .mission-icon { width: 38px; padding: 0; display: grid; place-items: center; }
+  .mission[data-pane] .mission-acts > .mission-icon svg { width: 16px; height: 16px; }
+  .mission[data-pane] .mission-acts > .mission-upload { flex: 1; justify-content: center; }
+  .mission[data-pane] .mission-acts-sep { display: none; }
 }

@@ -13,6 +13,7 @@
     font: 650 14px/1.25 "Cascadia Mono", Consolas, ui-monospace, monospace;
     font-variant-numeric: tabular-nums; font-feature-settings: "tnum";
   }
+  .ro-tile .ro-key { display: none; text-transform: none; letter-spacing: 0; }
   .ro-tile em { margin-left: 3px; color: var(--dim); font-size: 10px; font-style: normal; font-weight: 600; }
   aside.idle .ro-tile b { color: var(--dim); }
   .ro-edit {

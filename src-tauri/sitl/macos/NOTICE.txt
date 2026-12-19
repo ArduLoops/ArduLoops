@@ -1,0 +1,5 @@
+<target>/arducopter and arduplane are the ArduPilot SITL programs for macOS,
+built from https://github.com/ArduPilot/ardupilot/tree/Copter-4.7.0 (board sitl).
+They are the binaries released in ArduLoops 2.17.0. The macOS release copies them into the app.
+ArduPilot is licensed under the GPLv3 in COPYING.txt.
+Rebuild on a Mac with scripts/build-sitl-macos.sh <target>.

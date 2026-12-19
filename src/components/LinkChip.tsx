@@ -6,6 +6,7 @@ import { APP_HTTP, formatLink, linkLabel, parseLink, type LinkKind } from "../ma
 import { splitNote } from "../lib/vehicleHeader";
 import { VEHICLE_SAVED } from "./ControllerBoard";
 import { useStorePicked } from "../mav/view";
+import { usePhone } from "../lib/phone";
 
 type Frame = "copter" | "plane";
 type ChipState = "off" | "wait" | "boot" | "bad" | "on" | "other";
@@ -187,7 +188,8 @@ export function LinkChip({
   }
 
   let label: ReactNode;
-  let action: { text: string; run: () => void } | null = null;
+  let action: { text: string; run: () => void; icon?: "go" | "retry" } | null = null;
+  const phone = usePhone();
   // The vehicle on the link is named by its board when it has a name; the frame word is the fallback.
   const who = name || (live ? t(live) : "");
   if (state === "on") {
@@ -199,21 +201,23 @@ export function LinkChip({
       </>
     );
     // On Home the vehicle on the link is one click away.
-    if (live && shell === "home") action = { text: t("Open {frame}", { frame: who }), run: () => onShowFrame(live) };
+    if (live && shell === "home") action = { text: t("Open {frame}", { frame: who }), run: () => onShowFrame(live), icon: "go" };
   } else if (state === "other" && live) {
     label = <span title={name || undefined}>{t("{frame} on link", { frame: who })}</span>;
-    action = { text: t("Show"), run: () => onShowFrame(live) };
+    action = { text: t("Show"), run: () => onShowFrame(live), icon: "go" };
   } else if (state === "wait") {
     label = <span>{t("Waiting HEARTBEAT")}</span>;
   } else if (state === "boot") {
     label = <span>{t("Rebooting…")}</span>;
   } else if (state === "bad") {
     label = <span>{shortReason(detail, t)}</span>;
-    action = { text: t("Retry"), run: () => onLink(kind, value) };
+    action = { text: t("Retry"), run: () => onLink(kind, value), icon: "retry" };
   } else {
     label = <span className="lc-url">{linkLabel(url)}</span>;
-    action = { text: t("Link"), run: () => onLink(kind, value) };
+    action = { text: t("Link"), run: () => onLink(kind, value), icon: "go" };
   }
+  // A phone header has room for the action's icon only; its label keeps the words.
+  const iconOnly = phone && action?.icon ? action.icon : null;
 
   const title =
     state === "on" || state === "other"
@@ -257,8 +261,27 @@ export function LinkChip({
           ) : null}
         </button>
         {action ? (
-          <button type="button" className="lc-act" onClick={action.run}>
-            {action.text}
+          <button
+            type="button"
+            className="lc-act"
+            onClick={action.run}
+            title={iconOnly ? action.text : undefined}
+            aria-label={iconOnly ? action.text : undefined}
+          >
+            {iconOnly ? (
+              <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                <path
+                  d={iconOnly === "retry" ? "M9.8 4.2A4 4 0 1 0 10 7M10 1.8v2.6H7.4" : "M2 6h7M6 2.5 9.5 6 6 9.5"}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            ) : (
+              action.text
+            )}
           </button>
         ) : null}
       </div>

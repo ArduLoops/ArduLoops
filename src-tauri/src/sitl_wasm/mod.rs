@@ -35,8 +35,14 @@ const UDP_PEER: &str = "127.0.0.1:14550";
 /// Time for the WebView to load the page and the firmware to send its first bytes.
 pub const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Platforms with a native SITL build (downloaded, or in the macOS bundle).
-pub const NATIVE: bool = cfg!(any(windows, target_os = "macos", all(target_os = "linux", target_arch = "x86_64")));
+/// Platforms with a native SITL build (downloaded, in the macOS bundle, or in the Android APK).
+/// The Android WebView gives no SharedArrayBuffer, so the WebAssembly build cannot run there.
+pub const NATIVE: bool = cfg!(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "android", target_arch = "aarch64")
+));
 
 /// The SITL builds this app can start, the default first.
 pub fn engines() -> Vec<String> {

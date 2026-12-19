@@ -4,7 +4,7 @@
   .studio {
     flex: 1; min-height: 0; min-width: 0;
     display: grid;
-    grid-template-columns: var(--studio-col1, 540px) 8px minmax(0, 1fr);
+    grid-template-columns: min(var(--studio-col1, 540px), calc(100% - 268px)) 8px minmax(0, 1fr);
     grid-template-rows: minmax(0, var(--studio-row-top, 1fr)) 8px minmax(0, var(--studio-row-bot, 1fr));
     column-gap: 0; row-gap: 0;
   }
@@ -68,10 +68,11 @@
   button:where(.pane-exp):hover { background: var(--btn-hover); }
 
   @media (max-width: 900px) {
-    .studio { grid-template-columns: min(var(--studio-col1, 540px), 46%) 8px minmax(0, 1fr); }
+    .studio:not(.sized) { grid-template-columns: min(var(--studio-col1, 540px), 46%) 8px minmax(0, 1fr); }
   }
-  /* Tablet landscape and small laptops: the scheme column never takes more than about a third of the studio. */
+  /* Tablet landscape and small laptops: until the user drags the gutter, the scheme column takes at most about a
+     third of the studio. */
   @media (min-width: 901px) and (max-width: 1279px) {
-    .studio { grid-template-columns: min(var(--studio-col1, 540px), 38%) 8px minmax(0, 1fr); }
+    .studio:not(.sized) { grid-template-columns: min(var(--studio-col1, 540px), 38%) 8px minmax(0, 1fr); }
   }
 }

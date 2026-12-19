@@ -350,6 +350,22 @@ function commentText(item: Proposal | undefined): string {
   }
 }
 
+/**
+ * A command, stick or wait card's line in the UI language. The bridge stores these lines in English
+ * (`agent/dispatch.rs`: "Takeoff (20 m)", "Sticks neutral (thr=1500)", "Waited 6s"); other lines pass as they are.
+ */
+function actionLine(tr: typeof import("../i18n/i18n").t, text: string): string {
+  let m: RegExpMatchArray | null;
+  if ((m = text.match(/^Takeoff \(([\d.]+) m\)$/))) return tr("Takeoff to {m} m", { m: m[1] });
+  if ((m = text.match(/^Condition reached in ([\d.]+)s$/))) return tr("Condition reached in {s} s", { s: m[1] });
+  if ((m = text.match(/^Waited ([\d.]+)s$/))) return tr("Waited {s} s", { s: m[1] });
+  if ((m = text.match(/^Wait cancelled \(([\d.]+)s\)$/))) return tr("Wait cancelled after {s} s", { s: m[1] });
+  if ((m = text.match(/^Change speed \(([\d.]+) m\/s\)$/))) return tr("Speed {v} m/s", { v: m[1] });
+  if (text === "Sticks neutral (thr=1500)") return tr("Sticks centred");
+  if (text === "Sticks throttle zero (thr=1000)") return tr("Throttle to zero");
+  return text;
+}
+
 function changeLine(tr: typeof import("../i18n/i18n").t, item: Proposal): string {
   if (item.kind === "mission") {
     const m = missionPayload(item);
@@ -364,7 +380,8 @@ function changeLine(tr: typeof import("../i18n/i18n").t, item: Proposal): string
     return tr("Write {name} · {bytes} B", { name: item.param, bytes: script.body.length });
   }
   if (!item.kind || item.kind === "param") return `${item.param} = ${fmt(item.new)} (${tr("was {value}", { value: fmt(item.old) })})`;
-  if (item.kind === "mode" || item.kind === "mav_cmd" || item.kind === "stick" || item.kind === "wait") return item.param;
+  if (item.kind === "mav_cmd" || item.kind === "stick" || item.kind === "wait") return actionLine(tr, item.param);
+  if (item.kind === "mode") return item.param;
   const payload = item.payload?.trim() ?? "";
   if (payload && !payload.startsWith("{")) return payload;
   if (payload.startsWith("{")) {
@@ -441,6 +458,76 @@ function ProposalIcon({ kind }: { kind: string }) {
     return <svg {...common}><rect x="2.4" y="2.2" width="11.2" height="11.6" rx="1.4" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M4.6 5.4h6.8M4.6 8h6.8M4.6 10.6h4.2" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" /></svg>;
   }
   return <svg {...common}><path d="M3 4.4h10M3 8h10M3 11.6h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /><circle cx="6" cy="4.4" r="1.2" fill="currentColor" /><circle cx="10.2" cy="8" r="1.2" fill="currentColor" /><circle cx="7.2" cy="11.6" r="1.2" fill="currentColor" /></svg>;
+}
+
+/** A finished card that reads as one chip: nothing left to decide and nothing more to show than its line. */
+function chipCard(items: Proposal[]): boolean {
+  if (items.some((item) => item.status === "pending" || item.status === "waiting")) return false;
+  const kind = cardKind(items);
+  return kind !== "flash" && kind !== "profile" && kind !== "comment";
+}
+
+/** The chip's words: what changed, short. A parameter shows old → new; more changes add "+n". */
+function chipLabel(tr: typeof import("../i18n/i18n").t, items: Proposal[]): string {
+  const shown = uniqueChanges(items);
+  const first = shown[0];
+  if (!first) return "";
+  const more = shown.length > 1 ? ` +${shown.length - 1}` : "";
+  if (!first.kind || first.kind === "param") return `${first.param} ${fmt(first.old)} → ${fmt(first.new)}${more}`;
+  if (first.kind === "script" && scriptPayload(first).op === "write") return `${first.param}${more}`;
+  if (first.kind === "mode") return `${first.param}${more}`;
+  if (first.kind === "mav_cmd" || first.kind === "stick" || first.kind === "wait") return `${actionLine(tr, first.param)}${more}`;
+  return `${cardTitle(tr, shown)}${more}`;
+}
+
+/**
+ * Finished cards in a row, as chips: the run of steps reads in one or two lines instead of a screen of cards.
+ * A failed step is red and says why on hover; a click opens that step's full card under the chips.
+ */
+function ProposalChips({
+  t, blocks, render,
+}: {
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  blocks: Extract<ThreadBlock, { kind: "proposal" }>[];
+  render: (block: Extract<ThreadBlock, { kind: "proposal" }>) => ReactNode;
+}) {
+  const [open, setOpen] = useState("");
+  const failed = blocks.filter((block) => block.items.some((item) => item.status === "failed")).length;
+  const shut = blocks.filter((block) => block.items.every((item) => item.status === "rejected_by_user" || item.status === "cancelled")).length;
+  const done = blocks.length - failed - shut;
+  const head = [
+    done ? t(done === 1 ? "{n} step done" : "{n} steps done", { n: done }) : "",
+    failed ? t("{n} failed", { n: failed }) : "",
+    shut ? t("{n} not run", { n: shut }) : "",
+  ].filter(Boolean).join(" · ");
+  const opened = blocks.find((block) => block.key === open);
+  return (
+    <div className="proposal-chips">
+      <p className={`proposal-chips-head${failed ? " bad" : ""}`}>{head}</p>
+      <div className="proposal-chips-row">
+        {blocks.map((block) => {
+          const bad = block.items.some((item) => item.status === "failed");
+          const off = !bad && block.items.every((item) => item.status === "rejected_by_user" || item.status === "cancelled");
+          const why = bad ? failedReason(block.items) : "";
+          const title = cardTitle(t, block.items);
+          return (
+            <button
+              key={block.key}
+              type="button"
+              className={`proposal-chip${bad ? " bad" : off ? " off" : ""}${open === block.key ? " on" : ""}`}
+              title={why ? `${title}: ${why}` : title}
+              aria-expanded={open === block.key}
+              onClick={() => setOpen((cur) => (cur === block.key ? "" : block.key))}
+            >
+              <ProposalIcon kind={cardKind(block.items)} />
+              <span>{chipLabel(t, block.items)}</span>
+            </button>
+          );
+        })}
+      </div>
+      {opened ? render(opened) : null}
+    </div>
+  );
 }
 
 /** Steps a scoped motors card will open: Safety → Direction · M3 → Done. */
@@ -607,6 +694,14 @@ export function Assistant({
     };
   }, []);
   const [draft, setDraft] = useState("");
+  // The offered phrase now in the composer (a starter, preset or setup button), for the questions statistics.
+  const prefill = useRef<{ id: string; text: string } | null>(null);
+  /** Typing keeps the phrase's id (the message counts as an edited starter); clearing the composer drops it. */
+  function draftFrom(text: string, id?: string) {
+    setDraft(text);
+    if (id) prefill.current = { id, text };
+    else if (!text.trim()) prefill.current = null;
+  }
   const [busy, setBusy] = useState(false);
   // Ask buttons elsewhere in the app send a prepared message; without an account they open Options.
   const configuredRef = useRef(false);
@@ -627,6 +722,7 @@ export function Assistant({
     messagesRef.current = [];
     setViewOff(false);
     setAskStarters([]);
+    prefill.current = null;
   }
   const newThreadRef = useRef(newThread);
   newThreadRef.current = newThread;
@@ -664,7 +760,10 @@ export function Assistant({
       // Ask: a new chat with the view chip on and the text in the composer, never sent. A running turn is not cut.
       if (!busyRef.current) newThreadRef.current?.();
       setAskStarters(detail.starters ?? []);
-      if (detail.text) setDraft(detail.text);
+      if (detail.text) {
+        setDraft(detail.text);
+        prefill.current = { id: detail.id || "ask", text: detail.text };
+      }
       if (detail.log) {
         const log = detail.log;
         setLogId(log);
@@ -857,6 +956,8 @@ export function Assistant({
     ev?.preventDefault();
     const text = (preset ?? draft).trim();
     if (!text) return;
+    const from = !preset && prefill.current ? { id: prefill.current.id, edited: text !== prefill.current.text.trim() } : null;
+    prefill.current = null;
     if (fresh) {
       // Do not cut into a turn that is still running: leave the text ready to send.
       if (busy) {
@@ -919,7 +1020,7 @@ export function Assistant({
         sendChat.current = id;
         setChatId(id);
       }
-      const res = await ai.send(id, text, getLang(), model, reasoning, attached, quoted, ctrl.signal, viewed, pics);
+      const res = await ai.send(id, text, getLang(), model, reasoning, attached, quoted, ctrl.signal, viewed, pics, from);
       if (!res.ok) setNote(res.status || "network unavailable");
       const gen = openThread();
       const thread = await ai.thread(id);
@@ -1178,7 +1279,7 @@ export function Assistant({
             bench={status?.bench || null}
             quota={hostedQuota(status)}
             onPick={(id) => { setViewOff(false); setAskStarters([]); setChatId(id); }}
-            onDraft={setDraft}
+            onDraft={draftFrom}
             onModel={setModel}
             onSend={(preset) => void onSend(undefined, preset)}
             onRetry={(text, pics) => void onSend(undefined, text, false, pics)}
@@ -1291,7 +1392,7 @@ export function Assistant({
               quota={hostedQuota(status)}
               compact={!detached || narrow}
               onPick={(id) => { setViewOff(false); setAskStarters([]); setChatId(id); }}
-              onDraft={setDraft}
+              onDraft={draftFrom}
               onModel={setModel}
               onSend={(preset) => void onSend(undefined, preset)}
               onRetry={(text, pics) => void onSend(undefined, text, false, pics)}
@@ -1388,22 +1489,9 @@ function logTitle(item: LocalLog, t: (k: string, vars?: Record<string, string | 
   return logName(item.id);
 }
 
-/** Flight time, or the time it was stored when the log has no GPS time. Local time. */
-function logWhen(item: LocalLog): string {
-  const raw = item.flight_utc || item.saved_at;
-  if (!raw) return "";
-  const at = new Date(raw);
-  if (Number.isNaN(at.getTime())) return "";
-  const two = (n: number) => String(n).padStart(2, "0");
-  const year = at.getFullYear() === new Date().getFullYear() ? "" : `.${at.getFullYear()}`;
-  return `${two(at.getDate())}.${two(at.getMonth() + 1)}${year} ${two(at.getHours())}:${two(at.getMinutes())}`;
+function PlusIcon({ d }: { d: string }) {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d={d} /></svg>;
 }
-
-function boardKey(uid: string | undefined): string {
-  return (uid || "").replace(/[^0-9a-z]/gi, "").toUpperCase();
-}
-
-const LOG_ROWS = 60;
 
 function ChatPane({
   t, chats, chatId, messages, proposals, draft, busy, followUser, note, model, models, cloud, bench, quota, compact,
@@ -1428,7 +1516,8 @@ function ChatPane({
   quota: { left: number; limit: number; credits: number | null } | null;
   compact?: boolean;
   onPick: (id: string) => void;
-  onDraft: (v: string) => void;
+  /** `id` names the offered phrase that filled the composer. */
+  onDraft: (v: string, id?: string) => void;
   onModel: (v: string) => void;
   onSend: (preset?: string) => void;
   onRetry: (text: string, images: string[]) => void;
@@ -1509,18 +1598,6 @@ function ChatPane({
   const [importing, setImporting] = useState<{ name: string; sent: number; total: number } | null>(null);
   const [importNote, setImportNote] = useState("");
   const [importDone, setImportDone] = useState("");
-  const [logQuery, setLogQuery] = useState("");
-  const thisBoard = boardKey(drone.boot_uid);
-  const [logScope, setLogScope] = useState<"board" | "all">("board");
-  const logRows = useMemo(() => {
-    const words = logQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const scoped = logScope === "board" && thisBoard ? logs.filter((item) => boardKey(item.vehicle) === thisBoard) : logs;
-    const found = scoped.filter((item) => {
-      const hay = `${logTitle(item, t)} ${item.board || ""} ${item.vehicle || ""} ${logWhen(item)} ${item.id}`.toLowerCase();
-      return words.every((word) => hay.includes(word));
-    });
-    return found.slice(0, LOG_ROWS);
-  }, [logs, logQuery, logScope, thisBoard, t]);
   const pickedLog = logs.find((item) => item.id === logId);
   const [renaming, setRenaming] = useState("");
   const [scope, setScope] = useState<"all" | "drone">("drone");
@@ -1645,11 +1722,11 @@ function ChatPane({
                   </div>
                 ) : block.msg.role === "assistant" ? (
                   <>
-                    <FailureNotice
+                    {block.msg.at === -1 ? <StreamReply text={block.msg.body} /> : <FailureNotice
                       body={block.msg.body}
                       t={t}
                       onRetry={index === held.length - 1 && !busy && lastAsk ? () => onRetry(lastAsk.text, lastAsk.images) : undefined}
-                    />
+                    />}
                     {block.msg.body && !failureParts(block.msg.body) && !TURN_NOTICES.includes(block.msg.body) ? (
                       <CopyReply t={t} text={block.msg.body} lead={index === held.length - 1 ? nextButtons : null} />
                     ) : null}
@@ -1664,13 +1741,13 @@ function ChatPane({
   const seenChat = useRef(chatId);
   useEffect(() => { setKeptThoughts({}); }, [chatId]);
   useEffect(() => {
-    if (!live?.reply || !live.thought?.trim() || !liveOnTools) return;
+    if (!live?.thought?.trim() || liveTools < 0 || liveTools < lastUser) return;
     const block = shownThread[liveTools];
     if (block?.kind !== "tools") return;
     const text = live.thought;
     const key = block.key;
     setKeptThoughts((prev) => prev[key] === text ? prev : { ...prev, [key]: text });
-  }, [live?.reply, live?.thought, liveOnTools, liveTools, shownThread]);
+  }, [live?.thought, liveTools, lastUser, shownThread]);
   const followBottom = useRef(true);
   const wasBusy = useRef(false);
   const sawFollow = useRef(false);
@@ -1901,7 +1978,7 @@ function ChatPane({
                   {((viewOn || logId) && askStarters.length
                     ? askStarters.map((s) => (typeof s === "string" ? { label: s, text: s } : s))
                     : (viewOn && setupView && screenStarters(setupView, drone.ok, t)) || emptyStarters(drone.frame, drone.ok)).map((s) => (
-                    <button type="button" key={s.text} title={s.label === s.text ? undefined : t(s.text)} onClick={() => { onDraft(t(s.text)); box.current?.focus(); }}>{t(s.label)}</button>
+                    <button type="button" key={s.text} title={s.label === s.text ? undefined : t(s.text)} onClick={() => { onDraft(t(s.text), ("id" in s && s.id) || s.label); box.current?.focus(); }}>{t(s.label)}</button>
                   ))}
                 </div>
               </div>
@@ -1926,14 +2003,27 @@ function ChatPane({
               const sum = ends ? totals.get(turnKey) : undefined;
               // One group already shows the whole turn: the total would only repeat it.
               const total = sum && !(turnGroups.length === 1 && Math.abs(turnGroups[0] - sum.ms) < 1000) ? sum : undefined;
-              const shown = renderBlock(block, index);
+              // A run of finished cards shows as one row of chips, drawn at the run's first card.
+              const chip = block.kind === "proposal" && chipCard(block.items);
+              const prev = held[index - 1];
+              let shown: ReactNode;
+              if (chip && prev?.kind === "proposal" && chipCard(prev.items)) shown = null;
+              else if (chip) {
+                const run: Extract<ThreadBlock, { kind: "proposal" }>[] = [];
+                for (let k = index; k < held.length; k++) {
+                  const b = held[k];
+                  if (b.kind !== "proposal" || !chipCard(b.items)) break;
+                  run.push(b);
+                }
+                shown = <ProposalChips key={block.key} t={t} blocks={run} render={(b) => renderBlock(b, held.indexOf(b))} />;
+              } else shown = renderBlock(block, index);
               const sumLine = total && total.ms > 0 ? <TurnTotal t={t} total={total} /> : null;
               const rate = ends && turnReplied && turnAt != null;
               if (!sumLine && !rate) return shown;
               return (
                 <Fragment key={block.key}>
                   {shown}
-                  {rate ? <TurnRate key={`${chatId}:${turnAt}`} t={t} chat={chatId} turnAt={turnAt!} model={`${cloud ? "cloud" : provider}/${model}`}>{sumLine}</TurnRate> : sumLine}
+                  {rate ? <TurnRate key={`${chatId}:${turnAt}`} t={t} chat={chatId} turnAt={turnAt!} model={cloud ? "cloud" : `${provider}/${model}`}>{sumLine}</TurnRate> : sumLine}
                 </Fragment>
               );
             })}
@@ -2046,91 +2136,37 @@ ${t("The assistant also gets the results of the local log tools for this log.")}
                 </button>
                 {plus ? (
                   <div className="ai-plus-menu">
-                    {setupView ? (
-                      <label className="ai-plus-check">
-                        <input type="checkbox" checked={!viewOff} onChange={(ev) => setViewOff(!ev.target.checked)} />
-                        <span>{t("Current view")}<small>{viewLabel(setupView, t)}</small></span>
-                      </label>
-                    ) : null}
-                    <div className="ai-log-pick">
-                      <span className="ai-log-head">{t("Local log")}</span>
-                      <input
-                        type="search"
-                        value={logQuery}
-                        placeholder={t("Search by name, board, or date")}
-                        aria-label={t("Search logs")}
-                        onChange={(ev) => setLogQuery(ev.target.value)}
-                      />
-                      {thisBoard ? (
-                        <div className="ai-log-scope" role="radiogroup" aria-label={t("Logs")}>
-                          <button type="button" role="radio" aria-checked={logScope === "board"} className={logScope === "board" ? "on" : ""} onClick={() => setLogScope("board")}>{t("This vehicle")}</button>
-                          <button type="button" role="radio" aria-checked={logScope === "all"} className={logScope === "all" ? "on" : ""} onClick={() => setLogScope("all")}>{t("All")}</button>
+                    <div className="ai-plus-acts">
+                      {importing ? (
+                        <div className="ai-log-progress" role="status" aria-live="polite">
+                          <span className="ai-log-progress-head">
+                            <span className="lua-spin" aria-hidden="true" />
+                            <b title={importing.name}>{importing.name}</b>
+                          </span>
+                          {importing.sent < importing.total ? (
+                            <>
+                              <i><b style={{ width: `${Math.round((importing.sent / importing.total) * 100)}%` }} /></i>
+                              <span>
+                                {t("Sending {pct}% · {sent} of {total} MB", {
+                                  pct: Math.round((importing.sent / importing.total) * 100),
+                                  sent: (importing.sent / 1048576).toFixed(1),
+                                  total: (importing.total / 1048576).toFixed(1),
+                                })}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <i className="wait"><b /></i>
+                              <span>{t("Reading the log…")}</span>
+                            </>
+                          )}
                         </div>
-                      ) : null}
-                      <div className="ai-log-list" role="listbox" aria-label={t("Local log")}>
-                        <button type="button" role="option" aria-selected={!logId} className={!logId ? "on" : ""} onClick={() => { onLog(""); setPlus(false); }}>
-                          <b>{t("No downloaded log")}</b>
+                      ) : (
+                        <button type="button" className="ai-plus-act" onClick={() => logFile.current?.click()}>
+                          <PlusIcon d="M4 1.5h5.5L13 5v9.5H4zM9.5 1.5V5H13M6.5 9.5l2 2 2-2M8.5 7v4.5" />
+                          <span><b>{t("Load a log")}</b><small>{t(".bin from this computer, up to 512 MB")}</small></span>
                         </button>
-                        {pickedLog && !logRows.includes(pickedLog) ? (
-                          <button type="button" role="option" aria-selected className="on" onClick={() => setPlus(false)}>
-                            <b>{logTitle(pickedLog, t)}</b>
-                            <span>{[logWhen(pickedLog), t("{n} MB", { n: (pickedLog.bytes / 1048576).toFixed(1) }), pickedLog.original_name ? "" : logName(pickedLog.id)].filter(Boolean).join(" · ")}</span>
-                          </button>
-                        ) : null}
-                        {logRows.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            role="option"
-                            aria-selected={item.id === logId}
-                            className={item.id === logId ? "on" : ""}
-                            title={item.id}
-                            onClick={() => { onLog(item.id); setPlus(false); }}
-                          >
-                            <b>{logTitle(item, t)}</b>
-                            <span>
-                              {[
-                                logWhen(item),
-                                t("{n} MB", { n: (item.bytes / 1048576).toFixed(1) }),
-                                item.original_name && item.board ? item.board : "",
-                                item.vehicle === "imported" && item.original_name ? t("no board id") : "",
-                                item.original_name ? "" : logName(item.id),
-                              ].filter(Boolean).join(" · ")}
-                            </span>
-                          </button>
-                        ))}
-                        {!logRows.length ? <p>{logQuery ? t("No log matches this search.") : t("No logs from this vehicle.")}</p> : null}
-                      </div>
-                    </div>
-                    {importing ? (
-                      <div className="ai-log-progress" role="status" aria-live="polite">
-                        <span className="ai-log-progress-head">
-                          <span className="lua-spin" aria-hidden="true" />
-                          <b title={importing.name}>{importing.name}</b>
-                        </span>
-                        {importing.sent < importing.total ? (
-                          <>
-                            <i><b style={{ width: `${Math.round((importing.sent / importing.total) * 100)}%` }} /></i>
-                            <span>
-                              {t("Sending {pct}% · {sent} of {total} MB", {
-                                pct: Math.round((importing.sent / importing.total) * 100),
-                                sent: (importing.sent / 1048576).toFixed(1),
-                                total: (importing.total / 1048576).toFixed(1),
-                              })}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <i className="wait"><b /></i>
-                            <span>{t("Reading the log…")}</span>
-                          </>
-                        )}
-                      </div>
-                    ) : (
-                      <button type="button" className="ai-log-load" onClick={() => logFile.current?.click()}>
-                        {t("Load a log")}
-                      </button>
-                    )}
+                      )}
                     <input
                       ref={logFile}
                       type="file"
@@ -2157,9 +2193,10 @@ ${t("The assistant also gets the results of the local log tools for this log.")}
                         }).finally(() => setImporting(null));
                       }}
                     />
-                    <button type="button" className="ai-log-load" disabled={room <= 0} onClick={() => imageFile.current?.click()}>
-                      {t("Add an image")}
-                    </button>
+                      <button type="button" className="ai-plus-act" disabled={room <= 0} onClick={() => imageFile.current?.click()}>
+                        <PlusIcon d="M2 3h12v10H2zM2 11l3.5-3.5 3 3 2-2L14 12M10.5 6.2a.9.9 0 1 0 0-.01" />
+                        <span><b>{t("Add an image")}</b><small>{room > 0 ? t("Screenshot or photo, up to {n} more", { n: room }) : t("Up to 4 images per message.")}</small></span>
+                      </button>
                     <input
                       ref={imageFile}
                       type="file"
@@ -2173,6 +2210,14 @@ ${t("The assistant also gets the results of the local log tools for this log.")}
                         addImages(files);
                       }}
                     />
+                      {setupView ? (
+                        <label className="ai-plus-act">
+                          <PlusIcon d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" />
+                          <span><b>{t("Current view")}</b><small>{viewLabel(setupView, t)}</small></span>
+                          <input type="checkbox" className="ai-plus-switch" checked={!viewOff} onChange={(ev) => setViewOff(!ev.target.checked)} />
+                        </label>
+                      ) : null}
+                    </div>
                     {importNote ? <p className="ai-log-note">{t(importNote)}</p> : null}
                     {importDone && !importing ? <p className="ai-log-done">{t("Loaded {name}. The chat now uses this log.", { name: importDone })}</p> : null}
                   </div>
@@ -3634,7 +3679,7 @@ const ToolGroup = memo(function ToolGroup({
 }) {
   const running = live?.tool ? liveTitle(live, flow) : t("Thinking…");
   const passed = note || (live?.note ?? "");
-  const moved = thought && !(live && !live.reply) ? thought : "";
+  const moved = thought && !live ? thought : "";
   const failed = useMemo(() => items.map((item) => toolFailed(item.output)), [items]);
   const heavyCount = useMemo(() => items.reduce((count, item) => count + (item.output.length > HEAVY_OUTPUT ? 1 : 0), 0), [items]);
   const names = useMemo(() => [...new Set(items.map((item) => item.name))].join(", "), [items]);
@@ -3666,7 +3711,7 @@ const ToolGroup = memo(function ToolGroup({
         ))}
       </ul>
     </details>
-    {live && !live.reply && live.thought ? <ThoughtText text={live.thought} /> : null}
+    {live && live.thought ? <ThoughtText text={live.thought} replying={!!live.reply?.trim()} /> : null}
     </div>
   );
 });
@@ -3710,18 +3755,68 @@ function ToolRow({
   );
 }
 
-function ThoughtText({ text }: { text: string }) {
-  const body = text.trim();
+/**
+ * The model's reasoning while it works. It stays on screen for the whole turn: between steps, through cards,
+ * and while text streams (the model often writes a line before its next tool call; then it shrinks to its last
+ * lines). When the turn ends it moves into the Reasoning fold of the turn's last tool group.
+ */
+function ThoughtText({ text, replying = false }: { text: string; replying?: boolean }) {
+  const body = useSmoothText(text.trim());
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = box.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [body]);
+  }, [body, replying]);
   return (
-    <div className="ai-thought" ref={box}>
+    <div className={`ai-thought${replying ? " replying" : ""}`} ref={box}>
       <AssistantMarkdown text={body} />
     </div>
   );
+}
+
+/**
+ * Streamed text, revealed at an even pace. The bridge is polled every 400 ms, so the text arrives in lumps;
+ * this shows it letter by letter, fast enough to catch up within about half a second, and jumps when the
+ * new text does not continue the old (a new step, a rewrite). Reduced motion shows it as it comes.
+ */
+function useSmoothText(target: string): string {
+  const [shown, setShown] = useState(target);
+  const state = useRef({ n: target.length, from: target, last: 0, raf: 0, painted: 0 });
+  useEffect(() => {
+    const st = state.current;
+    const calm = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (calm || !target.startsWith(st.from.slice(0, Math.floor(st.n)))) {
+      st.n = target.length;
+      st.from = target;
+      setShown(target);
+      return;
+    }
+    st.from = target;
+    if (st.n >= target.length) return;
+    cancelAnimationFrame(st.raf);
+    st.last = 0;
+    const step = (now: number) => {
+      const dt = st.last ? Math.min(100, now - st.last) : 16;
+      st.last = now;
+      const left = target.length - st.n;
+      const rate = Math.max(60, left / 0.45);
+      st.n = Math.min(target.length, st.n + (rate * dt) / 1000);
+      // About 30 paints a second: the markdown re-renders on each one.
+      if (now - st.painted > 33 || st.n >= target.length) {
+        st.painted = now;
+        setShown(target.slice(0, Math.floor(st.n)));
+      }
+      if (st.n < target.length) st.raf = requestAnimationFrame(step);
+    };
+    st.raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(st.raf);
+  }, [target]);
+  return shown;
+}
+
+/** The reply while it streams, revealed at an even pace. */
+function StreamReply({ text }: { text: string }) {
+  return <AssistantMarkdown text={useSmoothText(text)} />;
 }
 
 function ChatsIcon() {

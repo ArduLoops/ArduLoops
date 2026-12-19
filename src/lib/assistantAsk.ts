@@ -7,10 +7,14 @@ import { detachedFromUrl, focusWindow, MAIN_LABEL, postWindowMsg } from "./detac
  */
 export const ASK_ASSISTANT = "arduloops:assistant-ask";
 
-/** A one-tap question: a plain phrase, or a short button label with the longer prompt it puts in the composer. */
-export type Starter = string | { label: string; text: string };
+/**
+ * A one-tap question: a plain phrase, or a short button label with the longer prompt it puts in the composer.
+ * `id` names the phrase in the questions statistics in every language: its English label or source text.
+ */
+export type Starter = string | { label: string; text: string; id?: string };
 
-export type AskDetail = { text: string; starters?: Starter[]; keep?: boolean; log?: string; chat?: string };
+/** `id` names the button that put `text` in the composer, for the questions statistics. */
+export type AskDetail = { text: string; id?: string; starters?: Starter[]; keep?: boolean; log?: string; chat?: string };
 
 /** The Ask goes to this window's assistant, or, from a detached window without one, to the main window. */
 function dispatchAsk(detail: AskDetail): void {
@@ -23,10 +27,10 @@ function dispatchAsk(detail: AskDetail): void {
   window.dispatchEvent(new CustomEvent<AskDetail>(ASK_ASSISTANT, { detail }));
 }
 
-/** Opens a new chat with `text` in the composer, focused. The user reads it and sends it. */
-export function askAssistant(text: string): void {
+/** Opens a new chat with `text` in the composer, focused. The user reads it and sends it. `id` names the button (its English label). */
+export function askAssistant(text: string, id = "ask"): void {
   focusWanted = true;
-  dispatchAsk({ text });
+  dispatchAsk({ text, id });
 }
 
 let focusWanted = false;

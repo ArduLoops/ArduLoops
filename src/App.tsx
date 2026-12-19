@@ -458,8 +458,7 @@ export function App() {
   }
 
   return (
-    <div className={["app", android ? "android" : "", !android && sitlOpen ? "sitl-open" : ""].filter(Boolean).join(" ")}>
-      {android ? null : (
+    <div className={["app", android ? "android" : "", sitlOpen ? "sitl-open" : ""].filter(Boolean).join(" ")}>
       <SimRail
         open={sitlOpen}
         onSitlLink={(url) => {
@@ -469,9 +468,12 @@ export function App() {
           saveLink(url);
         }}
       />
-      )}
+      {/* On a phone the rail lies over the screen; a tap beside it closes it. */}
+      {phone && sitlOpen ? (
+        <button type="button" className="sim-back" aria-label={t("Close")} onClick={() => setSitlOpen(false)} />
+      ) : null}
       <header>
-        {android ? null : (
+        {(
           <button
             type="button"
             className={["sitl-btn", sitlOpen ? "on" : "", linked && sitl ? "live" : ""].filter(Boolean).join(" ")}
@@ -549,8 +551,8 @@ export function App() {
               if (shell !== frame || away) onShell(frame);
             }}
           />
-          {/* Pause belongs to the live vehicle view. Elsewhere it shows only while paused, so the display can be resumed. */}
-          {linked && ((shell === live && !away) || paused) ? (
+          {/* Pause belongs to the live vehicle view. Elsewhere, and on a phone, it shows only while paused, so the display can be resumed. */}
+          {linked && ((shell === live && !away && !phone) || paused) ? (
             <button
               type="button"
               className={paused ? "pause-btn on" : "pause-btn"}

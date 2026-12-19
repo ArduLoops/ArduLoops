@@ -3,6 +3,9 @@ import type { SetupView } from "../lib/setupView";
 import { APP_HTTP } from "../mav/link";
 import { getDetailedReplies } from "./replyDetail";
 
+/** The offered phrase a sent message came from: `id` its English label, `edited` true when the user changed it. */
+export type SentStarter = { id: string; edited: boolean };
+
 export type AiAccount = {
   signed_in: boolean;
   email?: string;
@@ -95,10 +98,11 @@ export const ai = {
     json<{ ok: boolean }>("/ai/feedback", { method: "POST", body: JSON.stringify(body) }),
   live: (chat: string) => json<LiveTurn>(`/ai/live?chat=${encodeURIComponent(chat)}`),
   liveChats: () => json<{ chats: string[] }>("/ai/live/chats"),
-  send: (chat: string, text: string, lang: string, model: string, reasoning: string, log = "", script: LuaQuote | null = null, signal?: AbortSignal, view: SetupView | null = null, images: string[] = []) =>
+  /** `starter`: the offered phrase the text came from (its id) and whether the user changed it; null when typed. */
+  send: (chat: string, text: string, lang: string, model: string, reasoning: string, log = "", script: LuaQuote | null = null, signal?: AbortSignal, view: SetupView | null = null, images: string[] = [], starter: SentStarter | null = null) =>
     json<{ ok: boolean; status?: string; message?: string; proposal?: Proposal | null }>("/ai/send", {
       method: "POST",
-      body: JSON.stringify({ chat, text, lang, model, reasoning, detailed: getDetailedReplies(), log, ...(script ? { script } : {}), ...(view ? { view } : {}), ...(images.length ? { images } : {}) }),
+      body: JSON.stringify({ chat, text, lang, model, reasoning, detailed: getDetailedReplies(), log, ...(script ? { script } : {}), ...(view ? { view } : {}), ...(images.length ? { images } : {}), ...(starter ? { starter } : {}) }),
       signal,
     }),
   /** Store one image on the bridge. The id goes into `send`. */

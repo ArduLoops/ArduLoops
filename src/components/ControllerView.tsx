@@ -1,5 +1,6 @@
 import { startTransition, useEffect, useState } from "react";
 import { navigate, useNavParam } from "../lib/nav";
+import { usePhone } from "../lib/phone";
 import { useT } from "../i18n/i18n";
 import { usePicked } from "../mav/view";
 import { BoardChats } from "./BoardChats";
@@ -30,6 +31,10 @@ export function ControllerView({
   phone?: boolean;
 }) {
   const t = useT();
+  // The controller workspace on a phone width shows the phone's panes; the phone's workspace tabs stay above them.
+  const narrow = usePhone();
+  const tabs = !phone && narrow;
+  phone = phone || narrow;
   const panes: readonly Pane[] = phone ? PHONE_PANES : PANES;
   // A pane this view does not have (a phone pane on the desktop) shows the first one.
   const urlPane = useNavParam("pane");
@@ -45,8 +50,8 @@ export function ControllerView({
     navigate({ pane: id === panes[0] ? null : PANE_URL[id] });
   }
   return (
-    <section className="scope work">
-      {phone ? null : (
+    <section className="scope work controller">
+      {phone && !tabs ? null : (
         <div className="work-bar">
           <WorkspaceTabs current="firmware" ids={ids ?? []} onSelect={(id) => onWorkspace?.(id)} />
         </div>

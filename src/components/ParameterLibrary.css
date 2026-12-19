@@ -17,6 +17,8 @@
   button:where(.param-line .param-star):hover, .param-line .param-star.on { color: var(--amber); background: transparent; box-shadow: none; }
   .param-status { grid-column: 1 / -1; color: var(--cyan); font-size: 11px; }
   @media (max-width: 680px) {
+    /* The name gets the room: the value is narrower, and the column for a changed value's buttons takes no room while empty. */
+    .param-line { grid-template-columns: 16px minmax(0, 1fr) 6.5em auto; }
     .table-tools .param-act { display: none; }
     .param-more { display: block; }
   }

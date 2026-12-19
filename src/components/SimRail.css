@@ -7,6 +7,19 @@
     padding: 12px 8px 16px 2px;
   }
   .sim-rail[hidden] { display: none; }
+  /* Phone: the rail lies over the left of the screen, above a dimmed backdrop (App's .sim-back) that closes it. */
+  @media (max-width: 720px) {
+    .app.sitl-open .sim-rail {
+      position: fixed; z-index: calc(var(--z-sheet) + 1); top: 0; bottom: 0; left: 0; width: min(320px, 86vw);
+      box-sizing: border-box; padding: 12px 10px 16px; background: var(--bg); box-shadow: 8px 0 32px rgba(0, 0, 0, 0.5);
+    }
+    .app.android.sitl-open .sim-rail { padding-top: calc(var(--status-top, max(env(safe-area-inset-top, 0px), 40px)) + 8px); }
+    .sim-back {
+      position: fixed; z-index: var(--z-sheet); inset: 0; margin: 0; padding: 0; border: 0; border-radius: 0;
+      background: rgba(0, 0, 0, 0.5); box-shadow: none;
+    }
+    button:where(.sim-back):hover { background: rgba(0, 0, 0, 0.5); }
+  }
   /* The left padding sits inside the scroller, so marks in it are not clipped. */
   .sim-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-left: 6px; }
   .sim-launch {
@@ -200,18 +213,6 @@
   .more[open] > summary::before { content: "▾ "; }
   .more[open] > summary { color: var(--ink); margin-bottom: 2px; }
   .inspect .map-sw { flex: none; font-size: 11px; font-weight: 500; }
-  @media (max-width: 720px) {
-    .app.sitl-open .sim-rail {
-      position: absolute;
-      z-index: 8;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      width: min(280px, 88vw);
-      background: var(--bg);
-      box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
-    }
-  }
   .sim-all { display: grid; gap: 1px; margin: 4px 0 6px; max-height: 360px; overflow-y: auto; }
   .sim-all-row { display: grid; grid-template-columns: 1fr 86px; gap: 6px; align-items: center; font-size: 11px; }
   .sim-all-row > span { color: var(--ink-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

@@ -135,7 +135,9 @@ export function Readouts({ vehicle }: { vehicle: Vehicle }) {
           const unit = p ? p.unit : "";
           return (
             <div className="ro-tile" key={id} title={p ? undefined : id.slice(CUSTOM.length)}>
-              <span>{label}</span>
+              <span className="ro-name">{label}</span>
+              {/* The short name, for the narrow strip above the phone tabs. */}
+              <span className="ro-key" aria-hidden="true">{p ? p.id : fieldName(id.slice(CUSTOM.length))}</span>
               <b>
                 {values[i]}
                 {unit && values[i] !== "—" ? <em>{unit}</em> : null}

@@ -444,7 +444,7 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
         };
     }
 
-    if path.starts_with("/logs/") && matches!(path.as_str(), "/logs/local" | "/logs/scan" | "/logs/findings" | "/logs/note" | "/logs/delete" | "/logs/share" | "/logs/reveal-shared")
+    if path.starts_with("/logs/") && matches!(path.as_str(), "/logs/local" | "/logs/scan" | "/logs/findings" | "/logs/note" | "/logs/delete" | "/logs/share" | "/logs/reveal-shared" | "/logs/send-shared")
         || path == "/logs/cloud" || path.starts_with("/logs/cloud/")
     {
         let body = if method == "POST" { read_json_body(&mut reader, &headers, 1_048_576)? } else { serde_json::Value::Null };
@@ -484,6 +484,7 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
                 let ids: Vec<String> = body["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
                 crate::dflog::share_logs(&ids, &body)
             }
+            ("POST", "/logs/send-shared") => crate::dflog::send_shared(body["path"].as_str().unwrap_or(""), body["title"].as_str().unwrap_or("")).map(|()| serde_json::json!({ "ok": true })),
             ("POST", "/logs/reveal-shared") => crate::dflog::reveal_shared(body["path"].as_str().unwrap_or("")).map(|()| serde_json::json!({ "ok": true })),
             ("GET", "/logs/cloud") => Ok(crate::cloud::state()),
             ("GET", "/logs/cloud/progress") => Ok(serde_json::json!({ "progress": crate::cloud::progress() })),

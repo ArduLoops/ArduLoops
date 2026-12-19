@@ -131,7 +131,6 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
   const [chats, setChats] = useState<Chat[]>([]);
   const [links, setLinks] = useState<string[]>(readRecentLinks);
   const ports = usePorts();
-  const android = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
   useEffect(() => {
     let live = true;
@@ -223,8 +222,6 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
               {t("Set up Assistant")}
             </button>
           ) : null}
-          {/* The Android app has no SITL; the header hides its button there too. */}
-          {android ? null : (
           <div className="land-actions">
             <button type="button" className="land-chip" onClick={() => onSitl("copter")}>
               <SitlIcon />
@@ -235,7 +232,6 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
               {t("Start plane SITL")}
             </button>
           </div>
-          )}
         </section>
 
         <div className="land-lists">

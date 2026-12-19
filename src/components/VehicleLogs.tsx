@@ -611,7 +611,17 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
     const ids = rows.flatMap((row) => (row.file ? [row.file.id] : []));
     setStatus({ tone: "", text: t("Writing the shared copy…"), sticky: true });
     try {
-      const out = await postJson<{ path: string }>("/logs/share", { ids, ...opts });
+      const out = await postJson<{ path: string; send?: boolean }>("/logs/share", { ids, ...opts });
+      if (out.send) {
+        // A phone has no folder to show: the copy goes straight to the share sheet (Telegram, mail…).
+        const send = () =>
+          void postJson("/logs/send-shared", { path: out.path, title: t("Send the anonymised copy") }).catch((reason) =>
+            setStatus({ tone: "bad", text: reason instanceof Error ? t(reason.message) : t("Could not open the share sheet") }),
+          );
+        setStatus({ tone: "ok", text: t("Anonymised copy ready"), sticky: true, action: { label: t("Send…"), run: send } });
+        send();
+        return;
+      }
       // The path stays on screen until the next status: the copy is easy to miss in a busy Downloads folder.
       setStatus({
         tone: "ok",
@@ -1239,6 +1249,9 @@ function Opt({ on, onChange, title, sub, disabled = false }: { on: boolean; onCh
   );
 }
 
+/** The Android app hands the copy to the share sheet (Telegram, mail…) instead of saving it to Downloads. */
+const ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+
 function ShareDialog({ rows, onClose, onShare }: { rows: Row[]; onClose: () => void; onShare: (opts: Record<string, boolean>) => void }) {
   const t = useT();
   const [opts, setOpts] = useState({ location: true, date: true, board: true, messages: false, note: false });
@@ -1246,9 +1259,9 @@ function ShareDialog({ rows, onClose, onShare }: { rows: Row[]; onClose: () => v
   const anyNote = rows.some((r) => r.note);
   return (
     <LogDialog title={rows.length === 1 ? t("Anonymise log {id}", { id: rows[0].num ?? rows[0].name }) : t("Anonymise {n} logs", { n: rows.length })} onClose={onClose} foot={<>
-      <span className="log-dim log-grow">{t("The originals are not changed. The copy goes to Downloads as one .zip.")}</span>
+      <span className="log-dim log-grow">{t(ANDROID ? "The originals are not changed. The copy is one .zip to send." : "The originals are not changed. The copy goes to Downloads as one .zip.")}</span>
       <button type="button" className="log-act ghost" onClick={onClose}>{t("Cancel")}</button>
-      <button type="button" className="log-act get" onClick={() => onShare(opts)}>{t("Save copy")}</button>
+      <button type="button" className="log-act get" onClick={() => onShare(opts)}>{t(ANDROID ? "Send copy" : "Save copy")}</button>
     </>}>
       <div className="log-files">{rows.map((r) => <span key={r.key}>{t("Log {id}", { id: r.num ?? r.name })}{r.at ? ` · ${WHEN.format(r.at)}` : ""} · {sizeLabel(r.size)}</span>)}</div>
       <div className="log-sect">{t("Remove or change")}</div>

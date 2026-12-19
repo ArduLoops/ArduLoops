@@ -19,9 +19,14 @@ What **Start** launches depends on the machine:
 | Windows | The Mission Planner SITL build, downloaded the first time |
 | Linux x86_64 | `arducopter` or `arduplane`, downloaded the first time |
 | Linux on ARM | ArduPilot SITL built as WebAssembly, in a hidden window of the app |
-| macOS | The SITL binaries packed into the release (`Copter-4.7.0`, built in GitHub Actions) |
+| macOS | The SITL binaries packed into the release (`Copter-4.7.0`, in `src-tauri/sitl/macos`) |
+| Android arm64 | `arducopter` or `arduplane` built with the Android NDK, packed into the APK (`src-tauri/sitl/android`) |
 
-Where a native build exists, the **WASM** switch next to **wipe** starts the WebAssembly build instead. A Mac build made without `scripts/build-sitl-macos.sh` has no binary to launch. The Android app only links to a vehicle that is already running.
+Where a native build exists, the **WASM** switch next to **wipe** starts the WebAssembly build instead. The Android WebView gives no SharedArrayBuffer, so Android runs only the native build.
+
+The macOS and Android binaries are committed, and the release copies them into the app. To build them again, run `scripts/build-sitl-macos.sh <target>` on a Mac, or `bash scripts/build-sitl-android.sh` on Linux or in WSL (the same ArduPilot commit as the WebAssembly build).
+
+On a phone the simulation rail opens over the screen from the header's SITL button; a tap beside it closes it. **Start copter SITL** and **Start plane SITL** are also on the home page.
 
 ### WebAssembly SITL
 

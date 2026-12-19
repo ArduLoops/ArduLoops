@@ -12,6 +12,7 @@ import { setScreenView } from "../lib/setupView";
 import { useVehicle } from "../mav/view";
 import { APP_HTTP } from "../mav/link";
 import { send, writeParam } from "../mav/cmd";
+import { usePhone } from "../lib/phone";
 import { WorkspaceTabs, type WorkspaceId } from "./WorkspaceTabs";
 
 class QuoteGutter extends GutterMarker {
@@ -101,6 +102,15 @@ function luaName(raw: string): string | null {
   return name;
 }
 
+/** A 16-px line icon for the script bar. */
+function LuaIcon({ d }: { d: string }) {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function FilesPanelIcon({ open }: { open: boolean }) {
   return (
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -128,6 +138,8 @@ export function ScriptsLibrary({
   onWorkspace: (id: WorkspaceId) => void;
 }) {
   const t = useT();
+  // A phone shows the script list, or one open script with a way back to the list.
+  const phone = usePhone();
   const [status, setStatus] = useState<ScriptStatus | null>(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
@@ -270,6 +282,14 @@ export function ScriptsLibrary({
     openFile(file).catch((error: Error) => setErr(error.message));
   }
 
+  function closeFile() {
+    if (dirty && !window.confirm(t("Discard unsaved changes?"))) return;
+    setName("");
+    setDraft("");
+    setSaved("");
+    setAskDelete(false);
+  }
+
   async function onCreate() {
     const file = luaName(creating);
     if (!file) {
@@ -341,17 +361,51 @@ export function ScriptsLibrary({
   }
 
   const ready = status?.linked && status.compiled && status.enabled;
-  const heap = status?.heap != null ? t("Heap {bytes}", { bytes: Math.round(status.heap) }) : "";
+  const heap = status?.heap != null ? t("Heap {kb} KB", { kb: Math.round(status.heap / 1024) }) : "";
+  function refresh() {
+    setLoading(true);
+    loadList().finally(() => setLoading(false));
+  }
   const barNote = err === "File transfer is busy" ? t("File transfer is busy") : err;
+  const editor = (
+    <div className={`lua-editor${reading ? " busy" : ""}`}>
+      <CodeMirror
+        value={draft}
+        height="100%"
+        theme="dark"
+        extensions={extensions}
+        basicSetup
+        editable={!reading}
+        readOnly={reading}
+        onCreateEditor={(view) => { viewRef.current = view; }}
+        onChange={setDraft}
+      />
+    </div>
+  );
+  const createForm = (
+    <form className="lua-name" onSubmit={(ev) => { ev.preventDefault(); void onCreate(); }}>
+      <input value={creating} onChange={(ev) => setCreating(ev.target.value)} placeholder={t("Script name")} aria-label={t("Script name")} autoFocus spellCheck={false} />
+      <button type="submit">{t("Create")}</button>
+    </form>
+  );
+  const deleteAsk = (
+    <div className="lua-ask">
+      <span>{t("Delete {name}?", { name })}</span>
+      <button type="button" onClick={() => setAskDelete(false)}>{t("Cancel")}</button>
+      <button type="button" className="cyan" onClick={() => void onDelete()}>{t("Delete")}</button>
+    </div>
+  );
 
   return (
-    <section className="scope work">
+    <section className="scope work scripts">
       <div className="work-bar">
         <WorkspaceTabs current={current} ids={ids} onSelect={onWorkspace} />
         {barNote ? <span className="lua-bar-note" title={barNote}>{barNote}</span> : null}
-        <button type="button" className="firmware-refresh" onClick={() => { setLoading(true); loadList().finally(() => setLoading(false)); }} disabled={loading}>
-          {loading ? t("Refreshing…") : t("Refresh")}
-        </button>
+        {phone && ready ? null : (
+          <button type="button" className="firmware-refresh" onClick={refresh} disabled={loading}>
+            {loading ? t("Refreshing…") : t("Refresh")}
+          </button>
+        )}
       </div>
       {!status?.linked ? <p className="lua-lead">{t("Connect a vehicle to read its scripts.")}</p> : null}
       {status?.linked && !status.params_complete && !status.compiled ? <p className="lua-lead">{t("Waiting for parameters…")}</p> : null}
@@ -363,7 +417,67 @@ export function ScriptsLibrary({
           <button type="button" className="cyan" onClick={() => void onEnable()}>{t("Enable scripting")}</button>
         </div>
       ) : null}
-      {ready ? (
+      {ready && phone ? (
+        name ? (
+          <div className="lua-phone">
+            <div className="lua-phone-bar">
+              <button type="button" className="lua-back" onClick={closeFile}>
+                <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                {t("Scripts")}
+              </button>
+              <b className="lua-phone-name" title={name}>{name}{reading ? <i className="lua-spin" role="status" aria-label={t("Refreshing…")} /> : null}</b>
+              <button type="button" className={dirty ? "cyan" : undefined} disabled={!dirty} onClick={() => void onSave()}>{t("Save")}</button>
+              <button
+                type="button"
+                className="lua-icon"
+                disabled={!status.files.some((file) => file.name === name)}
+                onClick={() => setAskDelete(true)}
+                title={t("Delete")}
+                aria-label={t("Delete")}
+              >
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+              </button>
+            </div>
+            {askDelete ? deleteAsk : null}
+            {note ? <p className="lua-lead">{note}</p> : null}
+            {editor}
+          </div>
+        ) : (
+          <div className="lua-phone">
+            <div className="lua-phone-bar">
+              <b>{t("Scripts")} <small>{status.files.length}</small></b>
+              <button
+                type="button"
+                className="lua-icon"
+                onClick={refresh}
+                disabled={loading}
+                title={loading ? t("Refreshing…") : t("Refresh")}
+                aria-label={loading ? t("Refreshing…") : t("Refresh")}
+              >
+                <svg viewBox="0 0 12 12" width="13" height="13" aria-hidden="true"><path d="M9.8 4.2A4 4 0 1 0 10 7M10 1.8v2.6H7.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
+              {creating !== "" ? createForm : (
+                <button type="button" className="cyan" onClick={() => setCreating("hello.lua")}>+ {t("New script")}</button>
+              )}
+            </div>
+            {note ? <p className="lua-lead">{note}</p> : null}
+            {status.files.length ? (
+              <ul className="lua-phone-list">
+                {status.files.map((file) => (
+                  <li key={file.name}>
+                    <button type="button" disabled={reading} onClick={() => pick(file.name)}>
+                      <span>{file.name}</span>
+                      <small>{t("{bytes} B", { bytes: file.bytes })}</small>
+                      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="work-empty">{t("No scripts yet.")}</p>}
+            <button type="button" className="lua-phone-reload" onClick={() => void onReload()}>{t("Reload scripts")}</button>
+          </div>
+        )
+      ) : ready ? (
         <div className={`split lua-split${filesOpen ? "" : " shut"}`}>
           <nav className={`side-nav${filesOpen ? "" : " shut"}`} aria-label={t("lua")}>
             <div className="lua-files-head">
@@ -389,45 +503,43 @@ export function ScriptsLibrary({
           </nav>
           <div className="param-main lua-main">
             <div className="table-tools lua-bar">
-              <b>{name || t("lua")}{reading ? <i className="lua-spin" role="status" aria-label={t("Refreshing…")} /> : null}</b>
-              {heap ? <span className="work-count">{heap}</span> : null}
-              {creating !== "" ? (
-                <form className="lua-name" onSubmit={(ev) => { ev.preventDefault(); void onCreate(); }}>
-                  <input value={creating} onChange={(ev) => setCreating(ev.target.value)} placeholder={t("Script name")} aria-label={t("Script name")} autoFocus spellCheck={false} />
-                  <button type="submit">{t("Create")}</button>
-                </form>
-              ) : (
-                <button type="button" onClick={() => setCreating("hello.lua")}>{t("New script")}</button>
-              )}
-              <button type="button" disabled={!name || !dirty} onClick={() => void onSave()}>{t("Save")}</button>
-              {askDelete ? (
-                <>
-                  <span>{t("Delete {name}?", { name })}</span>
-                  <button type="button" onClick={() => setAskDelete(false)}>{t("Cancel")}</button>
-                  <button type="button" className="cyan" onClick={() => void onDelete()}>{t("Delete")}</button>
-                </>
-              ) : (
-                <button type="button" disabled={!name || !status.files.some((file) => file.name === name)} onClick={() => setAskDelete(true)}>{t("Delete")}</button>
-              )}
-              <button type="button" onClick={() => void onReload()}>{t("Reload scripts")}</button>
+              <b className="lua-file">
+                {name || t("lua")}
+                {dirty ? <i className="lua-dirty" title={t("Unsaved changes")} aria-label={t("Unsaved changes")} /> : null}
+                {reading ? <i className="lua-spin" role="status" aria-label={t("Refreshing…")} /> : null}
+              </b>
+              {heap ? <span className="lua-heap" title={t("Lua heap (SCR_HEAP_SIZE)")}>{heap}</span> : null}
+              <span className="lua-acts">
+                {creating !== "" ? createForm : (
+                  <button type="button" className="lua-act" onClick={() => setCreating("hello.lua")}><LuaIcon d="M8 3.5v9M3.5 8h9" />{t("New script")}</button>
+                )}
+                <button type="button" className="lua-act icon" title={t("Reload scripts")} aria-label={t("Reload scripts")} onClick={() => void onReload()}>
+                  <LuaIcon d="M12.6 6.2A4.6 4.6 0 1 1 11.4 3.6M11.2 1.8v2.6h2.6" />
+                </button>
+                {askDelete ? (
+                  <span className="lua-ask">
+                    {t("Delete {name}?", { name })}
+                    <button type="button" className="lua-act" onClick={() => setAskDelete(false)}>{t("Cancel")}</button>
+                    <button type="button" className="lua-act hot" onClick={() => void onDelete()}>{t("Delete")}</button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="lua-act icon del"
+                    title={t("Delete")}
+                    aria-label={t("Delete")}
+                    disabled={!name || !status.files.some((file) => file.name === name)}
+                    onClick={() => setAskDelete(true)}
+                  >
+                    <LuaIcon d="M4 4.2h8M6.2 4.2V3h3.6v1.2M5.2 6v6.2h5.6V6" />
+                  </button>
+                )}
+                <button type="button" className={`lua-act save${dirty ? " ready" : ""}`} disabled={!name || !dirty} onClick={() => void onSave()}>{t("Save")}</button>
+              </span>
             </div>
             <div className="lua-body">
               {note ? <p className="lua-lead">{note}</p> : null}
-              {name ? (
-                <div className={`lua-editor${reading ? " busy" : ""}`}>
-                  <CodeMirror
-                    value={draft}
-                    height="100%"
-                    theme="dark"
-                    extensions={extensions}
-                    basicSetup
-                    editable={!reading}
-                    readOnly={reading}
-                    onCreateEditor={(view) => { viewRef.current = view; }}
-                    onChange={setDraft}
-                  />
-                </div>
-              ) : <p className="work-empty">{t("Select a script from the list, or create a new one.")}</p>}
+              {name ? editor : <p className="work-empty">{t("Select a script from the list, or create a new one.")}</p>}
             </div>
           </div>
         </div>

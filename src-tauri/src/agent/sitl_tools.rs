@@ -61,7 +61,7 @@ fn sitl_tools_into(tools: &mut Value) {
                 "model_json": { "type": "object", "description": "The model file: keys from `sitl_status` with `model`, each a number or [x, y, z]. Omit for the built-in physics." },
                 "home": { "type": "string", "description": "Home as `lat,lon,alt_m,heading_deg`. Omit for the app's default home." },
                 "speedup": { "type": "number", "description": "Simulation speed, 1 to 10. Omit for 1." },
-                "wipe": { "type": "boolean", "description": "Erase the stored parameters first, so the physics' parameters and the model file's frame defaults apply." },
+                "wipe": { "type": "boolean", "description": "Erase the stored parameters at this start, so the physics' parameters and the model file's frame defaults apply. Omit to keep them. A later reboot keeps the parameters either way." },
                 "init": { "type": "boolean", "description": "After the start, write the app's stand parameters as the rail's Init does: sensor calibration and a flyable tune, then the physics' frame parameters. A fresh EEPROM has no accelerometer calibration and refuses to arm without it." },
                 "reason": { "type": "string", "description": "Why, in the user's language, for the chat." }
             },

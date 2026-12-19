@@ -1,4 +1,5 @@
 import "./Aside.css";
+import { PhoneWorkspaceTabs } from "./WorkspaceTabs";
 import { Readouts } from "./Readouts";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NODES as COPTER_NODES } from "../cascade";
@@ -816,6 +817,7 @@ export function Aside({
 
   return (
     <aside className={alive ? undefined : "idle"}>
+      <PhoneWorkspaceTabs />
       <SignalLog vehicle={vehicle} holdUntil={holdUntil} shownGain={shownGain} />
       <div className="aside-hud">
         <CraftLive axis={axis} vehicle={vehicle} onCam={vehicle === "plane" ? setPlaneCam : undefined} />

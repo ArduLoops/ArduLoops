@@ -1,0 +1,5 @@
+arm64-v8a/libarducopter.so and libarduplane.so are the arducopter and arduplane SITL programs
+(not libraries), built for Android 24+ with NDK r27c
+from https://github.com/ArduPilot/ardupilot/tree/5e0714da7e4412cfc6b2333963697df169b90634 (board sitl).
+ArduPilot is licensed under the GPLv3 in COPYING.txt.
+Rebuild with scripts/build-sitl-android.sh.

@@ -414,7 +414,7 @@ export function CompassPanel() {
       title={t("Ask the assistant to fit it from your latest flight log with MAGFit. Changes still wait for your approval.")}
       onClick={() => {
         setViewFocus("COMPASS_MOT_X");
-        askAssistant(t(STEP_BUTTONS.magfit.text));
+        askAssistant(t(STEP_BUTTONS.magfit.text), STEP_BUTTONS.magfit.label);
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8c.35 3.1 1.55 5.2 3.7 7.35 2.15 2.15 4.25 3.35 7.35 3.7-3.1.35-5.2 1.55-7.35 3.7-2.15 2.15-3.35 4.25-3.7 7.35-.35-3.1-1.55-5.2-3.7-7.35-2.15-2.15-4.25-3.35-7.35-3.7 3.1-.35 5.2-1.55 7.35-3.7 2.15-2.15 3.35-4.25 3.7-7.35Z" /></svg>

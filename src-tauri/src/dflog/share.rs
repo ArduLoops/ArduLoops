@@ -380,7 +380,24 @@ pub fn share_logs(ids: &[String], opts: &Value) -> Result<Value, String> {
         }
     }
     zip.finish().map_err(|e| e.to_string())?;
-    Ok(json!({ "ok": true, "path": path.display().to_string(), "files": names.len() }))
+    // "send": the device opens a share sheet for the copy (Android) instead of showing it in a folder.
+    Ok(json!({ "ok": true, "path": path.display().to_string(), "files": names.len(), "send": cfg!(target_os = "android") }))
+}
+
+/// Hand a shared copy to the system share sheet (Android); elsewhere, show it in its folder.
+pub fn send_shared(path: &str, title: &str) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    let allowed = path.starts_with(downloads_dir()) || path.starts_with(data_dir().join("shared"));
+    if !allowed || !path.is_file() {
+        return Err("not a shared copy".into());
+    }
+    #[cfg(all(target_os = "android", feature = "desktop"))]
+    return crate::android_share::share_file(&path, "application/zip", title);
+    #[cfg(not(all(target_os = "android", feature = "desktop")))]
+    {
+        let _ = title;
+        reveal_path(&path).map_err(|e| e.to_string())
+    }
 }
 
 /// Open the folder holding a shared copy, with the file selected.

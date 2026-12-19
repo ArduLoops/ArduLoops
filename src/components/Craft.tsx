@@ -281,7 +281,7 @@ export function Craft({
         <span className={altClass}>{altLabel}</span>
       </div>
       <div className="craft-bg">
-        <svg viewBox="0 0 200 120" aria-hidden="true">
+        <svg viewBox="0 0 200 120" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={grounded ? "#4a2218" : "#173044"} />

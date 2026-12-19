@@ -1,5 +1,7 @@
+import { flushSync } from "react-dom";
 import { useT } from "../i18n/i18n";
 import { navigate, useNavParam, wsParam } from "../lib/nav";
+import { usePhone } from "../lib/phone";
 import { isSitl } from "../mav/sim";
 import { useStorePicked } from "../mav/view";
 
@@ -17,15 +19,24 @@ export const COPTER_WORKSPACES: WorkspaceId[] = ["loops", "firmware", "mission",
 export const PLANE_WORKSPACES: WorkspaceId[] = ["loops", "firmware", "mission", "scripts", "audit"];
 
 /**
+ * A phone shows one pane at a time: the flight panel (in place of loops), the controller (parameters, logs,
+ * chats), the mission, or the Lua scripts. Audit needs the desktop; there the flight panel shows.
+ */
+const PHONE_WORKSPACES: WorkspaceId[] = ["loops", "firmware", "mission", "scripts"];
+
+/**
  * The tab shown when the URL names none: controller for a real board on the link, loops otherwise
  * (SITL, or no vehicle). Until the parameters say whether the board is SITL, it is loops.
  */
 function useDefaultWorkspace(): WorkspaceId {
-  return useStorePicked((s) => {
+  // A phone opens on the flight panel.
+  const phone = usePhone();
+  const linked = useStorePicked((s) => {
     const sitl = isSitl(s.params) || !!s.sitl_running;
     const known = sitl || Object.keys(s.params || {}).length > 0;
     return s.ok && known && !sitl ? "firmware" : "loops";
   });
+  return phone ? "loops" : linked;
 }
 
 /** The workspace in the URL (`?ws=`). No id, or one this frame does not have, shows the default tab. */
@@ -38,6 +49,19 @@ export function useWorkspace(ids: WorkspaceId[]): [WorkspaceId, (id: WorkspaceId
   return [current, select];
 }
 
+/**
+ * On a phone the panes share the craft, the readouts, the controls and the tabs, each in a different place and
+ * size. A view transition moves each one from its old place to its new one, so the eye follows it.
+ */
+function morph(change: () => void) {
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduce || typeof document.startViewTransition !== "function") {
+    change();
+    return;
+  }
+  document.startViewTransition(() => flushSync(change));
+}
+
 export function WorkspaceTabs({
   current,
   ids,
@@ -48,14 +72,24 @@ export function WorkspaceTabs({
   onSelect: (id: WorkspaceId) => void;
 }) {
   const t = useT();
-  const tabs = TABS.filter((tab) => ids.includes(tab.id));
+  const phone = usePhone();
+  const tabs = TABS.filter((tab) => ids.includes(tab.id) && (!phone || PHONE_WORKSPACES.includes(tab.id)));
+  const shown = phone && !PHONE_WORKSPACES.includes(current) ? "loops" : current;
   return (
-    <div className="studio-tabs" role="tablist" aria-label={t("Workspace")}>
+    <div className={phone ? "studio-tabs phone-tabs" : "studio-tabs"} role="tablist" aria-label={t("Workspace")}>
       {tabs.map((tab) => (
-        <button key={tab.id} type="button" role="tab" aria-selected={current === tab.id} onClick={() => onSelect(tab.id)}>
-          <span>{t(tab.label)}</span>
+        <button key={tab.id} type="button" role="tab" aria-selected={shown === tab.id} onClick={() => (phone ? morph(() => onSelect(tab.id)) : onSelect(tab.id))}>
+          <span>{t(phone && tab.id === "loops" ? "flight" : tab.label)}</span>
         </button>
       ))}
     </div>
   );
+}
+
+/** The phone's tabs above the flight panel; the mission and Lua panes show them in their own bar. */
+export function PhoneWorkspaceTabs() {
+  const phone = usePhone();
+  const [current, select] = useWorkspace(PHONE_WORKSPACES);
+  if (!phone) return null;
+  return <WorkspaceTabs current={current} ids={PHONE_WORKSPACES} onSelect={select} />;
 }

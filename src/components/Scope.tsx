@@ -11,7 +11,7 @@ import {
 import { defaultWatch, liveNodes, neighborIds, watchModeKey } from "../lib/watch";
 import type { Axis } from "../mav/axis";
 import { send } from "../mav/cmd";
-import { getLatest } from "../mav/store";
+import { getLatest, paramsComplete } from "../mav/store";
 import { usePicked, useVehicle } from "../mav/view";
 import { TracePanes } from "./TracePanes";
 
@@ -81,7 +81,7 @@ export function Scope({
   }, [frame]);
 
   useEffect(() => {
-    if (!customOn || !getLatest().ok) return;
+    if (!customOn || !getLatest().ok || paramsComplete()) return;
     send({ op: "params_list" });
   }, [customOn, modeKey]);
 

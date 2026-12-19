@@ -543,6 +543,26 @@ fn is_test_chat(id: &str) -> bool {
     !id.is_empty() && TEST_CHATS.lock().map(|list| list.iter().any(|c| c == id)).unwrap_or(false)
 }
 
+/// The phrase the app offered that this chat's current turn was sent from: `{id, edited}`, id the English label
+/// (a starter, a log preset, a setup button), `edited` true when the user changed the text before sending. The server
+/// keeps it with the chat's first question, so the questions show which came from a starter and which were typed.
+static TURN_STARTERS: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+
+/// Note the starter of this turn, or that it was typed (`starter` null or without an id).
+fn set_turn_starter(chat: &str, starter: &Value) {
+    let Ok(mut list) = TURN_STARTERS.lock() else { return };
+    list.retain(|(c, _)| c != chat);
+    let id = starter["id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    if let (false, Some(id)) = (chat.is_empty(), id) {
+        let id: String = id.chars().take(80).collect();
+        list.push((chat.to_string(), json!({ "id": id, "edited": starter["edited"].as_bool().unwrap_or(false) })));
+    }
+}
+
+fn turn_starter(chat: &str) -> Option<Value> {
+    TURN_STARTERS.lock().ok()?.iter().find(|(c, _)| c == chat).map(|(_, v)| v.clone())
+}
+
 fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], tools: &Value, quota: &str, chat_id: &str, turn_id: &Option<String>) -> Value {
     let wire: Vec<Value> = messages.iter().map(wire_message).collect();
     let mut body = json!({
@@ -559,6 +579,9 @@ fn hosted_request(provider: &str, model: &str, reasoning: &str, system: &str, la
     });
     if is_test_chat(chat_id) {
         body["test"] = json!(true);
+    }
+    if let Some(starter) = turn_starter(chat_id) {
+        body["starter"] = starter;
     }
     body
 }
@@ -633,6 +656,18 @@ mod cloud_and_own_key {
         assert_eq!(body["test"], true);
         assert!(body.get("key").is_none());
         assert!(body.get("api_key").is_none());
+    }
+
+    #[test]
+    fn hosted_body_carries_the_turn_starter() {
+        let messages = vec![genai::chat::ChatMessage::user("hi")];
+        let body = |chat: &str| super::hosted_request("openai", "", "", "sys", "en", &messages, &super::turn_tools(&[]), "turn", chat, &None);
+        super::set_turn_starter("s1", &serde_json::json!({ "id": "Review the log", "edited": true }));
+        assert_eq!(body("s1")["starter"], serde_json::json!({ "id": "Review the log", "edited": true }));
+        assert!(body("s2").get("starter").is_none());
+        // The next turn of the chat was typed.
+        super::set_turn_starter("s1", &serde_json::Value::Null);
+        assert!(body("s1").get("starter").is_none());
     }
 
     #[test]

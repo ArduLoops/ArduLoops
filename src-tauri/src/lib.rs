@@ -1,6 +1,8 @@
 #![recursion_limit = "256"]
 
 mod agent;
+#[cfg(all(target_os = "android", feature = "desktop"))]
+mod android_share;
 mod app;
 mod board_doc;
 mod board_sync;

@@ -45,6 +45,8 @@ type Saved = {
   rightSplit: number;
   col1RowSplit: number;
   expand: StudioExpand;
+  /** The user dragged the column gutter: their width wins over the small-screen cap in Studio.css. */
+  sized: boolean;
 };
 
 type Drag =
@@ -79,6 +81,7 @@ function load(frame: string, defaults: Saved): Saved {
       rightSplit: Number.isFinite(rightSplit) ? clampSplit(rightSplit) : defaults.rightSplit,
       col1RowSplit: Number.isFinite(col1RowSplit) ? clampSplit(col1RowSplit) : defaults.col1RowSplit,
       expand,
+      sized: raw.sized === true,
     };
   } catch {
     return defaults;
@@ -175,6 +178,7 @@ export function Studio({
     rightSplit: 0.5,
     col1RowSplit: 0.72,
     expand: null,
+    sized: false,
   };
   const [layout, setLayout] = useState<Saved>(() => load(frame, defaults));
   const schemeAway = usePoppedPanes().includes("scheme");
@@ -197,7 +201,10 @@ export function Studio({
     } catch {
       /* untrusted / synthetic pointer */
     }
-    drag.current = { kind: "col", startX: ev.clientX, startW: col1Raw, total: root.clientWidth, next: col1Raw, frame: 0 };
+    // Start from the width on screen: CSS may cap the saved one on a narrow window.
+    const shown = root.querySelector<HTMLElement>(":scope > .pane-scheme")?.getBoundingClientRect().width ?? col1Raw;
+    const startW = Math.round(shown);
+    drag.current = { kind: "col", startX: ev.clientX, startW, total: root.clientWidth, next: startW, frame: 0 };
   }
 
   function onRowDown(ev: PointerEvent<HTMLDivElement>) {
@@ -261,7 +268,10 @@ export function Studio({
       root.style.gridTemplateColumns = "";
       root.style.gridTemplateRows = "";
     }
-    if (d.kind === "col") setLayout((s) => (s.expand ? { ...s, col1Expand: next } : { ...s, col1Rest: next }));
+    if (d.kind === "col") {
+      root?.classList.add("sized");
+      setLayout((s) => (s.expand ? { ...s, col1Expand: next, sized: true } : { ...s, col1Rest: next, sized: true }));
+    }
     else setLayout((s) => (s.expand ? { ...s, col1RowSplit: next } : { ...s, rightSplit: next }));
   }
 
@@ -271,7 +281,7 @@ export function Studio({
       {toolbar ? <div className="studio-bar">{toolbar}</div> : null}
       <div
         ref={box}
-        className={"studio is-" + mode}
+        className={"studio is-" + mode + (layout.sized ? " sized" : "")}
         style={{
           ["--studio-col1" as string]: `${col1Raw}px`,
           ["--studio-row-top" as string]: `${rowTopFr}fr`,

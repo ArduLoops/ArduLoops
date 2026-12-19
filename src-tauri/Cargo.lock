@@ -110,6 +110,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "genai",
+ "jni 0.21.1",
  "log",
  "mavlink",
  "num-traits",

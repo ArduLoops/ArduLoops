@@ -64,7 +64,7 @@ function presetOrder(flags: Flag[], findings: Finding[]): LogPreset[] {
  * (log_tool_results) while the log is attached, so the prompts carry the intent, not the data.
  */
 export function askAboutLog(id: string, t: Tr, flags: Flag[] = [], found?: Findings | null): void {
-  const starters = presetOrder(flags, found?.findings ?? []).map((key) => ({ label: t(LOG_PRESETS[key].label), text: t(LOG_PRESETS[key].text) }));
+  const starters = presetOrder(flags, found?.findings ?? []).map((key) => ({ label: t(LOG_PRESETS[key].label), text: t(LOG_PRESETS[key].text), id: LOG_PRESETS[key].label }));
   openAssistant(starters, id);
 }
 

@@ -8,6 +8,7 @@ import type { Sample } from "../mav/types";
 import { usePicked, useVehicle } from "../mav/view";
 import { setScreenView, type MissionDetail } from "../lib/setupView";
 import { WorkspaceTabs, type WorkspaceId } from "./WorkspaceTabs";
+import { usePhone } from "../lib/phone";
 import { MissionEditor, actBadge, actText, type ActState } from "./MissionEditor";
 import { ACT_ICON, actGroup } from "./actIcons";
 import {
@@ -900,6 +901,9 @@ export function MissionView({
   onWorkspace: (id: WorkspaceId) => void;
 }) {
   const t = useT();
+  // A phone shows the map or the waypoints, one at a time; the flight panel's sticks can lie over the map.
+  const phone = usePhone();
+  const [phonePane, setPhonePane] = useState<"map" | "points">("map");
   const vehicle = useVehicle();
   const pose = usePicked(pickPose, poseEq);
   const restart = usePicked((s) => s.params.MIS_RESTART);
@@ -1434,9 +1438,21 @@ export function MissionView({
       : null;
 
   return (
-    <section className="scope work mission">
+    <section
+      className="scope work mission"
+      data-pane={phone ? phonePane : undefined}
+    >
       <div className="work-bar">
         <WorkspaceTabs current={current} ids={ids} onSelect={onWorkspace} />
+        {phone ? (
+          <div className="mission-panes" role="tablist" aria-label={t("Mission")}>
+            {(["map", "points"] as const).map((p) => (
+              <button key={p} type="button" role="tab" aria-selected={phonePane === p} onClick={() => setPhonePane(p)}>
+                {p === "map" ? t("Map") : t("Waypoints")}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="mission-acts">
           <button
             type="button"
@@ -1466,9 +1482,15 @@ export function MissionView({
             {eraseArmed ? <span>{t("Erase?")}</span> : null}
           </button>
           <span className="mission-acts-sep" aria-hidden="true" />
-          <button type="button" className="cyan mission-upload" disabled={!origin || busy} onClick={() => void onUpload()}>
+          <button
+            type="button"
+            className="cyan mission-upload"
+            disabled={!origin || busy}
+            onClick={() => void onUpload()}
+            title={busy ? t("Uploading…") : t("Upload mission")}
+          >
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.5v-7M5 5.5l3-3 3 3M3 11v2.5h10V11" /></svg>
-            {busy ? t("Uploading…") : t("Upload mission")}
+            <span>{busy ? t("Uploading…") : t("Upload mission")}</span>
           </button>
           <button type="button" disabled={!pose.ok || busy} onClick={() => onMode("AUTO")} title={t("Start the mission")}>
             AUTO

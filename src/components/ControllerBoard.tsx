@@ -113,22 +113,20 @@ export function VehicleMark({ shape }: { shape: MarkShape }) {
 
 type Tone = "ok" | "amber" | "hot" | "mute";
 
-function Tile({ label, value, sub, tone, wide, title, onOpen }: { label: string; value: string; sub?: string; tone: Tone; wide?: boolean; title?: string; onOpen?: () => void }) {
-  const body = (
-    <>
-      <span className="vb-tl"><i />{label}</span>
-      <b>{value}</b>
-      {sub ? <span className="vb-ts">{sub}</span> : null}
-    </>
-  );
-  if (onOpen) {
-    return <button type="button" className={`vb-tile vb-open ${tone}${wide ? " wide" : ""}`} title={title} onClick={onOpen}>{body}</button>;
-  }
-  return <div className={`vb-tile ${tone}${wide ? " wide" : ""}`} title={title}>{body}</div>;
+/**
+ * One fact in the header's status line, after a failing Pre-arm. Only problems (amber, hot) show: what is fine is already in the HUD
+ * (the flight panel, or the phone's top strip).
+ */
+function Tile({ label, value, sub, tone, title, onOpen }: { label: string; value: string; sub?: string; tone: Tone; wide?: boolean; title?: string; onOpen?: () => void }) {
+  if (tone === "ok" || tone === "mute") return null;
+  const tip = [sub, title].filter(Boolean).join("\n") || undefined;
+  const cls = `vb-flag ${tone}`;
+  const body = <><i />{label} <b>{value}</b></>;
+  if (onOpen) return <button type="button" className={cls} title={tip} onClick={onOpen}>{body}</button>;
+  return <span className={cls} title={tip}>{body}</span>;
 }
 
 const PreArmTile = memo(function PreArmTile() {
-  const t = useT();
   const key = usePicked((s) => {
     if (!s.ok) return "off";
     const state = preArmState({
@@ -140,12 +138,10 @@ const PreArmTile = memo(function PreArmTile() {
     });
     return JSON.stringify(state);
   });
-  if (key === "off") return <Tile wide label={t("Pre-arm")} value="—" sub={t("No link")} tone="mute" />;
+  if (key === "off") return null;
   const state = JSON.parse(key) as ReturnType<typeof preArmState>;
-  if (state.kind === "armed") return <Tile wide label={t("Pre-arm")} value={t("Armed")} sub={t("Checks passed at arming")} tone="ok" onOpen={openSetupOverview} />;
-  if (state.kind === "ready") return <Tile wide label={t("Pre-arm")} value={t("Ready to arm")} sub={t("All checks pass")} tone="ok" onOpen={openSetupOverview} />;
-  if (state.kind === "failing") return <PreArmFailing lines={state.lines} />;
-  return <Tile wide label={t("Pre-arm")} value={t("No report yet")} sub={t("The vehicle repeats failures about every 30 s")} tone="mute" onOpen={openSetupOverview} />;
+  // Passing checks are in the Setup overview (and the ARMED badge): the header shows only failing ones.
+  return state.kind === "failing" ? <PreArmFailing lines={state.lines} /> : null;
 });
 
 /** Failing checks: the tile opens a list of the lines, each with Fix, and a way to the Setup Overview. */
@@ -171,10 +167,9 @@ function PreArmFailing({ lines }: { lines: string[] }) {
   const more = lines.length > 1 ? ` · +${lines.length - 1}` : "";
   return (
     <div className="vb-pa-wrap" ref={wrap}>
-      <button type="button" className="vb-tile vb-open hot wide" aria-expanded={open} aria-haspopup="dialog" title={lines.join("\n")} onClick={() => setOpen((v) => !v)}>
-        <span className="vb-tl"><i />{t("Pre-arm")}</span>
-        <b>{t("{n} failing", { n: lines.length })}</b>
-        <span className="vb-ts">{`${lines[0]}${more}`}</span>
+      <button type="button" className="vb-flag hot" aria-expanded={open} aria-haspopup="dialog" title={lines.join("\n")} onClick={() => setOpen((v) => !v)}>
+        <i />{t("Pre-arm")} <b>{t("{n} failing", { n: lines.length })}</b>
+        <span className="vb-flag-sub">{`${lines[0].replace(/^PreArm:\s*/, "")}${more}`}</span>
       </button>
       {open ? (
         <div className="vb-pa" role="dialog" aria-label={t("Pre-arm checks")}>
@@ -592,13 +587,6 @@ export function ControllerBoard() {
             <span className="vb-mark mute"><VehicleMark shape={genericMark(view)} /></span>
             <div className="vb-text-col"><div className="vb-line"><b className="vb-title ghost">{t("No vehicle")}</b></div></div>
           </div>
-          <div className="vb-tiles mute">
-            <PreArmTile />
-            <GpsTile />
-            <EkfTile />
-            <BatteryTile />
-            {view === "plane" ? <AirspeedTile /> : <RcTile />}
-          </div>
           <Actions controller={null} />
         </div>
       </div>
@@ -636,12 +624,19 @@ export function ControllerBoard() {
               {note.title ? <b className="vb-title" title={note.title}>{note.title}</b> : canEdit
                 ? <button type="button" className="vb-title ghost" onClick={() => setEditing("name")}>{t("Name this vehicle")}</button>
                 : <b className="vb-title ghost">{t("Name this vehicle")}</b>}
-              {simulator ? <span className="vb-state sim">SITL</span> : null}
-              {armed ? <span className="vb-state armed">{t("ARMED")}</span> : null}
               <button type="button" className="vb-pencil" disabled={!canEdit} onClick={() => setEditing(note.title ? "note" : "name")}
                 title={canEdit ? t("Edit note") : saveBlock} aria-label={t("Edit note")}>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.8l2.7 2.7-7.6 7.6H2.9v-2.7z" /></svg>
               </button>
+              {simulator ? <span className="vb-state sim">SITL</span> : null}
+              {armed ? <span className="vb-state armed">{t("ARMED")}</span> : null}
+              <div className="vb-status">
+                <PreArmTile />
+                <GpsTile />
+                <EkfTile />
+                <BatteryTile />
+                {vehicle === "plane" ? <AirspeedTile /> : <RcTile />}
+              </div>
               {boardLine ? <span className="vb-board" title={controller?.git_identity ? `git ${controller.git_identity}` : undefined}>{boardLine}</span> : null}
             </div>
             {note.body ? <p className="vb-note" title={note.body}>{note.body}</p> : !note.title && canEdit ? <p className="vb-note ghost">{t("Add a note: what this vehicle is, what changed, what to watch.")}</p> : null}
@@ -668,13 +663,6 @@ export function ControllerBoard() {
           </div>
           {profileOpen ? <ProfileEditor controller={controller} blocked={profileBlocked} onClose={() => setProfileOpen(false)} onSaved={saved} /> : null}
           {editing && controller?.key ? <NoteEditor initial={controller.comment ?? ""} focus={editing} controllerKey={controller.key} onClose={() => setEditing(null)} onSaved={saved} /> : null}
-        </div>
-        <div className="vb-tiles">
-          <PreArmTile />
-          <GpsTile />
-          <EkfTile />
-          <BatteryTile />
-          {vehicle === "plane" ? <AirspeedTile /> : <RcTile />}
         </div>
         <Actions controller={controller} />
       </div>
