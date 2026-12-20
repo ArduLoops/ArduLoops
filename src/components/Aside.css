@@ -2,17 +2,8 @@
   /* Groups for the tablet portrait strip. Elsewhere they do not take part in layout. */
   .aside-hud, .aside-rest { display: contents; }
   aside.idle .flight,
-  aside.idle .sticks,
-  aside.idle .btns,
-  aside.idle .sliders { pointer-events: none; opacity: 0.45; }
+  aside.idle .sticks { pointer-events: none; opacity: 0.45; }
   aside.idle .stick { cursor: default; }
-  .feel { font-size: clamp(20px, 2.4vw, 28px); font-weight: 700; letter-spacing: 0.02em;
-    margin: 0 0 6px; flex: none; }
-  .feel.wool { color: var(--wool); }
-  .feel.ok { color: var(--ok); }
-  .feel.hot { color: var(--hot); }
-  .feel.gnd { color: var(--amber); }
-  .feel.idle { color: var(--wool); }
   .controls { flex: none; display: flex; flex-direction: column; min-width: 0; }
   .controls[hidden] { display: none; }
   .controls-toggle {
@@ -33,9 +24,6 @@
   .controls-toggle span {
     margin-left: auto; color: var(--dim); font-weight: 500; letter-spacing: 0; text-transform: none; flex: none;
   }
-  .fold-body { flex: none; min-width: 0; }
-  .fold-body.fold-scroll { flex: 0 1 auto; min-height: 0; overflow: auto; }
-  .fold-body[hidden] { display: none; }
   .sticks { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0 8px; }
   .flight { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 92px;
     gap: 8px; align-items: stretch; margin: 6px 0 0; }
@@ -79,15 +67,8 @@
   .sticks.axis-d .stick.thr .cross::before { background: var(--cyan); }
   .sticks.axis-d .stick.thr .tag.n,
   .sticks.axis-d .stick.thr .tag.s { color: var(--cyan); }
-  .hint { color: var(--dim); font-size: 13px; margin-bottom: 10px; flex: none;
-    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
-    overflow: hidden; }
-  /* The three presets share one row; the long Ukrainian "перерегулювання" fits at the default panel width. */
-  .btns { flex: none; display: flex; gap: 6px; }
-  .btns button { flex: 1 1 auto; padding-inline: 6px; }
   /* Base button states (styles/buttons.css) are in a lower layer now; these keep the ones that used to win here. */
   button:where(.arm-sw.on):disabled:hover { background: var(--btn); }
-  .sliders { flex: none; margin: 2px 0 8px; }
   .tune-empty { flex: none; margin: 4px 0 8px; font-size: 12px; color: var(--dim); }
   .log-label { color: var(--dim); font-size: 11px; letter-spacing: 0.04em;
     text-transform: uppercase; margin: 4px 0 6px; flex: none; }
@@ -118,21 +99,10 @@
   }
   @media (max-width: 720px) {
     .aside-hud, .aside-rest { display: contents; }
-    aside .feel,
-    aside .hint,
-    aside .btns,
-    aside .aside-fold,
-    aside .fold-body,
-    aside .tune-cap,
-    aside .tune-empty,
-    aside .sliders,
-    aside .inspect { display: none; }
     .stick { height: 132px; }
     .log { flex: 1 1 120px; height: auto; min-height: 120px; }
   }
   @media (max-height: 640px) {
-    .hint { -webkit-line-clamp: 2; }
-    .feel { font-size: 18px; }
     .stick { height: 80px; }
   }
   /*

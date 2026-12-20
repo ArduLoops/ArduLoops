@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::link::{mode_custom, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
+use crate::link::{mode_number, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HTTP_ADDR: &str = "127.0.0.1:8767";
@@ -421,6 +421,20 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
     }
 
     // Board sync with the account (board_sync.rs). Nothing here talks to a vehicle.
+    // A saved board made from a stored log: GET previews it for the form, POST makes it.
+    if path == "/boards/from-log" {
+        let body = if method == "POST" { read_json_body(&mut reader, &headers, 65_536)? } else { serde_json::Value::Null };
+        let mut socket = reader.into_inner();
+        let value = if method == "POST" {
+            let comment = body["comment"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let profile = body.get("profile").filter(|p| p.is_object());
+            crate::dflog::board_from_log(body["log"].as_str().unwrap_or(""), comment, profile)
+        } else {
+            crate::dflog::board_from_log_preview(query.get("log").map(String::as_str).unwrap_or(""))
+        };
+        let status = if value["ok"].as_bool() == Some(true) || method == "GET" { 200 } else { 400 };
+        return reply(&mut socket, status, "application/json", &serde_json::to_vec(&value)?);
+    }
     if path == "/boards/cloud" || path.starts_with("/boards/cloud/") {
         let body = if method == "POST" { read_json_body(&mut reader, &headers, 65_536)? } else { serde_json::Value::Null };
         let mut socket = reader.into_inner();
@@ -1173,7 +1187,7 @@ fn set_mode_reply(
     let started = now();
     {
         let g = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
-        if !g.ok || started - g.heartbeat_at > 3.0 || mode_custom(&g.frame, &mode).is_none() {
+        if !g.ok || started - g.heartbeat_at > 3.0 || mode_number(&g, &mode).is_none() {
             let body = serde_json::json!({"ok": false, "error": "No fresh vehicle heartbeat or unsupported mode", "mode": mode});
             return reply(
                 &mut socket,
@@ -2083,6 +2097,8 @@ fn state_view(s: &Sample) -> serde_json::Value {
         "telemetry": s.telemetry,
         "detail": s.detail,
         "mode": s.mode,
+        // The flight modes this vehicle offers (AVAILABLE_MODES); empty on firmware before 4.6.
+        "modes": s.modes,
         "armed": s.armed,
         "frame": s.frame,
         "roll": s.roll,

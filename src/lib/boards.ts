@@ -28,6 +28,8 @@ export type BoardRow = {
   cloud?: BoardCloud;
   /** The newest saved parameters came from another device. */
   params_source?: "local" | "cloud";
+  /** "log:<log id>" when the saved parameters were read from a log; "link" when from a link. */
+  params_origin?: string;
   /** Last on a link on any device of the account. */
   last_seen_anywhere?: number;
 };
@@ -41,7 +43,20 @@ export type BoardSync = {
   limit: number | null;
 };
 
-export type SavedParams = { saved_at: number; params: Record<string, number>; source: "local" | "cloud" };
+/** `log`: the log id the set was read from, when it came from a log rather than a link. */
+export type SavedParams = { saved_at: number; params: Record<string, number>; source: "local" | "cloud"; log?: string };
+
+const BOARDS_CHANGED = "arduloops:boards";
+
+/** Tells the board lists to read the boards again: one was made or changed here. */
+export function boardsChanged(): void {
+  window.dispatchEvent(new Event(BOARDS_CHANGED));
+}
+
+export function onBoardsChanged(fn: () => void): () => void {
+  window.addEventListener(BOARDS_CHANGED, fn);
+  return () => window.removeEventListener(BOARDS_CHANGED, fn);
+}
 
 export type BoardChat = { id: string; title: string; updated_at: number };
 
@@ -54,8 +69,9 @@ export async function fetchBoards(): Promise<BoardRow[]> {
 /** The newest saved parameters: from this device, or from the account when another device saved later ones. */
 export async function fetchBoardParams(key: string): Promise<SavedParams> {
   const r = await fetch(`${APP_HTTP}/boards/params?key=${encodeURIComponent(key)}`, { cache: "no-store" });
-  const body = (await r.json()) as { saved_at?: number; params?: Record<string, number>; source?: string };
-  return { saved_at: body.saved_at ?? 0, params: body.params ?? {}, source: body.source === "cloud" ? "cloud" : "local" };
+  const body = (await r.json()) as { saved_at?: number; params?: Record<string, number>; source?: string; origin?: string };
+  const log = body.source !== "cloud" && body.origin?.startsWith("log:") ? body.origin.slice(4) : undefined;
+  return { saved_at: body.saved_at ?? 0, params: body.params ?? {}, source: body.source === "cloud" ? "cloud" : "local", ...(log ? { log } : {}) };
 }
 
 async function boardCloud<R>(path: string, body?: unknown): Promise<R> {

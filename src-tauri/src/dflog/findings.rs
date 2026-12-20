@@ -4,7 +4,7 @@
 
 /// Bump with every change to what a log tool returns for the same log: a field, a value, a rule, or the `note`.
 /// Without it a stored log keeps answering from the cache, and the change reaches no log already imported.
-const FINDINGS_VERSION: u64 = 10;
+const FINDINGS_VERSION: u64 = 12;
 
 /// One writer at a time for .findings/.
 static FINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -45,12 +45,12 @@ fn tool_key(tool: &str, axis: Option<&str>, start_us: Option<u64>, end_us: Optio
     format!("{tool}|{axis}|{}|{}", num(start_us), num(end_us))
 }
 
-/// True when the log holds a gyro batch (ISBH/ISBD), the input filter review reads.
+/// True when the log holds a gyro batch (ISBH/ISBD) or raw IMU (GYR), the inputs filter review reads.
 fn has_gyro_batch(bytes: &[u8]) -> bool {
     let formats = parse_formats(bytes);
     let mut seen = false;
     let mut incomplete = false;
-    walk_only(bytes, &formats, &["ISBH"], |_, _, _| seen = true, &mut incomplete);
+    walk_only(bytes, &formats, &["ISBH", "GYR"], |_, _, _| seen = true, &mut incomplete);
     seen
 }
 
@@ -69,7 +69,7 @@ fn run_tools(bytes: &[u8]) -> Vec<ToolRun> {
     let filter = if has_gyro_batch(bytes) {
         filter_review_bytes(bytes, None, None, None)
     } else {
-        skipped("The log has no gyro batch (ISBH, ISBD). Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT; param_doc says what each does on this firmware.")
+        skipped("The log has no gyro batch (ISBH, ISBD) or raw IMU (GYR). Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT, raw IMU logging by INS_RAW_LOG_OPT; param_doc says what each does on this firmware.")
     };
     runs.push(run("log_filter_review", None, None, None, filter));
     runs.push(run("log_motor_balance", None, None, None, motor_balance_bytes(bytes, None, None)));
@@ -123,6 +123,9 @@ fn change_text(change: &Value) -> String {
     }
 }
 
+/// Release series behind the latest stable from which the log's firmware is a finding.
+const OLD_FIRMWARE_SERIES: u64 = 2;
+
 /// The findings of one tool call, taken from the tool's own numbers and its own rules.
 fn findings_of(run: &ToolRun) -> Vec<Value> {
     let res = &run.result;
@@ -138,14 +141,26 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
         "args": run.args(),
     });
     match run.tool {
-        "log_audit" => res["verdict"]["issues"].as_array().into_iter().flatten().map(|issue| {
-            finding(
-                issue["severity"].as_str().unwrap_or("warning"),
-                "audit_issue",
-                issue["message"].as_str().unwrap_or("").to_string(),
-                json!({ "category": issue["category"] }),
-            )
-        }).collect(),
+        "log_audit" => {
+            let mut out: Vec<Value> = res["verdict"]["issues"].as_array().into_iter().flatten().map(|issue| {
+                finding(
+                    issue["severity"].as_str().unwrap_or("warning"),
+                    "audit_issue",
+                    issue["message"].as_str().unwrap_or("").to_string(),
+                    json!({ "category": issue["category"] }),
+                )
+            }).collect();
+            let age = &res["hardware"]["firmware_age"];
+            if let Some(behind) = age["series_behind"].as_u64().filter(|n| *n >= OLD_FIRMWARE_SERIES) {
+                let text = format!(
+                    "The log was written by firmware {}, {behind} release series behind the latest stable {}.",
+                    age["version"].as_str().unwrap_or("?"),
+                    age["latest_stable"].as_str().unwrap_or("?"),
+                );
+                out.push(finding("info", "firmware_age", text, age.clone()));
+            }
+            out
+        }
         "log_filter_review" => {
             let changes = proposed_changes(res);
             if changes.is_empty() {
@@ -170,11 +185,12 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             let list = motors.iter().map(|m| format!("M{} {:+.1} %", m["motor"], m["diff_pct"].as_f64().unwrap_or(0.0))).collect::<Vec<_>>().join(", ");
             let b = &res["balance"];
             let mut text = format!("Motor output against the mean: {list}.");
-            if res["motors_count"].as_u64() == Some(4) {
-                text.push_str(&format!(
-                    " cg_pitch_bias_pct {:+.1}, cg_roll_bias_pct {:+.1}, yaw_twist_pct {:+.1}.",
-                    b["cg_pitch_bias_pct"].as_f64().unwrap_or(0.0), b["cg_roll_bias_pct"].as_f64().unwrap_or(0.0), b["yaw_twist_pct"].as_f64().unwrap_or(0.0),
-                ));
+            let parts: Vec<String> = ["cg_pitch_bias_pct", "cg_roll_bias_pct", "yaw_twist_pct"].iter()
+                .filter_map(|k| b[*k].as_f64().map(|v| format!("{k} {v:+.1}")))
+                .collect();
+            if !parts.is_empty() {
+                let frame = res["frame"]["name"].as_str().unwrap_or("");
+                text.push_str(&format!(" On the {frame} motor matrix: {}.", parts.join(", ")));
             }
             vec![finding("warning", "motor_balance", text, json!({
                 "motors": motors,
@@ -548,6 +564,25 @@ mod findings_tests {
     fn sitl(name: &str) -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/dflog/testdata/sitl").join(format!("{name}.bin"));
         std::fs::read(&path).unwrap()
+    }
+
+    #[test]
+    fn old_firmware_is_a_finding_from_two_series_behind() {
+        let audit = |behind: u64| ToolRun {
+            tool: "log_audit",
+            axis: None,
+            start_us: None,
+            end_us: None,
+            result: json!({ "ok": true, "verdict": { "issues": [] }, "hardware": { "firmware_age": {
+                "version": "4.4.4", "latest_stable": "4.7.3", "series_behind": behind,
+            } } }),
+        };
+        let found = findings_of(&audit(3));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["severity"], json!("info"));
+        assert_eq!(found[0]["kind"], json!("firmware_age"));
+        assert!(found[0]["text"].as_str().unwrap().contains("4.4.4, 3 release series behind the latest stable 4.7.3"), "{}", found[0]);
+        assert!(findings_of(&audit(1)).is_empty());
     }
 
     fn kinds(doc: &Value) -> Vec<(String, String)> {

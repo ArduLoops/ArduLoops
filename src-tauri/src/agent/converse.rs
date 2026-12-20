@@ -300,6 +300,46 @@ fn attached_log_board_note(log_id: &str, vehicle: Option<(&str, &str)>) -> Strin
     }
 }
 
+/// "Quad 5\" (MatekH743-bdshot, copter, uid 0031…)": how the prompt names a saved board.
+fn board_label(key: &str) -> String {
+    match crate::db::board_brief(key) {
+        Some((title, board_name, vehicle)) => {
+            let parts: Vec<&str> = [board_name.as_str(), vehicle.as_str()].into_iter().filter(|p| !p.is_empty()).collect();
+            let name = if title.is_empty() { "a board with no name".to_string() } else { format!("\"{title}\"") };
+            format!("{name} ({}uid {key})", parts.iter().map(|p| format!("{p}, ")).collect::<String>())
+        }
+        None => format!("uid {key}"),
+    }
+}
+
+/// The vehicle line with no vehicle on the link: the saved board open on screen, or none.
+fn open_board_text() -> String {
+    let common = "A tool whose description requires `vehicle` with no vehicle on the link refuses a call without it. A change needs a link.";
+    let Some(key) = open_board() else {
+        return format!(
+            "No vehicle is linked, and no saved board is open on screen, so a tool that reads the vehicle reads nothing. {common} A question that does not say the vehicle type, where the answer differs between types, is a question to the user."
+        );
+    };
+    let label = board_label(&key);
+    match open_board_params() {
+        Some(cache) => {
+            let from = match cache.source.as_str() {
+                "cloud" => "from the account's copy".to_string(),
+                src if src.starts_with("log:") => format!("from the flight log {}", &src[4..]),
+                _ => "from a link".to_string(),
+            };
+            format!(
+                "No vehicle is linked. The board open on screen is {label}, and this chat is about it. `get_param` and `list_params` read its saved parameter set ({} parameters, saved {from} at unix {}): the values as they were then, not the board's values now. `board_summary` gives its note and profile. {common}",
+                cache.params.len(),
+                cache.saved_at
+            )
+        }
+        None => format!(
+            "No vehicle is linked. The board open on screen is {label}, and this chat is about it. No parameter set is saved for it, so the parameter tools read nothing. `board_summary` gives its note and profile. {common}"
+        ),
+    }
+}
+
 fn conversation_prompt(history: &str, log_id: &str, earlier: bool) -> String {
     let note = attached_log_note(log_id, earlier);
     if note.is_empty() {
@@ -312,11 +352,11 @@ fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier
     let language = reply_language(lang);
     let mut log = attached_log_note(log_id, earlier);
     if !log_id.is_empty() {
-        let saved = if sample.ok { None } else { crate::db::latest_params().ok().flatten() };
+        let open = if sample.ok { None } else { open_board() };
         let board = if sample.ok {
             Some(("the linked vehicle", sample.boot_uid.as_str()))
         } else {
-            saved.as_ref().map(|cache| ("the saved parameter set", cache.boot_uid.as_str()))
+            open.as_deref().map(|key| ("the board open on screen", key))
         };
         let note = attached_log_board_note(log_id, board);
         if !note.is_empty() {
@@ -327,23 +367,15 @@ fn system_prompt(lang: &str, sample: &Sample, bench: bool, log_id: &str, earlier
         }
     }
     let vehicle = if !sample.ok {
-        match crate::db::latest_params() {
-            Ok(Some(cache)) => {
-                let board = if cache.board_name.is_empty() { "an unnamed board".to_string() } else { cache.board_name.clone() };
-                let frame = if cache.frame.is_empty() { "vehicle".to_string() } else { cache.frame.clone() };
-                let uid = if cache.boot_uid.is_empty() { String::new() } else { format!(" uid {}", cache.boot_uid) };
-                format!(
-                    "No vehicle is linked, so a tool that reads the vehicle reads nothing until one is linked. A tool whose description requires `vehicle` with no vehicle on the link refuses a call without it. A question that does not say the vehicle type, where the answer differs between types, is a question to the user. A parameter set saved from {board} {frame}{uid} (at unix {}) is in `board_list` and `board_summary`. A change needs a link.",
-                    cache.saved_at
-                )
-            }
-            _ => "No vehicle is linked, and no parameter set has been saved, so a tool that reads the vehicle reads nothing until one is linked. A tool whose description requires `vehicle` with no vehicle on the link refuses a call without it. A question that does not say the vehicle type, where the answer differs between types, is a question to the user. A change needs a link.".to_string(),
-        }
+        open_board_text()
     } else {
         let frame = if sample.frame.is_empty() { "unknown" } else { sample.frame.as_str() };
         let mode = if sample.mode.is_empty() { "unknown" } else { sample.mode.as_str() };
         let armed = if sample.armed { "armed" } else { "disarmed" };
-        format!("Vehicle: {frame}, mode {mode}, {armed}.")
+        let other = open_board().filter(|key| *key != board_key(&sample.boot_uid)).map(|key| {
+            format!(" The board open on screen is {}, a saved board, not the linked vehicle; the tools read the linked vehicle.", board_label(&key))
+        });
+        format!("Vehicle: {frame}, mode {mode}, {armed}.{}", other.unwrap_or_default())
     };
     let loaded = skill_texts(skills);
     let loaded = if loaded.is_empty() { String::new() } else { format!("\n\n{loaded}") };

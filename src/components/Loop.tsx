@@ -12,6 +12,7 @@ import { NODES as PLANE_NODES, nodesLiveIn as planeLive } from "../plane/cascade
 import type { Sample } from "../mav/types";
 import { PaneHead } from "./Studio";
 import { FilterView } from "./FilterView";
+import { GainPresets } from "./GainPresets";
 import type { FilterSpec } from "../lib/filters";
 
 const COL = {
@@ -525,6 +526,8 @@ export function Loop({
   const nodes = plane ? PLANE_NODES : COPTER_NODES;
   const node =
     nodes.find((n) => n.id === sel) ?? nodes.find((n) => n.id === (plane ? "rll_rate" : "atc_rat")) ?? nodes[0];
+  // The PID sets write roll and pitch rate and angle, so they sit on those two loops only.
+  const presetsHere = !plane && (node.id === "atc_rat" || node.id === "atc_ang") && (axis === "roll" || axis === "pitch");
   const terms = pidTerms(node);
   const w = wiresOf(node, s, axis);
   const err =
@@ -918,7 +921,10 @@ export function Loop({
           </div>
         </div>
       ) : null}
-      <SchemeKey />
+      <div className="loop-keyrow">
+        <SchemeKey />
+        {presetsHere ? <GainPresets /> : null}
+      </div>
       {!compact ? (
       <div className="loop-rest">
       <div className="loop-legend">

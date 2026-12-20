@@ -8,7 +8,7 @@ import { SitlPhysics } from "./SitlPhysics";
 import { useSitlLaunch } from "../lib/sitlLaunch";
 import { SitlRecent, setupOfLaunch, useRecordSitlRuns, type SitlLaunchSetup } from "./SitlRecent";
 import { send } from "../mav/cmd";
-import { SITL_LINK } from "../mav/link";
+import { noteLinkAsked, SITL_LINK } from "../mav/link";
 import {
   catalogDef,
   isSitl,
@@ -196,6 +196,7 @@ export function startSitl(vehicle: "copter" | "plane"): void {
   const prefs = { ...loadSitlPrefs(), vehicle };
   // Wipe is for one start: the next start keeps the parameters.
   saveSitlPrefs({ ...prefs, wipe: false });
+  noteLinkAsked();
   window.dispatchEvent(new CustomEvent(SITL_LINK_EVENT, { detail: SITL_LINK }));
   send(startCmd(prefs, prefs.engine));
 }
@@ -339,6 +340,7 @@ function SitlLaunch({
   }
 
   function launch(p: SitlPrefs, e: SitlEngine | undefined) {
+    noteLinkAsked();
     onSitlLink(SITL_LINK);
     send(startCmd(p, e));
     addLog(t("Start") + " · " + t(p.vehicle) + (e === "wasm" ? " · WASM" : "") + (p.wipe ? " · " + t("Wipe") : ""), "cmd");

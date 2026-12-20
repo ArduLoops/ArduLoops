@@ -2,11 +2,12 @@ import "./LinkChip.css";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { tDetail, useT } from "../i18n/i18n";
-import { APP_HTTP, formatLink, linkLabel, parseLink, type LinkKind } from "../mav/link";
+import { APP_HTTP, formatLink, LINK_ASKED_EVENT, linkLabel, parseLink, type LinkKind } from "../mav/link";
 import { splitNote } from "../lib/vehicleHeader";
 import { VEHICLE_SAVED } from "./ControllerBoard";
 import { useStorePicked } from "../mav/view";
 import { usePhone } from "../lib/phone";
+import { portTitle, usePorts } from "../lib/ports";
 
 type Frame = "copter" | "plane";
 type ChipState = "off" | "wait" | "boot" | "bad" | "on" | "other";
@@ -118,7 +119,7 @@ export function LinkChip({
     sameTelemetry,
   );
 
-  const state: ChipState = linked
+  const real: ChipState = linked
     ? live && (away || (shell !== "home" && shell !== live))
       ? "other"
       : "on"
@@ -129,6 +130,38 @@ export function LinkChip({
         : !detail || isIdleDetail(detail)
           ? "off"
           : "bad";
+  // The link saved from last time is tried at start. Until the user asks for a link, or one has worked,
+  // a link that does not answer reads "not linked" with the address, not an error they never caused.
+  const [asked, setAsked] = useState(false);
+  // The panel opens by itself once when a link the user asked for fails, never after one that worked.
+  const shown = useRef(true);
+  // The bridge detail when the user asked: an error still showing from before is not the answer.
+  const askedOn = useRef<string | null>(null);
+  const detailNow = useRef(detail);
+  detailNow.current = detail;
+  useEffect(() => {
+    const onAsk = () => {
+      setAsked(true);
+      shown.current = false;
+      askedOn.current = detailNow.current;
+    };
+    window.addEventListener(LINK_ASKED_EVENT, onAsk);
+    return () => window.removeEventListener(LINK_ASKED_EVENT, onAsk);
+  }, []);
+  useEffect(() => {
+    if (!linked) return;
+    setAsked(true);
+    shown.current = true;
+  }, [linked]);
+  const state: ChipState = !asked && !sitl && (real === "bad" || real === "wait") ? "off" : real;
+  useEffect(() => {
+    // Any new word from the bridge after the ask clears the old one, so the same error coming back counts.
+    if (askedOn.current !== null && detail !== askedOn.current) askedOn.current = null;
+    // A SITL that is still starting refuses the link for a few seconds; that is not a failure to show.
+    if (state !== "bad" || shown.current || askedOn.current !== null || sitl) return;
+    shown.current = true;
+    setOpen(true);
+  }, [state, detail, sitl]);
   const url = formatLink(kind, value);
   const [port, baud = "115200"] = value.split("@");
   const loading = linked && tel.total > 0 && tel.got < tel.total;
@@ -228,8 +261,18 @@ export function LinkChip({
           ? t("Rebooting…")
           : state === "bad"
             ? t("No link")
-            : t("Not linked");
+            : t("Not connected");
   const sub = state === "on" || state === "other" ? [live ? t(live) : "", detail || url].filter(Boolean).join(" · ") : state === "off" ? url : tDetail(detail);
+  // In the panel the field shows the address, so "off" needs no second line, and a refused connection says so in words.
+  const panelSub =
+    state === "off"
+      ? ""
+      : state === "bad" && /^(немає|No) MAVLink \(/i.test(detail)
+        ? t("Nothing answers on {link}.", { link: linkLabel(url) })
+        : sub;
+  const recent = history.filter((u) => u.toLowerCase() !== url.toLowerCase() || linked);
+  const ports = usePorts(open && !linked && !android);
+  const found = linked ? [] : ports.filter((p) => p.ardupilot);
 
   return (
     <>
@@ -305,7 +348,7 @@ export function LinkChip({
                       {title}
                       {armed && linked ? <span className="lc-armed"> · {t("armed")}</span> : null}
                     </b>
-                    <span>{sub}</span>
+                    {panelSub ? <span>{panelSub}</span> : null}
                   </div>
                 </div>
                 {linked ? (
@@ -329,13 +372,29 @@ export function LinkChip({
                     {state === "other" ? t("Show {frame}", { frame: t(live) }) : t("Open {frame} view", { frame: t(live) })}
                   </button>
                 ) : null}
+                {found.length ? (
+                  <div className="lc-found">
+                    <span>{t("Found on USB")}</span>
+                    {found.map((p) => (
+                      <button key={p.name} type="button" onClick={() => connect("serial", `${p.name}@115200`)}>
+                        <i className="lc-dot" aria-hidden="true" />
+                        <b>ArduPilot · {p.name}</b>
+                        {/* The device name, unless it only repeats "ArduPilot". */}
+                        {portTitle(p) && portTitle(p).toLowerCase() !== "ardupilot" ? <small>{portTitle(p)}</small> : null}
+                        <em>{t("Connect")}</em>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 <form className="lc-form" onSubmit={onSubmit}>
+                  <div className="lc-seg" role="radiogroup" aria-label="MAVLink">
+                    {(android ? (["udp", "tcp"] as const) : (["serial", "udp", "tcp"] as const)).map((k) => (
+                      <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? "on" : undefined} onClick={() => onKind(k)}>
+                        {k === "serial" ? "USB" : k.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
                   <div className="lc-row">
-                    <select aria-label="MAVLink" value={kind} onChange={(ev) => onKind(ev.target.value as LinkKind)}>
-                      <option value="tcp">TCP</option>
-                      <option value="udp">UDP</option>
-                      {android ? null : <option value="serial">SER</option>}
-                    </select>
                     {kind === "serial" ? (
                       <>
                         <select
@@ -372,11 +431,11 @@ export function LinkChip({
                       />
                     )}
                   </div>
-                  {history.length ? (
+                  {recent.length ? (
                     <div className="lc-recent">
                       <span>{t("Recent links")}</span>
                       <ul>
-                        {history.map((u) => {
+                        {recent.map((u) => {
                           const on = linked && u === detail;
                           return (
                             <li key={u}>
@@ -398,14 +457,14 @@ export function LinkChip({
                     </div>
                   ) : null}
                   <div className="lc-btns">
+                    <button type="submit" className="lc-go">
+                      {state === "off" || state === "bad" ? t("Connect") : t("Reconnect")}
+                    </button>
                     {state === "off" ? null : (
                       <button type="button" className="lc-stop" onClick={() => { onStop(); setOpen(false); }}>
-                        {t("Stop")}
+                        {t("Disconnect")}
                       </button>
                     )}
-                    <button type="submit" className="lc-go">
-                      {state === "off" || state === "bad" ? t("Link") : t("Reconnect")}
-                    </button>
                   </div>
                 </form>
               </div>

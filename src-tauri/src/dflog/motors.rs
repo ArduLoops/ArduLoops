@@ -31,7 +31,7 @@ pub fn motor_balance_bytes(
     walk_only(bytes, &formats, &["ESC", "PARM", "RCOU"], |fmt, _, values| {
         if fmt.name == "PARM" {
             if let (Some(name), Some(val)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
-                if name.starts_with("SERVO") || name.starts_with("FRAME_") || name.starts_with("MOT_") {
+                if name.starts_with("SERVO") || name.starts_with("FRAME_") || name.starts_with("Q_FRAME_") || name.starts_with("MOT_") {
                     parms.insert(name, val);
                 }
             }
@@ -172,47 +172,47 @@ pub fn motor_balance_bytes(
         motor_rows.push(row);
     }
 
-    // Diagnostics for standard Quadcopter (X frame: 1=FrontRight/CCW, 2=RearLeft/CCW, 3=FrontLeft/CW, 4=RearRight/CW)
+    // The frame's own mixer factors say which motors sit ahead, to the left, or spin each way.
+    let class = parms.get("FRAME_CLASS").or_else(|| parms.get("Q_FRAME_CLASS")).map(|v| *v as i64);
+    let ftype = parms.get("FRAME_TYPE").or_else(|| parms.get("Q_FRAME_TYPE")).map(|v| *v as i64).unwrap_or(1);
+    let matrix = class.and_then(|c| crate::frames::matrix_factors(c, ftype));
+    let frame = match (&matrix, class) {
+        (Some((name, _)), Some(c)) => json!({ "frame_class": c, "frame_type": ftype, "name": name }),
+        (None, Some(c)) => json!({ "frame_class": c, "frame_type": ftype, "name": null }),
+        _ => json!({ "frame_class": null, "frame_type": null, "name": null }),
+    };
+    // Mean output of the motors on the positive side of one axis minus the negative side, in % of the mean.
+    let split = |axis: usize| -> Option<f64> {
+        let factors = &matrix.as_ref()?.1;
+        let (mut pos, mut neg) = (Vec::new(), Vec::new());
+        for (i, &mean) in motor_means.iter().enumerate() {
+            let f = factors.get((motor_channels[i].0 as usize).checked_sub(1)?)?[axis];
+            if f > 0.05 { pos.push(mean) } else if f < -0.05 { neg.push(mean) }
+        }
+        if pos.is_empty() || neg.is_empty() || overall_mean <= 0.0 {
+            return None;
+        }
+        let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        Some(((avg(&pos) - avg(&neg)) / overall_mean * 1000.0).round() / 10.0)
+    };
+    let cg_roll_pct = split(0);
+    let cg_pitch_pct = split(1);
+    let yaw_twist_pct = split(2).map(|v| -v);
+
     let mut issues = Vec::new();
-    let mut cg_roll_pct = 0.0;
-    let mut cg_pitch_pct = 0.0;
-    let mut yaw_twist_pct = 0.0;
-
-    if num_motors == 4 {
-        let m1 = motor_means[0];
-        let m2 = motor_means[1];
-        let m3 = motor_means[2];
-        let m4 = motor_means[3];
-
-        // Front: 1, 3. Rear: 2, 4.
-        let front = (m1 + m3) * 0.5;
-        let rear = (m2 + m4) * 0.5;
-        cg_pitch_pct = ((front - rear) / overall_mean * 100.0 * 10.0).round() / 10.0;
-
-        // Left: 2, 3. Right: 1, 4.
-        let left = (m2 + m3) * 0.5;
-        let right = (m1 + m4) * 0.5;
-        cg_roll_pct = ((left - right) / overall_mean * 100.0 * 10.0).round() / 10.0;
-
-        // CW: 3, 4. CCW: 1, 2.
-        let ccw = (m1 + m2) * 0.5;
-        let cw = (m3 + m4) * 0.5;
-        yaw_twist_pct = ((cw - ccw) / overall_mean * 100.0 * 10.0).round() / 10.0;
-
-        if cg_pitch_pct > 6.0 {
-            issues.push(format!("Forward CG bias ({:+.1}%): Front motors work harder than rear. Move battery backward to center mass.", cg_pitch_pct));
-        } else if cg_pitch_pct < -6.0 {
-            issues.push(format!("Aft CG bias ({:+.1}%): Rear motors work harder than front. Move battery forward to center mass.", cg_pitch_pct));
+    if let Some(p) = cg_pitch_pct {
+        if p > 6.0 {
+            issues.push(format!("Forward CG bias ({p:+.1}%): Front motors work harder than rear. Move battery backward to center mass."));
+        } else if p < -6.0 {
+            issues.push(format!("Aft CG bias ({p:+.1}%): Rear motors work harder than front. Move battery forward to center mass."));
         }
-
-        if cg_roll_pct.abs() > 6.0 {
-            let side = if cg_roll_pct > 0.0 { "Left" } else { "Right" };
-            issues.push(format!("Lateral CG bias ({:+.1}%): {} motors work harder. Rebalance payload sideways.", cg_roll_pct, side));
-        }
-
-        if yaw_twist_pct.abs() > 4.5 {
-            issues.push(format!("Motor mount twist / yaw bias detected ({:+.1}% difference between CW and CCW pairs). Inspect arm alignment and motor perpendicularity.", yaw_twist_pct));
-        }
+    }
+    if let Some(r) = cg_roll_pct.filter(|r| r.abs() > 6.0) {
+        let side = if r > 0.0 { "Left" } else { "Right" };
+        issues.push(format!("Lateral CG bias ({r:+.1}%): {side} motors work harder. Rebalance payload sideways."));
+    }
+    if let Some(t) = yaw_twist_pct.filter(|t| t.abs() > 4.5) {
+        issues.push(format!("Motor mount twist / yaw bias detected ({t:+.1}% difference between CW and CCW motors). Inspect arm alignment and motor perpendicularity."));
     }
 
     // Check for any single outlier motor
@@ -262,6 +262,7 @@ pub fn motor_balance_bytes(
         "flight_samples": total_samples,
         "overall_avg_pwm": (overall_mean * 10.0).round() / 10.0,
         "motors": motor_rows,
+        "frame": frame,
         "balance": {
             "cg_pitch_bias_pct": cg_pitch_pct,
             "cg_roll_bias_pct": cg_roll_pct,
@@ -272,8 +273,10 @@ pub fn motor_balance_bytes(
         "note": concat!(
             "motors[].avg_pwm is the mean RCOU output of that motor over the samples used, and diff_pct is its difference from the mean of all motors. ",
             "A motor that works harder than the others can come from the centre of gravity, a twisted arm, a weaker motor or propeller, or steady wind and forward flight. This result does not tell these apart. ",
-            "balance.cg_pitch_bias_pct, cg_roll_bias_pct, and yaw_twist_pct are computed only for four motors, and they assume the Quad X order: 1 front right, 2 rear left, 3 front left, 4 rear right. On another four-motor frame they are not valid. With another motor count they are 0 and were not computed. ",
-            "Positive cg_pitch_bias_pct is the front pair above the rear, positive cg_roll_bias_pct the left pair above the right, positive yaw_twist_pct the CW pair above the CCW. ",
+            "frame is the log's FRAME_CLASS and FRAME_TYPE (Q_FRAME_ on a QuadPlane) and the ArduPilot motor matrix they name. ",
+            "balance compares groups of motors by that matrix: which motors sit ahead of the centre or behind it, left or right of it, and spin clockwise or counter-clockwise. A motor on an axis line (the nose motor of a plus frame for roll) is in neither group of that axis. ",
+            "Positive cg_pitch_bias_pct is the front motors above the rear, positive cg_roll_bias_pct the left above the right, positive yaw_twist_pct the CW motors above the CCW, each the difference of the group means in % of the mean of all motors. ",
+            "A null value was not computed: the frame is not a motor matrix ArduPilot defines (frame.name null), the log records no FRAME_CLASS, or the frame has no motors on one side of that axis (no CW and CCW motors on a frame with no yaw torque). ",
             "An entry of issues is a rule that fired: 6% for the front-rear or left-right pairs, 4.5% for CW against CCW, 12% for one motor against the mean. ",
             "avg_rpm, avg_curr_a, and avg_temp_c are present only when the log has ESC telemetry for that motor. ",
             "hover_interval is the span of the samples used.",

@@ -1,5 +1,7 @@
 @layer components {
-  .loop.compact .cmap-key { margin-top: auto; }
+  .loop.compact .loop-keyrow { margin-top: auto; }
+  /* The scheme key and, on roll and pitch attitude, the PID sets share one row; the sets wrap below when narrow. */
+  .loop-keyrow { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
   .loop-lead {
     flex: none; margin: 0; padding: 0 4px 2px; font-size: 12px; color: var(--dim);
     line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

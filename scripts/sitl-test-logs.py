@@ -12,7 +12,7 @@ commit.
 --ardupilot  an ArduPilot checkout, for its SITL default parameters, default: ../ardupilot next to
              this repository.
 
-Needs pymavlink. Scenarios: healthy, notch, vibration, ekf_lane, gps_loss, crash, magfit, motors,
+Needs pymavlink. Scenarios: healthy, notch, notch_raw, vibration, ekf_lane, gps_loss, crash, magfit, motors,
 pid, plane_pid, sysid.
 """
 
@@ -98,6 +98,28 @@ SCENARIOS = {
         },
         "keep": {"ISBH", "ISBD", "CTUN", "RATE", "FTN1", "FTN2", "FTNS", "ESC", "RCOU", "VIBE", "BAT"},
         "flight": "hover_throttle",
+    },
+    # The notch flight with raw IMU instead of the gyro batch: GYR of the primary gyro before and after the
+    # filters (INS_RAW_LOG_OPT bits 0 and 3), the post-filter one as instance + gyro count.
+    "notch_raw": {
+        "params": {
+            "SIM_VIB_MOT_MAX": 280,
+            "SIM_VIB_MOT_MULT": 4,
+            "INS_LOG_BAT_MASK": 0,
+            "INS_RAW_LOG_OPT": 9,
+            "INS_HNTCH_ENABLE": 1,
+            "INS_HNTCH_MODE": 1,
+            "INS_HNTCH_REF": 0.3,
+            "INS_HNTCH_FREQ": 60,
+            "INS_HNTCH_BW": 30,
+            "INS_HNTCH_HMNCS": 1,
+            "INS_GYRO_FILTER": 40,
+        },
+        "keep": {"GYR", "CTUN", "FTN1", "FTNS", "ESC", "RCOU"},
+        "flight": "hover_brief",
+        # The middle of the GYR records: the hover and its throttle steps, not the takeoff and landing.
+        "spans": {"GYR": (0.35, 0.6)},
+        "speedup": 1,
     },
     # Heavy vibration near 95 Hz on the accelerometers of both IMUs (SIM_ACCn_RND is its amplitude).
     "vibration": {
@@ -302,6 +324,18 @@ def hover_throttle(s: Sim):
     s.land()
 
 
+def hover_brief(s: Sim):
+    """hover_throttle in short: raw IMU at the gyro rate fills a log fast."""
+    s.takeoff(5)
+    s.mode("ALT_HOLD")
+    s.rc()
+    s.wait(4)
+    for throttle in (1700, 1500, 1350, 1500):
+        s.rc(throttle=throttle)
+        s.wait(2)
+    s.land()
+
+
 def lane_switch(s: Sim):
     s.takeoff(10)
     s.mode("LOITER")
@@ -432,7 +466,7 @@ def system_id(s: Sim):
     s.land()
 
 
-FLIGHTS = {f.__name__: f for f in (hover_throttle, lane_switch, gps_loss, turns, hover, doublets, motor_out, plane_doublets, system_id)}
+FLIGHTS = {f.__name__: f for f in (hover_throttle, hover_brief, lane_switch, gps_loss, turns, hover, doublets, motor_out, plane_doublets, system_id)}
 
 
 SIZES = {"b": 1, "B": 1, "M": 1, "h": 2, "H": 2, "c": 2, "C": 2, "g": 2, "i": 4, "I": 4, "f": 4, "e": 4,
@@ -449,8 +483,11 @@ def text_field(fmt: str, columns: list, name: str):
     return None
 
 
-def trim(src: Path, dst: Path, keep: set):
+def trim(src: Path, dst: Path, keep: set, spans: dict | None = None):
     """Writes only the records of `keep` (and BASE) messages, with every FMT so the file stays valid.
+
+    `spans` keeps, for a message named in it, only the records from one fraction of its count to another
+    (raw IMU at the gyro rate would make the file too large to commit).
 
     SITL on a computer without /etc/machine-id names itself after the host in a MSG at boot: that
     text becomes "sitl", so no computer name goes into the repository.
@@ -459,6 +496,9 @@ def trim(src: Path, dst: Path, keep: set):
     data = src.read_bytes()
     lengths, names = {128: 89}, {128: "FMT"}
     msg_kind, msg_at = None, None
+    spans = spans or {}
+    totals = count_records(data, set(spans)) if spans else {}
+    seen: dict = {}
     out = bytearray()
     i = 0
     while i + 3 <= len(data):
@@ -481,6 +521,14 @@ def trim(src: Path, dst: Path, keep: set):
                 msg_kind, msg_at = fmt_type, text_field(fmt, columns, "Message")
             out += data[i:i + size]
         elif names.get(kind) in keep or names.get(kind) in BASE:
+            name = names.get(kind)
+            if name in spans:
+                n = seen.get(name, 0)
+                seen[name] = n + 1
+                low, high = spans[name]
+                if not (low * totals[name] <= n < high * totals[name]):
+                    i += size
+                    continue
             record = bytearray(data[i:i + size])
             if kind == msg_kind and msg_at:
                 at, width = msg_at
@@ -490,6 +538,30 @@ def trim(src: Path, dst: Path, keep: set):
             out += record
         i += size
     dst.write_bytes(bytes(out))
+
+
+def count_records(data: bytes, wanted: set) -> dict:
+    """How many records of each `wanted` message the log holds."""
+    lengths, names = {128: 89}, {128: "FMT"}
+    counts = {name: 0 for name in wanted}
+    i = 0
+    while i + 3 <= len(data):
+        if data[i] != 0xA3 or data[i + 1] != 0x95:
+            i += 1
+            continue
+        kind = data[i + 2]
+        size = lengths.get(kind)
+        if size is None or i + size > len(data):
+            i += 1
+            continue
+        if kind == 128:
+            body = data[i + 3:i + size]
+            lengths[body[0]] = body[1]
+            names[body[0]] = body[2:6].rstrip(b"\0").decode("ascii", "replace")
+        elif names.get(kind) in counts:
+            counts[names[kind]] += 1
+        i += size
+    return counts
 
 
 def find_exe(arg: str | None, base: str) -> Path:
@@ -528,7 +600,7 @@ def main():
         finally:
             log = sim.close()
         dst = OUT / f"{name}.bin"
-        trim(log, dst, spec["keep"])
+        trim(log, dst, spec["keep"], spec.get("spans"))
         print(f"   {log.stat().st_size // 1024} KB -> {dst.relative_to(REPO)} {dst.stat().st_size // 1024} KB")
         shutil.rmtree(sim.dir, ignore_errors=True)
 

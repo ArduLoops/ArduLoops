@@ -104,41 +104,37 @@ pub(crate) fn plane_mode(custom: u32) -> String {
     .into()
 }
 
+/// The mode number for a name in this app's tables (ArduCopter/mode.h, ArduPlane/mode.h), for firmware
+/// that does not send AVAILABLE_MODES.
 pub(crate) fn mode_custom(frame: &str, name: &str) -> Option<u32> {
-    if frame == "plane" {
-        return Some(match name {
-            "MANUAL" => 0,
-            "CIRCLE" => 1,
-            "STABILIZE" => 2,
-            "TRAINING" => 3,
-            "ACRO" => 4,
-            "FBWA" | "FLY_BY_WIRE_A" => 5,
-            "FBWB" | "FLY_BY_WIRE_B" => 6,
-            "CRUISE" => 7,
-            "AUTOTUNE" => 8,
-            "AUTO" => 10,
-            "RTL" => 11,
-            "LOITER" => 12,
-            "TAKEOFF" => 13,
-            "GUIDED" => 15,
-            _ => return None,
-        });
+    let name = match name {
+        "FLY_BY_WIRE_A" => "FBWA",
+        "FLY_BY_WIRE_B" => "FBWB",
+        other => other,
+    };
+    let table = |n: u32| if frame == "plane" { plane_mode(n) } else { copter_mode(n) };
+    (0..64).find(|&n| table(n) == name)
+}
+
+/// The name this app uses for a mode number: the table's, else the vehicle's own name in capitals
+/// with underscores (a mode a Lua script adds).
+pub(crate) fn mode_label(frame: &str, n: u32, reported: &str) -> String {
+    let known = if frame == "plane" { plane_mode(n) } else { copter_mode(n) };
+    if !known.starts_with("mode") || reported.trim().is_empty() {
+        return known;
     }
-    Some(match name {
-        "STABILIZE" => 0,
-        "ACRO" => 1,
-        "ALT_HOLD" => 2,
-        "AUTO" => 3,
-        "GUIDED" => 4,
-        "LOITER" => 5,
-        "RTL" => 6,
-        "CIRCLE" => 7,
-        "LAND" => 9,
-        "POSHOLD" => 16,
-        "BRAKE" => 17,
-        "FLOWHOLD" => 22,
-        _ => return None,
-    })
+    reported.trim().to_ascii_uppercase().replace([' ', '-'], "_")
+}
+
+/// The mode number for a name: from the vehicle's own list when it sent one, else from the tables.
+pub(crate) fn mode_number(sample: &Sample, name: &str) -> Option<u32> {
+    if let Some(row) = sample.modes.iter().find(|row| row.name == name) {
+        return Some(row.n);
+    }
+    if !sample.modes.is_empty() && name.starts_with("MODE") {
+        return name[4..].parse().ok().filter(|n| sample.modes.iter().any(|row| row.n == *n));
+    }
+    mode_custom(&sample.frame, name)
 }
 
 fn pwm(value: f64, default: i32) -> i32 {
@@ -856,6 +852,30 @@ fn request_diagnostics(conn: &dyn MavConnection<MavMessage>, st: &LinkState) {
         253.0,
         0.0,
     );
+}
+
+/// AVAILABLE_MODES (435) for one mode index (from 1). ArduPilot answers a single index at once; index 0
+/// ("all") goes out one mode per PARAMS stream slot, and this app runs that stream at 0.
+fn request_available_mode(conn: &dyn MavConnection<MavMessage>, st: &LinkState, index: u8) {
+    command_long(
+        conn,
+        st.target_system,
+        st.target_component,
+        MavCmd::MAV_CMD_REQUEST_MESSAGE,
+        435.0,
+        index as f32,
+    );
+}
+
+/// The next mode index to ask for: none while the list is whole, index 1 until the count is known.
+fn next_mode_index(st: &LinkState) -> Option<u8> {
+    if st.modes_total == 0 {
+        return Some(1);
+    }
+    let total = st.modes_total.min(u8::MAX as usize) as u8;
+    (1..=total)
+        .map(|k| ((st.modes_cursor as usize + k as usize - 1) % total as usize) as u8 + 1)
+        .find(|&k| !st.sample.modes.iter().any(|row| row.at == k))
 }
 
 /// AUTOPILOT_VERSION names the board (board id, uid, firmware); the header and the controller library need it.

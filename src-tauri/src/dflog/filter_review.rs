@@ -194,7 +194,16 @@ pub fn filter_review_bytes(
 
     // If batch gyro sampling is present, run gyro_batch_fft to get exact spectral envelope
     let scan = scan_gyro(bytes);
-    let views = classify_captures(&scan.groups, &scan.parms);
+    let mut basis = String::new();
+    let views = classify_captures(&scan.groups, &scan.parms, &scan.source);
+    // Raw GYR logged after the filters only: the noise the filters face is not in the log, so nothing to simulate.
+    if views.first().is_some_and(|view| view["capture"].as_str() == Some("post-filter")) {
+        return json!({
+            "ok": false,
+            "source": source_text(&scan.source, &views),
+            "error": "The log holds the gyro after the filters only (INS_RAW_LOG_OPT bit 2 without bit 3). The noise before the filters is not in it, so the filters cannot be simulated or proposed. INS_RAW_LOG_OPT bit 3 logs each gyro before and after the filters; param_doc says what each bit does on this firmware. The log_signal fft of GYR still shows what reached the controller.",
+        });
+    }
 
     let (sample_hz, spectrum, detected_peak_hz, _detected_snr) = if !views.is_empty() {
         let primary = &views[0];
@@ -212,6 +221,7 @@ pub fn filter_review_bytes(
         }
         (rate, spec, peak, amp)
     } else if !ftn_freqs.is_empty() {
+        basis = "in-flight FFT FTN1: its peak frequency only, drawn as one smooth line; a stand-in spectrum, not a measured one".to_string();
         // Construct spectrum from in-flight FFT tracking (FTN1)
         let mean_freq = ftn_freqs.iter().map(|f| f.1).sum::<f64>() / ftn_freqs.len() as f64;
         let mean_snr = if ftn_snrs.is_empty() { 15.0 } else { ftn_snrs.iter().sum::<f64>() / ftn_snrs.len() as f64 };
@@ -259,17 +269,18 @@ pub fn filter_review_bytes(
             return json!({
                 "ok": false,
                 "error": format!(
-                    "No gyro vibration data in this log. RATE is logged at {s_rate:.0} Hz, so no frequency above {:.0} Hz is in it, and there are no gyro batches or FTN1 records. Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT; param_doc says what each does on this firmware.",
+                    "No gyro vibration data in this log. RATE is logged at {s_rate:.0} Hz, so no frequency above {:.0} Hz is in it, and there are no gyro batches, raw IMU (GYR), or FTN1 records. Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT, raw IMU logging by INS_RAW_LOG_OPT; param_doc says what each does on this firmware.",
                     s_rate / 2.0,
                 ),
                 "sample_hz": (s_rate * 10.0).round() / 10.0,
             });
         }
+        basis = format!("the RATE gyro column at {s_rate:.0} Hz: one axis, only lines below {:.0} Hz", s_rate / 2.0);
         (s_rate, spec, best_hz, best_amp)
     } else {
         return json!({
             "ok": false,
-            "error": "No gyro vibration data in this log: no gyro batches (ISBH, ISBD), RATE, or FTN1 records. Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT; param_doc says what each does on this firmware."
+            "error": "No gyro vibration data in this log: no gyro batches (ISBH, ISBD), raw IMU (GYR), RATE, or FTN1 records. Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT, raw IMU logging by INS_RAW_LOG_OPT; param_doc says what each does on this firmware."
         });
     };
 
@@ -476,8 +487,10 @@ pub fn filter_review_bytes(
         }]
     });
 
+    let source = if basis.is_empty() { source_text(&scan.source, &views) } else { basis };
     json!({
         "ok": true,
+        "source": source,
         "hover_interval": {
             "start_us": first_tho_us,
             "end_us": last_tho_us
@@ -525,7 +538,8 @@ pub fn filter_review_bytes(
             "motor_hz is each motor's median ESC RPM / 60; motor_spread_hz is the gap between the fastest and slowest. One notch at their average leaves the edges of the peak; Multi-Source (INS_HNTCH_OPTS bit 1) puts one notch on each motor and needs the ESC RPM source. ",
             "proposed_params is the whole recommended setting, each value against current_params; needs_update is true when one of them differs. Of the settings that leave no more simulated noise after all filters than the current ones, it is the one with the least delay at 30 Hz: it may notch harmonics louder than -30 dB, turn on Multi-Source, and raise INS_GYRO_FILTER. Values equal to current_params mean the current setting already is that. ",
             "attenuation_db is the noise above 20 Hz removed by all filters together, simulated batch by batch with the notch where it tracked at that moment, as WebTools FilterReview does; phase_delay_ms is their delay at 30 Hz, the lag the rate loop sees. ",
-            "measured_post_filter is the post-filter batch capture, measured not simulated: attenuation of the motor line and of each harmonic between the raw and the filtered gyro. ",
+            "measured_post_filter is the post-filter capture (batch or raw GYR), measured not simulated: attenuation of the motor line and of each harmonic between the raw and the filtered gyro. ",
+            "source says what the spectrum rests on: gyro batches, raw GYR windows (how they were cut), the FTN1 peak alone, or the RATE column. A result on FTN1 or RATE has no measured spectrum behind it. ",
             "A simulation uses one log; the next flight's spectrum is what confirms a change."
         ),
     })
@@ -808,7 +822,7 @@ mod filter_review_notch_tests {
             let f = f as f64;
             (f, if (f - 100.0).abs() < 3.0 || (f - 170.0).abs() < 3.0 { 10.0 } else { 0.01 })
         }).collect();
-        let scan = GyroScan { groups: BTreeMap::new(), throttle: Vec::new(), rpm: Vec::new(), notch: Vec::new(), parms: BTreeMap::new() };
+        let scan = GyroScan { groups: BTreeMap::new(), throttle: Vec::new(), rpm: Vec::new(), notch: Vec::new(), parms: BTreeMap::new(), source: GyroSource::default() };
         let first = NotchPlan { freq: 100.0, ..plan(0, 0.0) };
         let second = NotchPlan { freq: 170.0, bw: 60.0, ..plan(0, 0.0) };
         let alone = BatchSet::new(&scan, None, &spectrum, 1000.0, &[], &BTreeMap::new(), &[]);

@@ -8,10 +8,11 @@ import { navigate, navHref, type Nav } from "../lib/nav";
 import { markShape, splitNote } from "../lib/vehicleHeader";
 import { addLog } from "../log";
 import { send } from "../mav/cmd";
-import { APP_HTTP, formatLink, linkLabel, loadLinkHistory, parseLink, saveLink } from "../mav/link";
+import { APP_HTTP, formatLink, linkLabel, loadLinkHistory, noteLinkAsked, parseLink, saveLink } from "../mav/link";
 import { Orb } from "./Assistant";
 import { VehicleMark } from "./ControllerBoard";
 import { startSitl } from "./SimRail";
+import { portTitle, usePorts } from "../lib/ports";
 import { FLAG_LABEL, HOT, type Findings, type Flag } from "./LogFindings";
 
 const DATE_SHORT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -83,46 +84,60 @@ function LogFlags({ log }: { log: StoredLog }) {
   );
 }
 
-type Port = { name: string; label: string; ardupilot?: boolean };
-
 /** Ports most ground stations use, offered while there is no link history. */
 const TYPICAL_LINKS = ["udpin:0.0.0.0:14550", "tcpout:127.0.0.1:5760"];
 
-function usePorts(): Port[] {
-  const [ports, setPorts] = useState<Port[]>([]);
-  useEffect(() => {
-    let live = true;
-    const load = () => {
-      if (document.visibilityState !== "visible") return;
-      void fetch(`${APP_HTTP}/ports`, { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : Promise.reject()))
-        .then((rows: unknown) => {
-          if (!live || !Array.isArray(rows)) return;
-          const next = rows.filter((r): r is Port => !!r && typeof r === "object" && typeof (r as Port).name === "string");
-          setPorts((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-        })
-        .catch(() => {});
-    };
-    load();
-    const timer = window.setInterval(load, 3000);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-  return ports;
-}
-
-/** The device name from the port label, without the COM name it repeats. */
-function portTitle(port: Port): string {
-  const label = (port.label || "").trim();
-  const rest = label.toLowerCase().startsWith(port.name.toLowerCase())
-    ? label.slice(port.name.length).replace(/^[\s—-]+/, "")
-    : label;
-  return rest && rest.toLowerCase() !== port.name.toLowerCase() ? rest : "";
-}
-
 type ConnRow = { url: string; title: string; sub: string; found?: boolean };
+
+function linkTo(rawUrl: string, t: ReturnType<typeof useT>) {
+  const parsed = parseLink(rawUrl);
+  const url = formatLink(parsed.kind, parsed.value);
+  noteLinkAsked();
+  saveLink(url);
+  send({ op: "connect", url });
+  addLog(t("Link {url}", { url }), "cmd");
+}
+
+function sitlFrom(vehicle: "copter" | "plane", t: ReturnType<typeof useT>) {
+  startSitl(vehicle);
+  addLog(t("Start") + " · SITL · " + t(vehicle), "cmd");
+}
+
+/**
+ * One line above the assistant's starters on Home while nothing is linked: the ArduPilot port it found,
+ * else the last link that worked, else a note to plug the board in; and the simulators.
+ */
+export function ConnectStrip() {
+  const t = useT();
+  const ports = usePorts();
+  const found = ports.find((port) => port.ardupilot);
+  const last = useMemo(() => loadLinkHistory()[0] ?? "", []);
+  return (
+    <div className="land-strip" role="group" aria-label={t("Connections")}>
+      {found ? (
+        <button type="button" className="land-chip main" onClick={() => linkTo(formatLink("serial", `${found.name}@115200`), t)} title={portTitle(found) || undefined}>
+          <i className="land-dot" aria-hidden="true" />
+          {t("Link ArduPilot · {port}", { port: found.name })}
+        </button>
+      ) : last ? (
+        <button type="button" className="land-chip main" onClick={() => linkTo(last, t)} title={last}>
+          {linkLabel(last)}
+        </button>
+      ) : (
+        <span className="land-chip wait">{t("Plug the board into USB")}</span>
+      )}
+      <span className="land-or">{t("or")}</span>
+      <button type="button" className="land-chip" onClick={() => sitlFrom("copter", t)}>
+        <SitlIcon />
+        {t("SITL copter")}
+      </button>
+      <button type="button" className="land-chip" onClick={() => sitlFrom("plane", t)}>
+        <SitlIcon />
+        {t("SITL plane")}
+      </button>
+    </div>
+  );
+}
 
 export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) {
   const t = useT();
@@ -195,18 +210,8 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
   const topBoards = boards.slice(0, 3);
   const topChats = chats.slice(0, 3);
 
-  function connectUrl(rawUrl: string) {
-    const parsed = parseLink(rawUrl);
-    const url = formatLink(parsed.kind, parsed.value);
-    saveLink(url);
-    send({ op: "connect", url });
-    addLog(t("Link {url}", { url }), "cmd");
-  }
-
-  function onSitl(vehicle: "copter" | "plane") {
-    startSitl(vehicle);
-    addLog(t("Start") + " · SITL · " + t(vehicle), "cmd");
-  }
+  const connectUrl = (url: string) => linkTo(url, t);
+  const onSitl = (vehicle: "copter" | "plane") => sitlFrom(vehicle, t);
 
   return (
     <main className="land-main">

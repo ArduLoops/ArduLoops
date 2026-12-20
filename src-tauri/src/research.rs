@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use crate::db::data_dir;
 
 /// The release used when neither the vehicle nor the network says which: offline only.
-const OFFLINE_VERSION: (u32, u32, u32) = (4, 6, 2);
+const OFFLINE_VERSION: (u32, u32, u32) = (4, 7, 3);
 
 /// Firmware the vehicle on the link reported (AUTOPILOT_VERSION.flight_sw_version) and its kind; None with no vehicle.
 static BOARD_FW: Mutex<Option<(&'static str, u32)>> = Mutex::new(None);
@@ -86,6 +86,33 @@ fn latest_stable(kind: &str) -> Option<(u32, u32, u32)> {
     parse_version(&text)
 }
 
+/// How far `version` is from the latest stable release of its vehicle kind: release series (major.minor) between
+/// them. None when the latest stable could not be read.
+pub fn firmware_age(frame: &str, version: (u32, u32, u32)) -> Option<Value> {
+    let latest = latest_stable(vehicle_kind(frame))?;
+    Some(age_between(version, latest))
+}
+
+fn age_between(version: (u32, u32, u32), latest: (u32, u32, u32)) -> Value {
+    // A series is major.minor; a major step counts as one series per minor of the newer major, at least one.
+    let behind: i64 = if version.0 == latest.0 {
+        latest.1 as i64 - version.1 as i64
+    } else if version.0 < latest.0 {
+        (latest.1 as i64).max(1) + 10 * (latest.0 as i64 - version.0 as i64 - 1)
+    } else {
+        -1
+    };
+    let mut out = json!({
+        "version": format!("{}.{}.{}", version.0, version.1, version.2),
+        "latest_stable": format!("{}.{}.{}", latest.0, latest.1, latest.2),
+        "series_behind": behind.max(0),
+    });
+    if behind < 0 || (behind == 0 && (version.2) > latest.2) {
+        out["newer_than_stable"] = json!(true);
+    }
+    out
+}
+
 /// The versioned parameter metadata of the newest stable release of the same major.minor at or below `version`.
 /// The site publishes some releases late or not at all; None means there is none for that series.
 fn versioned_pdef(kind: &str, version: (u32, u32, u32)) -> Option<(String, (u32, u32, u32))> {
@@ -117,6 +144,42 @@ struct Target {
     label: String,
 }
 
+thread_local! {
+    /// The release a call names (param_doc `firmware`), for the lookups made inside that call; patch 255 means the
+    /// newest of the series.
+    static ASKED_FW: std::cell::Cell<Option<(u32, u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the lookups at `version` when it is Some.
+fn at_release<T>(version: Option<(u32, u32, u32)>, f: impl FnOnce() -> T) -> T {
+    let before = ASKED_FW.with(|cell| cell.replace(version));
+    let out = f();
+    ASKED_FW.with(|cell| cell.set(before));
+    out
+}
+
+/// A release named in text: "4.6.3", "V4.6.3", "ArduCopter V4.6.3 (abc123)"; "4.6" is the newest of that series.
+pub fn parse_release(text: &str) -> Option<(u32, u32, u32)> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let nums: Vec<u32> = text[start..]
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .next()?
+        .split('.')
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    match nums.as_slice() {
+        [major, minor, patch, ..] if *major > 0 => Some((*major, *minor, *patch)),
+        [major, minor] if *major > 0 => Some((*major, *minor, 255)),
+        _ => None,
+    }
+}
+
+/// The release the vehicle on the link runs, when it is a stable one of this kind.
+fn board_release(kind: &str) -> Option<(u32, u32, u32)> {
+    let (k, sw) = BOARD_FW.lock().ok().and_then(|g| *g)?;
+    (k == kind && sw & 0xff == 255).then(|| ((sw >> 24) & 0xff, (sw >> 16) & 0xff, (sw >> 8) & 0xff))
+}
+
 fn target(kind: &str) -> Target {
     let (prefix, _, _, master_dir) = kind_names(kind);
     let master_pdef = format!("https://autotest.ardupilot.org/Parameters/{master_dir}/apm.pdef.xml");
@@ -128,6 +191,16 @@ fn target(kind: &str) -> Target {
         };
         Target { tag: format!("{prefix}-{}.{}.{}", v.0, v.1, v.2), pdef, pdef_key, label: format!("{why}{note}") }
     };
+    if let Some(asked) = ASKED_FW.with(|cell| cell.get()) {
+        if asked.2 != 255 {
+            return release(asked, format!("the firmware the call names, {}.{}.{}", asked.0, asked.1, asked.2));
+        }
+        // A series without its patch: the newest metadata published for it.
+        return match versioned_pdef(kind, asked) {
+            Some((_, m)) => release(m, format!("the firmware series the call names, {}.{}: its newest release {}.{}.{}", asked.0, asked.1, m.0, m.1, m.2)),
+            None => release((asked.0, asked.1, 0), format!("the firmware series the call names, {}.{}", asked.0, asked.1)),
+        };
+    }
     let linked = BOARD_FW.lock().ok().and_then(|g| *g);
     let board = linked.filter(|(k, _)| *k == kind);
     if let Some((_, sw)) = board {
@@ -589,7 +662,23 @@ fn board_default(frame: &str, board: &str, name: &str, chain: &[String]) -> Resu
 
 /// `live` is the default the linked vehicle itself reports for this name; `board` is a firmware target whose hwdef
 /// is read for it when no vehicle reports one.
-pub fn param_doc(frame: &str, name: &str, live: Option<(f64, &str)>, board: Option<&str>) -> Value {
+///
+/// `firmware` names a release for the lookup instead of the linked vehicle's; the vehicle's own default is then
+/// kept only when it runs that release.
+pub fn param_doc(frame: &str, name: &str, live: Option<(f64, &str)>, board: Option<&str>, firmware: Option<&str>) -> Value {
+    let Some(text) = firmware.map(str::trim).filter(|t| !t.is_empty()) else {
+        return param_doc_here(frame, name, live, board);
+    };
+    let Some(asked) = parse_release(text) else {
+        return render_doc("parameter", &[("ok", "false"), ("name", name), ("error", &format!("`firmware` {text:?} names no release: pass it as 4.6.3, or 4.6 for the newest of that series"))], None);
+    };
+    let kind = vehicle_kind(frame);
+    let same = board_release(kind).is_some_and(|v| v == asked || (asked.2 == 255 && (v.0, v.1) == (asked.0, asked.1)));
+    let live = live.filter(|_| same);
+    at_release(Some(asked), || param_doc_here(frame, name, live, board))
+}
+
+fn param_doc_here(frame: &str, name: &str, live: Option<(f64, &str)>, board: Option<&str>) -> Value {
     let name = name.trim().to_ascii_uppercase();
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
         return render_doc("parameter", &[("ok", "false"), ("error", "parameter name is empty")], None);
@@ -2675,6 +2764,43 @@ fn html_text(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn firmware_age_counts_release_series() {
+        let age = |v, l| super::age_between(v, l);
+        assert_eq!(age((4, 6, 3), (4, 7, 3))["series_behind"], serde_json::json!(1));
+        assert_eq!(age((4, 4, 4), (4, 7, 3))["series_behind"], serde_json::json!(3));
+        assert_eq!(age((4, 7, 3), (4, 7, 3))["series_behind"], serde_json::json!(0));
+        assert!(age((4, 7, 3), (4, 7, 3)).get("newer_than_stable").is_none());
+        assert_eq!(age((4, 8, 0), (4, 7, 3))["newer_than_stable"], serde_json::json!(true));
+        assert_eq!(age((3, 6, 12), (4, 1, 0))["series_behind"], serde_json::json!(1));
+        assert_eq!(age((3, 6, 12), (4, 7, 3))["series_behind"], serde_json::json!(7));
+    }
+
+    #[test]
+    fn a_release_is_read_from_how_logs_and_people_write_it() {
+        assert_eq!(super::parse_release("4.6.3"), Some((4, 6, 3)));
+        assert_eq!(super::parse_release("V4.6.3"), Some((4, 6, 3)));
+        assert_eq!(super::parse_release("ArduCopter V4.6.3 (3fc7011a)"), Some((4, 6, 3)));
+        assert_eq!(super::parse_release("4.6"), Some((4, 6, 255)));
+        assert_eq!(super::parse_release("latest"), None);
+        assert_eq!(super::parse_release("0.1"), None);
+    }
+
+    /// Reads autotest.ardupilot.org: a log of 4.6.x is documented with 4.6.x metadata, not the latest stable.
+    #[test]
+    #[ignore = "network"]
+    fn a_named_release_reads_its_own_metadata() {
+        let doc = super::param_doc("copter", "INS_RAW_LOG_OPT", None, None, Some("ArduCopter V4.6.3 (3fc7011a)"));
+        let text = doc.as_str().unwrap();
+        assert!(text.contains("firmware: the firmware the call names, 4.6.3"), "{text}");
+        assert!(text.contains("/stable-4.6."), "{text}");
+        let series = super::param_doc("copter", "INS_RAW_LOG_OPT", None, None, Some("4.6"));
+        assert!(series.as_str().unwrap().contains("the firmware series the call names, 4.6: its newest release 4.6."), "{series}");
+        // The override ends with the call.
+        let plain = super::param_doc("copter", "INS_RAW_LOG_OPT", None, None, None);
+        assert!(!plain.as_str().unwrap().contains("the call names"), "{plain}");
+    }
+
     #[test]
     fn reboot_required_parameters_are_read_from_the_metadata() {
         let xml = r#"<param name="ArduCopter:FRAME_CLASS" humanName="Frame Class"><field name="RebootRequired">True</field></param><param name="INS_GYRO_FILTER" humanName="Gyro"><field name="Range">0 256</field></param><param name="BATT_MONITOR" humanName="Monitor"><field name="RebootRequired">True</field></param>"#;

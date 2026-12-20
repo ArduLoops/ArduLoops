@@ -126,6 +126,7 @@ fn tool_schema_static() -> Value {
                 "The current value of parameter names whose spelling is already known, with the default this firmware holds on this board when the vehicle reports it.",
                 "Pass `names`, at most 40, or one `name`.",
                 "A shorter name or a guess is a different spelling.",
+                "With no vehicle on the link, it reads the saved set of the board open on screen, if one is open.",
             ),
             "parameters": {
                 "type": "object",
@@ -141,7 +142,7 @@ fn tool_schema_static() -> Value {
                 "Find parameter names on the vehicle now, when the spelling is not known yet, and which of them are not at their default.",
                 "Pass `glob` or `prefix`.",
                 "A vehicle that reports its defaults (ArduPilot 4.3 and later) gives `off_default`: the default of each listed name whose value differs from it, as this firmware holds it on this board.",
-                "Uses the live link. With no vehicle on the link it reads nothing; the boards linked before are in `board_list`.",
+                "Uses the live link. With no vehicle on the link it reads the saved set of the board open on screen, or nothing when no board is open; the boards linked before are in `board_list`.",
                 "At most 2000 rows.",
             ),
             "parameters": {
@@ -374,6 +375,7 @@ fn tool_schema_static() -> Value {
                 "Analyzes gyro vibration noise and the harmonic notch and gyro low-pass from a DataFlash log (equivalent to ArduPilot WebTools FilterReview).",
                 "Simulates the filters batch by batch, with the notch where it tracked at that moment, for the noise left after them and their phase delay at 30 Hz.",
                 "Returns the motor line, each harmonic's level and whether a notch covers it, each motor's frequency, the measured post-filter capture when the log has one, and the settings that leave no more noise than now with the least delay.",
+                "It reads the gyro batch (`ISBH`, `ISBD`) when the log has one, else the raw IMU stream (`GYR`); `source` in the result says which records and captures the spectrum rests on.",
                 "`axis` is `all` (default), `roll`, `pitch`, or `yaw`.",
                 "`start_us` and `end_us` bound the analyzed flight interval.",
             ),
@@ -404,11 +406,31 @@ fn tool_schema_static() -> Value {
             }
         },
         {
+            "name": "board_from_log",
+            "description": doc!(
+                "Make a saved board from one local log, or bring the saved board that wrote it up to that log.",
+                "The board is known by the hardware id the log carries (the boot line with the board name and id, or the board folder a downloaded log is in), like a board seen on a link: its logs, chats, note, and profile find it, and board sync takes it to the user's account.",
+                "The log's parameters become the board's saved set, unless a set read from a link is already saved for it; a set from a link is newer than any log of it and is kept.",
+                "A log loaded from elsewhere is also copied into that board's logs.",
+                "`comment` is the board's whole note, its first line the name. A profile is saved through `profile_widget` with the returned `key`.",
+                "It writes this computer's board catalog only. Nothing is sent to a vehicle.",
+                "A log with no board hardware id cannot make a board.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "An id from `list_logs`, or `local.id` from `vehicle_logs`." },
+                    "comment": { "type": "string", "description": "The board's note as the user gave it: a name on the first line, then any description. Omit it to keep the note as it is." }
+                },
+                "required": ["file"]
+            }
+        },
+        {
             "name": "log_motor_balance",
             "description": doc!(
                 "Compares the average output of each motor in flight in one local log.",
                 "Returns each motor's average `RCOU` output and its difference from the mean, with ESC RPM, current, and temperature when the log has them.",
-                "On four motors it also returns the front-rear, left-right, and CW-CCW differences.",
+                "It also returns the front-rear, left-right, and CW-CCW differences, grouped by the motor matrix of the log's FRAME_CLASS and FRAME_TYPE.",
                 "`start_us` and `end_us` bound the analyzed flight interval.",
             ),
             "parameters": {
@@ -545,7 +567,7 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Draw the gyro spectrum under the reply.",
                 "`x` is Hz across the FFT bins.",
-                "`X`, `Y`, and `Z` are the amplitude on each gyro axis in dB, averaged over every batch, as WebTools FilterReview draws it.",
+                "`X`, `Y`, and `Z` are the amplitude on each gyro axis in dB, averaged over every gyro batch, or over the windows of the raw IMU stream (`GYR`) when the log has no batch, as WebTools FilterReview draws it.",
                 "When the log also has a filtered capture, the raw lines are named `X pre-filter` and drawn faint and dashed, and `X post-filter` are the filtered ones.",
                 "`filters`, on the right axis, is the gain of the harmonic notches and the gyro low-pass configured in the log, drawn only when the log has them.",
                 "`harmonic, notched` and `harmonic, not notched` mark the multiples of the motor frequency the notch follows.",
@@ -736,7 +758,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "param_doc",
             "description": doc!(
-                "The official description, range, units, and the meaning of each bit or value for exact parameter names, at the release the vehicle on the link runs, or the latest stable release with no vehicle; `firmware` in the result names it.",
+                "The official description, range, units, and the meaning of each bit or value for exact parameter names, at the release `firmware` names, else the release the vehicle on the link runs, else the latest stable release; `firmware` in the result names the release read and why.",
                 "Pass `names`: one exact name, or a list of them, at most 40.",
                 "The result is text.",
                 "Each name is its own `parameter` section; several names come after one `call` section with their `count` and the lines they all share.",
@@ -758,7 +780,8 @@ fn tool_schema_static() -> Value {
                         ]
                     },
                     "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "The vehicle type the question is about; plane covers QuadPlane and tailsitters. Required with no vehicle on the link: the call is refused without it. With a link, omit it to read for the linked vehicle." },
-                    "board": { "type": "string", "description": "A firmware target the question names, such as `MatekH743` or `StellarH7V2`, with no such board on the link: the result adds what that board's hardware definition sets for these names (`board_default`, `board_defines`). A board changes the default of some parameters, such as the battery monitor pins and scales." }
+                    "board": { "type": "string", "description": "A firmware target the question names, such as `MatekH743` or `StellarH7V2`, with no such board on the link: the result adds what that board's hardware definition sets for these names (`board_default`, `board_defines`). A board changes the default of some parameters, such as the battery monitor pins and scales." },
+                    "firmware": { "type": "string", "description": "A release such as `4.6.3`, or `4.6` for the newest of that series: the documentation at that release, for a question about other firmware than the vehicle on the link runs, such as the firmware a log was written by. Releases differ in names, ranges, and bits. `default` from the linked vehicle is given only when it runs that release." }
                 },
                 "required": ["names"]
             }

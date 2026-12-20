@@ -159,6 +159,18 @@ pub struct RebootNeed {
     pub at: f64,
 }
 
+/// One flight mode the vehicle reports in AVAILABLE_MODES: its number, the name this app uses for it,
+/// and whether a ground station may pick it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ModeRow {
+    /// AVAILABLE_MODES.mode_index (from 1): the vehicle's order.
+    #[serde(skip)]
+    pub at: u8,
+    pub n: u32,
+    pub name: String,
+    pub pick: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Sample {
     pub ok: bool,
@@ -259,6 +271,9 @@ pub struct Sample {
     /// COMMAND_ACK events push the banner out of the short diagnostics queue.
     pub board_name: String,
     pub boot_uid: String,
+    /// The vehicle's flight modes from AVAILABLE_MODES (ArduPilot 4.6 and later), in its order; empty
+    /// until they arrive, and on firmware that does not send them.
+    pub modes: Vec<ModeRow>,
     /// Folder under logs/ that downloads from this board go into: the boot uid, or system-{id} without one.
     pub log_dir: String,
     pub params: HashMap<String, f64>,
@@ -430,6 +445,7 @@ impl Sample {
             frame: String::new(),
             board_name: String::new(),
             boot_uid: String::new(),
+            modes: Vec::new(),
             log_dir: String::new(),
             params: HashMap::new(),
             rc: Vec::new(),
@@ -791,6 +807,14 @@ struct LinkState {
     /// When the parameter file is tried again after an unanswered start.
     params_file_retry_at: Option<Instant>,
     params_file_retries: u8,
+    /// How many modes AVAILABLE_MODES says there are; missing ones are asked for one by one.
+    modes_total: usize,
+    /// AVAILABLE_MODES_MONITOR's sequence: a new value means the set changed (a script added a mode).
+    modes_seq: Option<u8>,
+    modes_asks: u16,
+    modes_asked: Option<Instant>,
+    /// The last mode index asked for, so the asks go round the missing ones.
+    modes_cursor: u8,
 }
 
 impl LinkState {
@@ -839,6 +863,11 @@ impl LinkState {
             params_list_tries: 0,
             params_file_retry_at: None,
             params_file_retries: 0,
+            modes_total: 0,
+            modes_seq: None,
+            modes_asks: 0,
+            modes_asked: None,
+            modes_cursor: 0,
         }
     }
 }

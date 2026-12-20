@@ -3,7 +3,6 @@ import { Aside, type LogRow } from "../components/Aside";
 import { MainSplit } from "../components/MainSplit";
 import { AxisSwitch } from "../components/AxisSwitch";
 import { Cascade } from "../components/Cascade";
-import { CopterInspect } from "../components/CopterInspect";
 import { Scope } from "../components/Scope";
 import { Studio } from "../components/Studio";
 import { LAYERS } from "../cascade";
@@ -49,16 +48,26 @@ function CopterWorkspaces({
 
   const onPick = copterPick;
 
+  // The link is up but not yet known as a simulator or a board: no tab yet, so the screen does not jump.
+  if (workspace === null) {
+    return (
+      <MainSplit>
+        <section className="scope work"><p className="work-empty">{t("Connecting")}…</p></section>
+        <Aside
+          log={log}
+          axis={axis}
+        />
+      </MainSplit>
+    );
+  }
+
   if (workspace === "mission") {
     return (
       <MainSplit>
         <MissionView current="mission" ids={COPTER_WORKSPACES} onWorkspace={setWorkspace} />
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={axis}
-          inspect={<CopterInspect sel={sel} onSel={onPick} axis={axis} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -70,10 +79,7 @@ function CopterWorkspaces({
         <ControllerView ids={COPTER_WORKSPACES} onWorkspace={setWorkspace} />
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={axis}
-          inspect={<CopterInspect sel={sel} onSel={onPick} axis={axis} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -88,10 +94,7 @@ function CopterWorkspaces({
         </Suspense>
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={axis}
-          inspect={<CopterInspect sel={sel} onSel={onPick} axis={axis} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -103,10 +106,7 @@ function CopterWorkspaces({
         <AuditLibrary current="audit" ids={COPTER_WORKSPACES} onWorkspace={setWorkspace} />
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={axis}
-          inspect={<CopterInspect sel={sel} onSel={onPick} axis={axis} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -129,10 +129,7 @@ function CopterWorkspaces({
       </section>
       <Aside
         log={log}
-        sel={sel}
-        onSel={onPick}
         axis={axis}
-        inspect={<CopterInspect sel={sel} onSel={onPick} axis={axis} showAll={showAll} />}
       />
     </MainSplit>
   );

@@ -16,8 +16,7 @@ import { preferredLayoutWidth } from "../lib/layout";
 import { addLog } from "../log";
 import { axisLabel, type Axis } from "../mav/axis";
 import { PlaneAxisSwitch } from "./AxisSwitch";
-import { LAYERS, MODES, NODES } from "./cascade";
-import { PlaneInspect } from "./Inspect";
+import { LAYERS, MODES } from "./cascade";
 import { PlaneMap } from "./Map";
 import { PlaneLoopView } from "./LoopView";
 
@@ -50,20 +49,30 @@ function PlaneWorkspaces({
 
   const onPick = planePick;
 
+  // The link is up but not yet known as a simulator or a board: no tab yet, so the screen does not jump.
+  if (workspace === null) {
+    return (
+      <MainSplit>
+        <section className="scope work"><p className="work-empty">{t("Connecting")}…</p></section>
+        <Aside
+          log={log}
+          axis={loopAxis}
+          modes={MODES}
+          vehicle="plane"
+        />
+      </MainSplit>
+    );
+  }
+
   if (workspace === "mission") {
     return (
       <MainSplit>
         <MissionView current="mission" ids={PLANE_WORKSPACES} onWorkspace={setWorkspace} />
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={loopAxis}
           modes={MODES}
-          nodes={NODES}
-          presets={false}
           vehicle="plane"
-          inspect={<PlaneInspect sel={sel} onSel={onPick} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -75,14 +84,9 @@ function PlaneWorkspaces({
         <ControllerView ids={PLANE_WORKSPACES} onWorkspace={setWorkspace} />
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={loopAxis}
           modes={MODES}
-          nodes={NODES}
-          presets={false}
           vehicle="plane"
-          inspect={<PlaneInspect sel={sel} onSel={onPick} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -97,14 +101,9 @@ function PlaneWorkspaces({
         </Suspense>
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={loopAxis}
           modes={MODES}
-          nodes={NODES}
-          presets={false}
           vehicle="plane"
-          inspect={<PlaneInspect sel={sel} onSel={onPick} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -116,14 +115,9 @@ function PlaneWorkspaces({
         <AuditLibrary current="audit" ids={PLANE_WORKSPACES} onWorkspace={setWorkspace} />
         <Aside
           log={log}
-          sel={sel}
-          onSel={onPick}
           axis={loopAxis}
           modes={MODES}
-          nodes={NODES}
-          presets={false}
           vehicle="plane"
-          inspect={<PlaneInspect sel={sel} onSel={onPick} showAll={showAll} />}
         />
       </MainSplit>
     );
@@ -146,14 +140,9 @@ function PlaneWorkspaces({
       </section>
       <Aside
         log={log}
-        sel={sel}
-        onSel={onPick}
         axis={loopAxis}
         modes={MODES}
-        nodes={NODES}
-        presets={false}
         vehicle="plane"
-        inspect={<PlaneInspect sel={sel} onSel={onPick} showAll={showAll} />}
       />
     </MainSplit>
   );

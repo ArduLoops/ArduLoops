@@ -94,7 +94,7 @@ export function navigate(patch: Nav, opts: { replace?: boolean } = {}): void {
  * a restart should not land in the middle of a calibration.
  */
 const PLACE_KEY = "arduloops.nav.v1";
-const PLACE_FRAMES = ["home", "copter", "plane"];
+const PLACE_FRAMES = ["home", "copter", "plane", "board"];
 const PLACE_WS = ["loops", "controller", "mission", "lua", "audit"];
 const PLACE_PANES = ["setup", "logs", "params", "firmware", "chats"];
 type Place = { frame?: string; ws?: string; pane?: string; board?: string };

@@ -61,6 +61,36 @@ mod diagnostics_tests {
     }
 
     #[test]
+    fn mode_tables_cover_every_mode() {
+        // The old short table had no SPORT, ZIGZAG or any Q mode.
+        assert_eq!(mode_custom("copter", "SPORT"), Some(13));
+        assert_eq!(mode_custom("copter", "ZIGZAG"), Some(24));
+        assert_eq!(mode_custom("plane", "QHOVER"), Some(18));
+        assert_eq!(mode_custom("plane", "FLY_BY_WIRE_A"), Some(5));
+        assert_eq!(mode_custom("plane", "ALT_HOLD"), None);
+    }
+
+    #[test]
+    fn vehicle_mode_list_names_and_numbers() {
+        // A known number keeps the table's name; an unknown one (a Lua mode) takes the vehicle's.
+        assert_eq!(mode_label("copter", 2, "Alt Hold"), "ALT_HOLD");
+        assert_eq!(mode_label("plane", 5, "Fly By Wire A"), "FBWA");
+        assert_eq!(mode_label("copter", 41, "Ship Landing"), "SHIP_LANDING");
+        let mut s = Sample::empty();
+        s.frame = "copter".into();
+        assert_eq!(mode_number(&s, "SPORT"), Some(13));
+        s.modes = vec![
+            ModeRow { at: 1, n: 0, name: "STABILIZE".into(), pick: true },
+            ModeRow { at: 2, n: 41, name: "SHIP_LANDING".into(), pick: true },
+        ];
+        assert_eq!(mode_number(&s, "SHIP_LANDING"), Some(41));
+        assert_eq!(mode_number(&s, "MODE41"), Some(41));
+        assert_eq!(mode_number(&s, "MODE40"), None);
+        // A name the list does not hold falls back to the tables.
+        assert_eq!(mode_number(&s, "LOITER"), Some(5));
+    }
+
+    #[test]
     fn diagnostics_keep_ack_and_live_flow_but_ignore_other_vehicles() {
         let mut st = LinkState::new();
         let hdr = MavHeader {

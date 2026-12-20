@@ -7,7 +7,13 @@
  * Extensible by design: add any new component or tool to `PINNED_UPSTREAMS` below.
  *
  * Updating baseline records in this file marks a completed synchronization!
+ *
+ * It also compares OFFLINE_VERSION in src-tauri/src/research.rs, the release the parameter and source lookups
+ * fall back to without a network, with the latest stable Copter release; `--write-stable` sets it to that release.
  */
+
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const PINNED_UPSTREAMS = {
   ardupilot: {
@@ -155,6 +161,40 @@ async function fetchLatestCommit(repo, path = null) {
   }
 }
 
+const RESEARCH_RS = fileURLToPath(new URL('../src-tauri/src/research.rs', import.meta.url));
+const OFFLINE_RE = /const OFFLINE_VERSION: \(u32, u32, u32\) = \((\d+), (\d+), (\d+)\);/;
+
+/** The latest stable Copter release, from version.h at ArduPilot's moving stable tag; null offline. */
+async function fetchStableCopter() {
+  try {
+    const res = await fetch('https://raw.githubusercontent.com/ArduPilot/ardupilot/ArduCopter-stable/ArduCopter/version.h', {
+      headers: { 'User-Agent': 'ArduLoops-Sync-Monitor' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const m = (await res.text()).match(/THISFIRMWARE\s+"ArduCopter V(\d+)\.(\d+)\.(\d+)/);
+    return m ? m.slice(1, 4).map(Number) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** OFFLINE_VERSION against the latest stable release; with --write-stable, sets it to that release. */
+async function checkOfflineVersion() {
+  const text = readFileSync(RESEARCH_RS, 'utf8');
+  const m = text.match(OFFLINE_RE);
+  if (!m) return { status: 'MISSING', offline: null, stable: null };
+  const offline = m.slice(1, 4).map(Number);
+  const stable = await fetchStableCopter();
+  if (!stable) return { status: 'OFFLINE', offline: offline.join('.'), stable: null };
+  const same = offline.join('.') === stable.join('.');
+  if (!same && process.argv.includes('--write-stable')) {
+    writeFileSync(RESEARCH_RS, text.replace(OFFLINE_RE, `const OFFLINE_VERSION: (u32, u32, u32) = (${stable.join(', ')});`));
+    return { status: 'WRITTEN', offline: stable.join('.'), stable: stable.join('.'), was: offline.join('.') };
+  }
+  return { status: same ? 'IN_SYNC' : 'BEHIND', offline: offline.join('.'), stable: stable.join('.') };
+}
+
 async function runCheck() {
   const isJson = process.argv.includes('--json');
   const results = {
@@ -222,6 +262,8 @@ async function runCheck() {
     }
   }
 
+  results.offlineVersion = await checkOfflineVersion();
+
   if (isJson) {
     console.log(JSON.stringify(results, null, 2));
     return;
@@ -264,6 +306,15 @@ async function runCheck() {
     for (const item of comp.review || []) console.log(`  Review in diff  : ${item}`);
     console.log('');
   }
+
+  const ov = results.offlineVersion;
+  console.log('--- Latest stable release (research.rs OFFLINE_VERSION) ---');
+  if (ov.status === 'IN_SYNC') console.log(`  OFFLINE_VERSION : ${ov.offline} [OK]`);
+  else if (ov.status === 'BEHIND') console.log(`  OFFLINE_VERSION : ${ov.offline}, latest stable ${ov.stable} [UPDATE AVAILABLE: run with --write-stable]`);
+  else if (ov.status === 'WRITTEN') console.log(`  OFFLINE_VERSION : ${ov.was} -> ${ov.offline} [WRITTEN]`);
+  else if (ov.status === 'OFFLINE') console.log(`  OFFLINE_VERSION : ${ov.offline} (offline / check skipped)`);
+  else console.log('  OFFLINE_VERSION : not found in src-tauri/src/research.rs');
+  console.log('');
 }
 
 runCheck().catch(err => {

@@ -359,7 +359,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // As for GPS: the figures before the first arming are dropped at that arming.
     let mut imu_armed_from_start = false;
 
-    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "CTUN", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
+    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "CTUN", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VER", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
         let us = time_us(fmt, values).unwrap_or(0);
         last_us = last_us.max(us);
         if armed_from_start && first_armed_us == 0 && us > 0 {
@@ -399,6 +399,11 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                     if seen.gyr_unhealthy == 0 { seen.first_gyr_unhealthy_us = us; }
                     seen.gyr_unhealthy += 1;
                 }
+            }
+        } else if fmt.name == "VER" {
+            // VER.FWS is the same firmware line as the first MSG; a log can hold one without the other.
+            if let Some(fws) = field_str(fmt, values, "FWS").filter(|f| !f.is_empty()) {
+                firmware_version = fws;
             }
         } else if fmt.name == "MSG" {
             if let Some(msg) = field_str(fmt, values, "Message") {
@@ -1407,6 +1412,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         "suggested_chart": suggested_chart,
         "hardware": {
             "firmware": if firmware_version.is_empty() { "ArduPilot (from log)" } else { &firmware_version },
+            "firmware_age": crate::research::parse_release(&firmware_version).and_then(|v| crate::research::firmware_age(&firmware_version, v)),
             "frame": if frame_type.is_empty() { "Generic" } else { &frame_type },
             "board_type": parms.get("BRD_TYPE").copied().unwrap_or(0.0) as u32,
             "servo_motors": servo_motors,
@@ -1506,6 +1512,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. ",
             "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. ",
             "verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. ",
+            "hardware.firmware_age compares the firmware that wrote the log with the latest stable release of its vehicle type today: series_behind counts the major.minor series between them; newer_than_stable marks a development or beta build; null when the latest stable could not be read. The vehicle may run other firmware now. ",
             "hardware.imu is per IMU instance: accel_calibration is none (offsets all 0, as ArduPilot's pre-arm check reads it), out_of_range (outside what ArduPilot's accelerometer calibration accepts) or ok; temp_cal names the sensors whose temperature correction is enabled; temperatures and unhealthy records count armed time only, or the whole log when it has no arming. ",
             "key_intervals are the moments around the worst value of each kind, for a chart.",
         ),

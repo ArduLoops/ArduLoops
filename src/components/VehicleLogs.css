@@ -180,6 +180,14 @@
   .log-dlg-body p { margin: 0; }
   .log-dlg-body .amber { color: var(--amber); }
   .log-dlg-foot { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line-soft); font-size: 12px; }
+  .log-dlg-foot:empty { display: none; }
+  .log-board { display: flex; flex-direction: column; gap: 10px; }
+  .log-board-what { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+  .log-board-what b { font-size: 14px; }
+  .log-board-what small { color: var(--dim); font-size: 11px; }
+  .log-board-name { display: flex; flex-direction: column; gap: 4px; }
+  .log-board-name span { color: var(--dim); }
+  .log-board-name input { font-size: 14px; padding: 6px 8px; }
   .log-dlg-foot .log-act { font-size: 12px; padding: 4px 12px; }
   .log-sect { padding-top: 4px; color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
   .log-opt { display: flex; gap: 10px; align-items: flex-start; }

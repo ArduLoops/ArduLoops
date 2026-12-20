@@ -17,6 +17,25 @@ use uuid::Uuid;
 use crate::db::data_dir;
 use crate::link::{Cmd, Sample};
 
+thread_local! {
+    /// The saved board open on screen for the turn running on this thread (its controller key), or "".
+    static OPEN_BOARD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn set_open_board(key: &str) {
+    OPEN_BOARD.with(|b| *b.borrow_mut() = key.to_string());
+}
+
+fn open_board() -> Option<String> {
+    let key = OPEN_BOARD.with(|b| b.borrow().clone());
+    (!key.is_empty()).then_some(key)
+}
+
+/// The saved parameter set of the board open on screen. Nothing when no board is open.
+fn open_board_params() -> Option<crate::db::ParamCache> {
+    crate::db::board_saved_params(&open_board()?).ok().flatten()
+}
+
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
 // Live turn: generation, stop, and the status the UI polls.

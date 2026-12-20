@@ -8,7 +8,7 @@ import "./Assistant.css";
 import { ai, type AiStatus, type Chat, type CloudDoc, type LiveTurn, type LocalLog, type Msg, type Proposal } from "../assistant/api";
 import { DEFAULT_MODELS, formatCredits, formatTokens, formatUsd, loadCachedModels, syncModelsDev } from "../assistant/models";
 import { IMAGES_PER_MESSAGE, imageFiles, shrinkImage } from "../assistant/images";
-import { Disconnected } from "./Disconnected";
+import { ConnectStrip, Disconnected } from "./Disconnected";
 import { ProfileCard } from "./ProfileForm";
 import { TurnRate } from "./TurnRate";
 import { FlashProgress, flashHeadLabel, useFlashStatus } from "./FlashProgress";
@@ -22,6 +22,7 @@ import { openOptionsInMain, useAssistantDetached, useAssistantRemote } from "../
 import { LiveHost, LiveView, liveSpecFromTools, type LiveSpec } from "./LivePlots";
 import { getLang, useT } from "../i18n/i18n";
 import { ASK_ASSISTANT, takeFocusRequest, type AskDetail } from "../lib/assistantAsk";
+import { useNavParam } from "../lib/nav";
 import { emptyStarters, screenStarters } from "../i18n/starters";
 import { noteAgentMissionUpload } from "../lib/missionPlan";
 import { getAskStarters, getSetupView, getViewOff, sentView, setAskStarters, setViewOff, setWaitingCards, subscribeSetupView, viewLabel, type SetupView } from "../lib/setupView";
@@ -1307,6 +1308,7 @@ export function Assistant({
             onContinue={() => setDraft(t("Continue the investigation with a new tool budget."))}
             drone={vehicle}
             flow={vehicle.log_download}
+            home
           />
         </main>
       ) : null}
@@ -1497,7 +1499,7 @@ function ChatPane({
   t, chats, chatId, messages, proposals, draft, busy, followUser, note, model, models, cloud, bench, quota, compact,
   onPick, onDraft, onModel, onSend, onRetry, onDecision, onCancelWait, onOpenWizard, wizardOpenId, onNew, onBench, onStop,
   query, onQuery, reasoning, onReasoning, provider, onRename, onCancel,
-  logs, logId, onLog, images, onImages, onImported, onContinue, drone, live, flow,
+  logs, logId, onLog, images, onImages, onImported, onContinue, drone, live, flow, home,
 }: {
   t: (k: string, vars?: Record<string, string | number>) => string;
   chats: Chat[];
@@ -1515,6 +1517,8 @@ function ChatPane({
   bench: { left_s: number } | null;
   quota: { left: number; limit: number; credits: number | null } | null;
   compact?: boolean;
+  /** The full-page chat on Home: while nothing is linked, the empty chat offers the ways to link. */
+  home?: boolean;
   onPick: (id: string) => void;
   /** `id` names the offered phrase that filled the composer. */
   onDraft: (v: string, id?: string) => void;
@@ -1845,11 +1849,14 @@ function ChatPane({
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
   }, [filterOpen]);
-  // Without a linked board or a saved identity there is no current drone, so its filter would hide every chat.
-  const droneKnown = Boolean(drone.boot_uid?.trim() || drone.board_name?.trim() || drone.frame);
+  // A saved board open on screen is the drone of the filter; else the board on the link. Without either there is
+  // no current drone, so its filter would hide every chat.
+  const openBoard = useNavParam("board");
+  const current = openBoard ? { boot_uid: openBoard, board_name: "", frame: "" } : drone;
+  const droneKnown = Boolean(current.boot_uid?.trim() || current.board_name?.trim() || current.frame);
   const droneOnly = scope === "drone" && droneKnown;
   const shown = chats.filter((chat) => {
-    if (droneOnly && !sameDrone(chat.vehicle_key, drone)) return false;
+    if (droneOnly && !sameDrone(chat.vehicle_key, current)) return false;
     return chat.title.toLowerCase().includes(query.trim().toLowerCase());
   });
   const waiting = proposals.some((p) => p.status === "pending");
@@ -1974,6 +1981,7 @@ function ChatPane({
                 ) : !viewOn && logId && askStarters.length ? (
                   <p className="ai-view-lead">{t("Pick what to analyze in this log, or ask your own question.")}</p>
                 ) : null}
+                {home && !drone.ok ? <ConnectStrip /> : null}
                 <div className="ai-prompts">
                   {((viewOn || logId) && askStarters.length
                     ? askStarters.map((s) => (typeof s === "string" ? { label: s, text: s } : s))
@@ -2107,7 +2115,7 @@ ${t("The assistant also gets the results of the local log tools for this log.")}
               ref={box}
               value={draft}
               onChange={(ev) => onDraft(ev.target.value)}
-              placeholder={waiting || busy ? t("Add a note for the next reply") : viewOn && setupView ? (setupView.view === "mission" ? t("Ask about this mission…") : setupView.view === "lua" ? (setupView.detail && "file" in setupView.detail && setupView.detail.file ? t("Ask about this script…") : t("Ask about Lua scripts…")) : t("Ask about {step}…", { step: setupView.focus ?? t(setupView.title) })) : t("Ask about this vehicle")}
+              placeholder={waiting || busy ? t("Add a note for the next reply") : viewOn && setupView ? (setupView.view === "mission" ? t("Ask about this mission…") : setupView.view === "lua" ? (setupView.detail && "file" in setupView.detail && setupView.detail.file ? t("Ask about this script…") : t("Ask about Lua scripts…")) : t("Ask about {step}…", { step: setupView.focus ?? t(setupView.title) })) : drone.ok ? t("Ask about this vehicle") : t("Ask anything")}
               aria-label={t("Message")}
               rows={1}
               onPaste={(ev) => {

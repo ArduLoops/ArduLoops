@@ -587,7 +587,7 @@ fn apply_cmd(
             let _ = reply.send(result);
         }
         Cmd::Mode { mode } => {
-            if let Some(custom) = mode_custom(&st.sample.frame, &mode) {
+            if let Some(custom) = mode_number(&st.sample, &mode) {
                 command_long(
                     conn,
                     st.target_system,
@@ -1229,10 +1229,10 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             st.sample.ok = true;
             st.sample.heartbeat_at = wall_time();
             st.sample.frame = frame;
-            st.sample.mode = if st.sample.frame == "plane" {
-                plane_mode(custom_mode)
-            } else {
-                copter_mode(custom_mode)
+            st.sample.mode = match st.sample.modes.iter().find(|row| row.n == custom_mode) {
+                Some(row) => row.name.clone(),
+                None if st.sample.frame == "plane" => plane_mode(custom_mode),
+                None => copter_mode(custom_mode),
             };
             st.sample.armed = base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
         }
@@ -1530,6 +1530,27 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             active.last_data = Instant::now();
             update_log_download_report(st, String::new());
         }
+        MavMessage::AVAILABLE_MODES(v) if header.component_id == st.target_component => {
+            let name = mode_label(&st.sample.frame, v.custom_mode, &param_name(&v.mode_name[..]));
+            let row = ModeRow {
+                at: v.mode_index,
+                n: v.custom_mode,
+                name,
+                pick: !v.properties.contains(MavModeProperty::MAV_MODE_PROPERTY_NOT_USER_SELECTABLE),
+            };
+            st.modes_total = v.number_modes as usize;
+            st.sample.modes.retain(|old| old.n != row.n && old.at != row.at);
+            st.sample.modes.push(row);
+            st.sample.modes.sort_by_key(|row| row.at);
+        }
+        MavMessage::AVAILABLE_MODES_MONITOR(v) if header.component_id == st.target_component => {
+            if st.modes_seq.is_some_and(|seq| seq != v.seq) {
+                st.sample.modes.clear();
+                st.modes_total = 0;
+                st.modes_asks = 0;
+            }
+            st.modes_seq = Some(v.seq);
+        }
         MavMessage::STATUSTEXT(STATUSTEXT_DATA { severity, text, .. }) => {
             let msg = param_name(&text[..]);
             if msg.is_empty() {
@@ -1574,6 +1595,11 @@ fn note_boot_time(st: &mut LinkState, time_boot_ms: u32) {
     if st.boot_ms > 0 && time_boot_ms.saturating_add(5_000) < st.boot_ms {
         st.sample.reboot_needed.clear();
         st.new_boot = true;
+        // Another boot may be other firmware: its modes are asked again.
+        st.sample.modes.clear();
+        st.modes_total = 0;
+        st.modes_seq = None;
+        st.modes_asks = 0;
     }
     st.boot_ms = time_boot_ms;
 }

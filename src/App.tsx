@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BoardView } from "./components/BoardView";
-import { boardTitle, fetchBoards, type BoardRow } from "./lib/boards";
+import { boardTitle, fetchBoards, onBoardsChanged, type BoardRow } from "./lib/boards";
 import { splitNote } from "./lib/vehicleHeader";
 import { type LogRow } from "./components/Aside";
 import { Assistant } from "./components/Assistant";
@@ -18,10 +18,10 @@ import { ControllerView } from "./components/ControllerView";
 import { usePhone } from "./lib/phone";
 import { useT } from "./i18n/i18n";
 import { followLinkClick } from "./lib/open";
-import { dropRestoredBoard, followDetachedNav, followOsLinks, navigate, navHref, useNavParam } from "./lib/nav";
+import { dropRestoredBoard, followDetachedNav, followOsLinks, navHref, navigate, useNavParam } from "./lib/nav";
 import { addLog, setLogHandler } from "./log";
 import { send } from "./mav/cmd";
-import { APP_HTTP, formatLink, loadLink, loadLinkHistory, parseLink, rememberLink, saveLink, type LinkKind } from "./mav/link";
+import { APP_HTTP, formatLink, loadLink, loadLinkHistory, noteLinkAsked, parseLink, rememberLink, saveLink, type LinkKind } from "./mav/link";
 import {
   downloadParm,
   LAB_KEYS,
@@ -138,6 +138,8 @@ function ShellPicker({
   onPick,
   onBoard,
   onOpen,
+  onClear,
+  boardScreen,
   linkedOpensBoard = false,
 }: {
   value: Shell;
@@ -149,6 +151,10 @@ function ShellPicker({
   onPick: (next: Shell) => void;
   onBoard: (key: string) => void;
   onOpen: () => void;
+  /** "No board": clears the selection and goes to the start page. */
+  onClear: () => void;
+  /** The selected board's own screen is showing (else another view, with the board still selected). */
+  boardScreen: boolean;
   /** On a phone the board on the link opens as a board (header, params, logs, chats), like a saved one. */
   linkedOpensBoard?: boolean;
 }) {
@@ -171,8 +177,13 @@ function ShellPicker({
   const linkedRow = linkedKey ? boards.find((row) => row.key === linkedKey) : undefined;
   const others = boards.filter((row) => row.key !== linkedKey);
   const openRow = board ? boards.find((row) => row.key === board) : undefined;
-  const linkedOn = linkedOpensBoard ? !!board && board === linkedKey : !board && value !== "home";
-  const label = board ? (openRow ? name(openRow) : t("Board")) : value === "home" ? t("Home") : t(value);
+  const linkedOn = linkedOpensBoard ? boardScreen && !!board && board === linkedKey : !board && value !== "home";
+  // On the start page nothing is chosen yet: the label says so, and the menu below offers the boards.
+  const boardName = board ? (openRow ? name(openRow) : t("Board")) : "";
+  // A selected board names the label; another view than its screen follows it.
+  const label = board
+    ? boardScreen ? boardName : `${boardName} · ${value === "home" ? t("Assistant") : t(value)}`
+    : value === "home" ? t("No board selected") : t(value);
   // A board from the account that was never linked here says so instead of counting chats it cannot have.
   const sub = (row: BoardRow) => {
     const seen = row.last_seen_anywhere ?? row.last_seen;
@@ -194,8 +205,8 @@ function ShellPicker({
       </summary>
       <div className="hdr-shell-menu wide" role="listbox" aria-label={t("View")}>
         <button type="button" role="option" aria-selected={!board && value === "home"} className={!board && value === "home" ? "on" : undefined}
-          onClick={() => { onPick("home"); close(); }}>
-          {t("Home")}
+          onClick={() => { onClear(); close(); }}>
+          {t("No board")}
         </button>
         {linkedRow ? (
           <>
@@ -209,7 +220,7 @@ function ShellPicker({
         ) : null}
         {others.length ? <i className="hdr-shell-sep">{t("Saved boards")}</i> : null}
         {others.map((row) => (
-          <button key={row.key} type="button" role="option" aria-selected={board === row.key} className={board === row.key ? "on board-opt" : "board-opt"}
+          <button key={row.key} type="button" role="option" aria-selected={board === row.key && boardScreen} className={board === row.key ? "on board-opt" : "board-opt"}
             onClick={() => { onBoard(row.key); close(); }}
             title={row.source === "cloud" ? t("From your account. It was never linked on this device, so it is read only here.") : undefined}>
             <b>{name(row)}</b>
@@ -218,7 +229,7 @@ function ShellPicker({
         ))}
         <i className="hdr-shell-sep">{t("Views")}</i>
         {SHELLS.filter((v) => v !== "home").map((v) => (
-          <button key={v} type="button" role="option" aria-selected={!board && value === v} className={!board && value === v ? "on" : undefined}
+          <button key={v} type="button" role="option" aria-selected={!boardScreen && value === v} className={!boardScreen && value === v ? "on" : undefined}
             onClick={() => { onPick(v); close(); }}>
             {t(v)}
           </button>
@@ -239,7 +250,10 @@ export function App() {
   const [labOpen, setLabOpen] = useState(false);
   const [sitlOpen, setSitlOpen] = useState(false);
   const [release, setRelease] = useState<AppRelease | null>(null);
-  const pick = shellOf(useNavParam("frame"));
+  const frameParam = useNavParam("frame");
+  const pick = shellOf(frameParam);
+  // `frame=board` is the screen of the selected board. The selection itself (`board`) stays across every view.
+  const boardScreen = frameParam === "board";
   const board = useNavParam("board");
   const [boards, setBoards] = useState<BoardRow[]>([]);
   const refreshBoards = useCallback(() => {
@@ -253,6 +267,7 @@ export function App() {
   useEffect(() => {
     refreshBoards();
   }, [refreshBoards, face.uid]);
+  useEffect(() => onBoardsChanged(refreshBoards), [refreshBoards]);
   // The home page starts SITL outside the rail; show its link in Link the same way.
   useEffect(() => {
     const on = (ev: Event) => {
@@ -398,6 +413,7 @@ export function App() {
   function applyLink(kind: LinkKind, value: string) {
     const url = formatLink(kind, value);
     if (kind === "serial" && !value.split("@")[0]) return;
+    noteLinkAsked();
     setLinkKind(kind);
     setLinkValue(parseLink(url).value);
     saveLink(url);
@@ -442,18 +458,20 @@ export function App() {
   const initPct = initTotal > 0 ? Math.min(100, Math.round((100 * initDone) / initTotal)) : 0;
   const android = isAndroid();
 
-  // A board opened from the database becomes the live screen once it is the board on the link.
+  // The selected board, unless it is the board on the link: that one is the live vehicle, not a saved board.
   const boardOpen = board && board !== face.uid ? board : null;
   // On a phone the board on the link opens as its own screen (from the View menu); the flight view is one tap away.
   const phone = usePhone();
-  const liveBoard = phone && !!board && !!face.uid && board === face.uid;
-  const away = !!boardOpen || liveBoard;
+  const liveBoard = phone && boardScreen && !!board && !!face.uid && board === face.uid;
+  const away = (!!boardOpen && boardScreen) || liveBoard;
+  /** Selects a board and shows its screen; null clears the selection. */
   function openBoard(key: string | null) {
-    navigate({ board: key });
+    navigate(key ? { frame: "board", board: key } : { frame: "home", board: null });
   }
 
+  /** Another view; the selected board stays selected. */
   function onShell(next: Shell) {
-    navigate({ frame: next, board: null });
+    navigate({ frame: next });
     addLog(next === "home" ? t("Home") : t(next), "cmd");
   }
 
@@ -491,15 +509,16 @@ export function App() {
         )}
         <div className="hdr-title">
           <h1>
+            {/* The brand opens the full-screen assistant: its chats on the left, a new chat on the right. */}
             <a
               className="hdr-brand"
-              href={navHref({ frame: "home", board: null })}
-              aria-current={shell === "home" ? "page" : undefined}
-              title={t("Home")}
+              href={navHref({ frame: "home" })}
+              aria-current={shell === "home" && !boardScreen ? "page" : undefined}
+              title={t("Assistant chats")}
               onClick={(ev) => {
                 if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
                 ev.preventDefault();
-                if (shell !== "home") onShell("home");
+                if (shell !== "home" || boardScreen) onShell("home");
               }}
             >
               <img className="hdr-mark" src="/app-icon.png" alt="" />
@@ -517,9 +536,15 @@ export function App() {
                     : t("Idle · this frame is not on the link")
               }
               board={boardOpen ?? (liveBoard ? board : null)}
+              boardScreen={boardScreen}
+              onClear={() => openBoard(null)}
               boards={boards}
               linkedKey={face.uid}
-              onPick={onShell}
+              onPick={(next) => {
+                // A view or the board on the link from the menu is a choice of its own: the saved board is no longer selected.
+                navigate({ frame: next, board: null });
+                addLog(t(next), "cmd");
+              }}
               onBoard={(key) => openBoard(key)}
               onOpen={refreshBoards}
               linkedOpensBoard={phone}
@@ -599,7 +624,7 @@ export function App() {
         onClose={() => setLabOpen(false)}
         onSave={onLabSave}
       />
-          {boardOpen ? (
+          {boardOpen && boardScreen ? (
         <main className="board-main">
           <BoardView boardKey={boardOpen} onClose={() => openBoard(null)} />
         </main>
@@ -627,7 +652,7 @@ export function App() {
       </VehicleView>
       <ImageViewerHost />
       <WhatsNew />
-      <Assistant home={shell === "home" && !boardOpen} onOpenOptions={() => setLabOpen(true)} onOpenHome={() => onShell("home")} />
+      <Assistant home={shell === "home" && !(boardOpen && boardScreen)} onOpenOptions={() => setLabOpen(true)} onOpenHome={() => onShell("home")} />
       {import.meta.env.DEV && <StudioRecorder />}
     </div>
   );

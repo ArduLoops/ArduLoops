@@ -33,10 +33,11 @@ fn remember_live(sample: &Sample) {
 
 fn param_book(sample: &Sample) -> ParamBook {
     remember_live(sample);
-    let cached = if sample.ok || !sample.boot_uid.is_empty() || !sample.board_name.is_empty() || !sample.frame.is_empty() {
+    // On the link: that vehicle's saved set under its live values. Off the link: the board open on screen, or nothing.
+    let cached = if sample.ok {
         crate::db::params_for(&sample.frame, &sample.board_name, &sample.boot_uid).ok().flatten()
     } else {
-        crate::db::latest_params().ok().flatten()
+        open_board_params()
     };
     let mut values = HashMap::new();
     let mut saved_at = None;
@@ -62,10 +63,11 @@ fn param_book(sample: &Sample) -> ParamBook {
     ParamBook { linked: sample.ok, saved_at, frame, board_name, values }
 }
 
-/// With no vehicle on the link, the parameter tools read nothing: a set saved earlier is a vehicle or a simulator
-/// linked before, which need not be the one the question is about. The saved boards are read through `board_list`.
+/// With no vehicle on the link and no saved board open on screen, the parameter tools read nothing: a set saved
+/// earlier is a vehicle or a simulator linked before, which need not be the one the question is about. The saved
+/// boards are read through `board_list`. With a saved board open, they read its saved set.
 fn unlinked_params(sample: &Sample) -> Option<Value> {
-    if sample.ok {
+    if sample.ok || open_board_params().is_some() {
         return None;
     }
     Some(json!({
@@ -73,6 +75,24 @@ fn unlinked_params(sample: &Sample) -> Option<Value> {
         "params": {},
         "note": "No vehicle is on the link, so nothing was read; no other read of the vehicle returns more until one is linked. The boards linked before, with their saved parameters, are in `board_list`; `board_summary` with a board's `key` reads its saved parameters. A saved board is the vehicle in the question only when the user said which one it is.",
     }))
+}
+
+/// Off the link, what a parameter read of the board open on screen stands on.
+fn saved_set_note(sample: &Sample, out: &mut Value) {
+    if sample.ok || !out.is_object() {
+        return;
+    }
+    let (Some(key), Some(cache)) = (open_board(), open_board_params()) else { return };
+    let from = match cache.source.as_str() {
+        "cloud" => "the account's copy".to_string(),
+        src if src.starts_with("log:") => format!("the flight log {}", &src[4..]),
+        _ => "a link".to_string(),
+    };
+    out["linked"] = json!(false);
+    out["board_key"] = json!(key);
+    out["saved_at"] = json!(cache.saved_at);
+    out["saved_from"] = json!(from);
+    out["note"] = json!("No vehicle is on the link. These are the saved parameters of the board open on screen, as they were when the set was saved, not its values now; `source` cached marks each.");
 }
 
 fn param_rows(book: &ParamBook, names: &[String]) -> Value {
@@ -1042,6 +1062,7 @@ fn run_tool(
                 "vehicle_profile": vehicle_profile,
                 "sitl": sample.is_simulator(),
                 "sensors": stored_sensors(sample),
+                "firmware_age": board_firmware_age(sample),
             });
             let mut note = String::from("`linked: false` means a change cannot be sent. `detail` is the url while the link is up. `sitl` is true when this link is a simulator; a null `controller_key` is not that signal. `controller_key` is the id for the `vehicle_comment` tool. An empty `vehicle_comment` means none is stored.");
             if out["vehicle_profile"].is_null() {
@@ -1051,6 +1072,9 @@ fn run_tool(
             }
             if !sample.ok && book.saved_at.is_some() {
                 note.push_str(" No vehicle is on the link: `board`, `frame` and `params_saved` are from the vehicle or simulator linked earlier, which is the vehicle in the question only when the user said so.");
+            }
+            if !out["firmware_age"].is_null() {
+                note.push_str(" `firmware_age` compares the firmware the linked vehicle reports with the latest stable release of its type: `series_behind` counts the major.minor series between them; `newer_than_stable` marks a development or beta build.");
             }
             note.push(' ');
             note.push_str(SENSORS_NOTE);
@@ -1065,7 +1089,9 @@ fn run_tool(
             if let Some(unlinked) = unlinked_params(sample) {
                 return unlinked;
             }
-            param_rows(&param_book(sample), &names)
+            let mut out = param_rows(&param_book(sample), &names);
+            saved_set_note(sample, &mut out);
+            out
         }
         "list_params" => {
             if let Some(unlinked) = unlinked_params(sample) {
@@ -1119,6 +1145,7 @@ fn run_tool(
             if !book.board_name.is_empty() {
                 out["board"] = json!(book.board_name);
             }
+            saved_set_note(sample, &mut out);
             out
         }
         "suggest_next" => suggestions(args),
@@ -1147,6 +1174,14 @@ fn run_tool(
         "log_filter_review" => log_filter_review_tool(args, file),
         "log_audit" => log_audit_tool(file),
         "log_motor_balance" => log_motor_balance_tool(args, file),
+        "board_from_log" => {
+            let comment = args["comment"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let mut out = crate::dflog::board_from_log(file, comment, None);
+            if out["ok"].as_bool() == Some(true) {
+                out["note"] = json!("`key` is the board's id for `board_summary`, `vehicle_comment`, and `profile_widget`. `created` false: the board was already saved, and only what this call changed is new. `params_saved` counts the log parameters stored as its saved set; `params_kept` true: a set read from a link was kept instead. The board is in the view picker under the saved boards.");
+            }
+            out
+        }
         "log_pid_review" => log_pid_review_tool(args, file),
         "show_chart" => crate::dflog::chart(file, args),
         "show_spectrum" => crate::dflog::gyro_picture(file, "spectrum", args),
@@ -1164,7 +1199,7 @@ fn run_tool(
             } else {
                 let blocks: Vec<String> = names.iter().map(|name| {
                     let live = sample.param_defaults.get(&name.trim().to_ascii_uppercase()).filter(|_| sample.ok && args["vehicle"].is_null()).map(|value| (*value, sample.board_name.as_str()));
-                    crate::research::param_doc(&doc_frame(args, sample), name, live, args["board"].as_str()).as_str().unwrap_or("").to_string()
+                    crate::research::param_doc(&doc_frame(args, sample), name, live, args["board"].as_str(), args["firmware"].as_str()).as_str().unwrap_or("").to_string()
                 }).collect();
                 // What every name shares (the note, the release read) is given once, in the `call` head.
                 let text = if blocks.len() == 1 {
@@ -1980,6 +2015,19 @@ const LIVE_LINES: usize = 8;
 /// The bridge's `/diagnostics` for the model: the same facts, each once. The raw reply repeats the telemetry inside
 /// `state`, keeps every STATUSTEXT and COMMAND_ACK with link bookkeeping, and spells sensor masks in full.
 /// The firmware the docs and source lookups follow: the vehicle on the link, or none (then the latest stable release).
+/// The linked vehicle's firmware against the latest stable release; null with no vehicle or no version.
+fn board_firmware_age(sample: &Sample) -> Value {
+    if !sample.ok {
+        return Value::Null;
+    }
+    let sw = sample.telemetry.get("AUTOPILOT_VERSION").and_then(|v| v["data"]["flight_sw_version"].as_u64()).unwrap_or(0) as u32;
+    if sw == 0 {
+        return Value::Null;
+    }
+    let version = ((sw >> 24) & 0xff, (sw >> 16) & 0xff, (sw >> 8) & 0xff);
+    crate::research::firmware_age(&sample.frame, version).unwrap_or(Value::Null)
+}
+
 fn sync_board_firmware(sample: &Sample) {
     let version = sample.telemetry.get("AUTOPILOT_VERSION").and_then(|v| v["data"]["flight_sw_version"].as_u64()).unwrap_or(0);
     crate::research::note_board_firmware(&sample.frame, if sample.ok { version as u32 } else { 0 });

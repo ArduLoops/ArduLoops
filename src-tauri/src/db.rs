@@ -495,7 +495,7 @@ pub fn boards(linked: &str) -> Result<Value, String> {
     let mut stmt = conn
         .prepare(
             "SELECT controller_key, board_id, vehicle_id, comment, profile, first_seen, last_seen FROM controllers
-             WHERE uid IS NOT NULL AND uid != '' AND controller_key = uid ORDER BY last_seen DESC",
+             WHERE uid IS NOT NULL AND uid != '' AND controller_key = uid ORDER BY MAX(last_seen, first_seen) DESC",
         )
         .map_err(|e| e.to_string())?;
     let rows: Vec<(String, i64, String, String, String, i64, i64)> = stmt
@@ -506,11 +506,11 @@ pub fn boards(linked: &str) -> Result<Value, String> {
     let logs_root = data_dir().join("logs");
     let mut out = Vec::new();
     for (key, board_id, vehicle, comment, profile, first_seen, last_seen) in rows {
-        let (board_name, params, params_at) = conn
+        let (board_name, params, params_at, params_origin) = conn
             .query_row(
-                "SELECT board_name, count, saved_at FROM param_cache_meta WHERE vehicle_key=?1",
+                "SELECT board_name, count, saved_at, source FROM param_cache_meta WHERE vehicle_key=?1",
                 [&key],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?)),
             )
             .unwrap_or_default();
         let chats: i64 = conn
@@ -533,6 +533,8 @@ pub fn boards(linked: &str) -> Result<Value, String> {
             "params_at": params_at,
             "logs": logs,
             "chats": chats,
+            // Where the saved set came from: "log:<log id>" for a board made from a log, else a link.
+            "params_origin": if params_origin.starts_with("log:") { params_origin.as_str() } else { "link" },
         }));
     }
     Ok(json!({ "boards": out }))
@@ -555,7 +557,7 @@ pub fn board_chats(key: &str) -> Result<Value, String> {
 /// The parameters saved for one board, with when they were saved.
 pub fn board_params(key: &str) -> Result<Value, String> {
     Ok(match load_cache_key(key)? {
-        Some(cache) => json!({ "key": key, "saved_at": cache.saved_at, "frame": cache.frame, "board_name": cache.board_name, "params": cache.params }),
+        Some(cache) => json!({ "key": key, "saved_at": cache.saved_at, "frame": cache.frame, "board_name": cache.board_name, "params": cache.params, "origin": cache.source }),
         None => json!({ "key": key, "saved_at": 0, "params": {} }),
     })
 }
@@ -901,9 +903,10 @@ fn now() -> i64 {
 pub struct ParamCache {
     pub frame: String,
     pub board_name: String,
-    pub boot_uid: String,
     pub saved_at: i64,
     pub params: HashMap<String, f64>,
+    /// Where the set came from: "link", "log:<log id>", "cloud" (the account's snapshot), or "" (a link, before this was kept).
+    pub source: String,
 }
 
 pub(crate) fn vehicle_cache_key(frame: &str, board_name: &str, boot_uid: &str) -> String {
@@ -953,8 +956,8 @@ pub fn remember_params(
         .query_row("SELECT COUNT(*) FROM param_cache WHERE vehicle_key=?1", [&key], |row| row.get(0))
         .unwrap_or(params.len() as i64);
     conn.execute(
-        "INSERT INTO param_cache_meta (vehicle_key, frame, board_name, boot_uid, saved_at, count) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(vehicle_key) DO UPDATE SET frame=excluded.frame, board_name=excluded.board_name, boot_uid=excluded.boot_uid, saved_at=excluded.saved_at, count=excluded.count",
+        "INSERT INTO param_cache_meta (vehicle_key, frame, board_name, boot_uid, saved_at, count, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'link')
+         ON CONFLICT(vehicle_key) DO UPDATE SET frame=excluded.frame, board_name=excluded.board_name, boot_uid=excluded.boot_uid, saved_at=excluded.saved_at, count=excluded.count, source='link'",
         params![key, frame, board_name, boot_uid, at, count],
     )
     .map_err(|e| e.to_string())?;
@@ -979,28 +982,14 @@ pub fn params_for(frame: &str, board_name: &str, boot_uid: &str) -> Result<Optio
     load_cache_key(&vehicle_cache_key(frame, board_name, boot_uid))
 }
 
-/// The newest saved parameter set. Used when no vehicle is linked.
-pub fn latest_params() -> Result<Option<ParamCache>, String> {
-    let conn = open()?;
-    let key: String = match conn.query_row(
-        "SELECT vehicle_key FROM param_cache_meta ORDER BY saved_at DESC LIMIT 1",
-        [],
-        |row| row.get(0),
-    ) {
-        Ok(key) => key,
-        Err(_) => return Ok(None),
-    };
-    load_cache_key(&key)
-}
-
 fn load_cache_key(key: &str) -> Result<Option<ParamCache>, String> {
     let conn = open()?;
     let meta = conn.query_row(
-        "SELECT frame, board_name, boot_uid, saved_at FROM param_cache_meta WHERE vehicle_key=?1",
+        "SELECT frame, board_name, saved_at, source FROM param_cache_meta WHERE vehicle_key=?1",
         [key],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?)),
     );
-    let Ok((frame, board_name, boot_uid, saved_at)) = meta else {
+    let Ok((frame, board_name, saved_at, source)) = meta else {
         return Ok(None);
     };
     let mut params = HashMap::new();
@@ -1016,7 +1005,136 @@ fn load_cache_key(key: &str) -> Result<Option<ParamCache>, String> {
     if params.is_empty() {
         return Ok(None);
     }
-    Ok(Some(ParamCache { frame, board_name, boot_uid, saved_at, params }))
+    Ok(Some(ParamCache { frame, board_name, saved_at, params, source }))
+}
+
+/// The saved parameter set of one board by its key: this device's copy, else the account's snapshot.
+pub fn board_saved_params(key: &str) -> Result<Option<ParamCache>, String> {
+    if let Some(cache) = load_cache_key(key)? {
+        return Ok(Some(cache));
+    }
+    let Some((params, saved_at, frame)) = cloud_board_params(key)? else { return Ok(None) };
+    let board_name = open()?
+        .query_row("SELECT board_name FROM cloud_boards WHERE key=?1", [key], |row| row.get::<_, String>(0))
+        .unwrap_or_default();
+    let params: HashMap<String, f64> = params.as_object().into_iter().flatten()
+        .filter_map(|(name, value)| value.as_f64().map(|v| (name.clone(), v)))
+        .collect();
+    if params.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ParamCache { frame, board_name, saved_at, params, source: "cloud".into() }))
+}
+
+/// The note and profile saved for a board on this device, if it is saved here.
+pub fn saved_board_note(key: &str) -> Option<(String, Value)> {
+    open().ok()?
+        .query_row("SELECT comment, profile FROM controllers WHERE controller_key=?1", [key], |row| {
+            Ok((row.get::<_, String>(0)?, profile_value(&row.get::<_, String>(1)?)))
+        })
+        .ok()
+}
+
+/// A saved board as the assistant names it: the note's first line, the board name, and the vehicle type.
+/// Local boards first, then the account's.
+pub fn board_brief(key: &str) -> Option<(String, String, String)> {
+    let conn = open().ok()?;
+    let local = conn.query_row(
+        "SELECT c.comment, c.vehicle_id, COALESCE(m.board_name, '') FROM controllers c LEFT JOIN param_cache_meta m ON m.vehicle_key = c.controller_key WHERE c.controller_key=?1",
+        [key],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    );
+    let (comment, vehicle, board_name) = match local {
+        Ok(row) => row,
+        Err(_) => conn
+            .query_row("SELECT comment, vehicle, board_name FROM cloud_boards WHERE key=?1 AND deleted_at = 0", [key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })
+            .ok()?,
+    };
+    let title = comment.lines().next().unwrap_or("").trim().to_string();
+    Some((title, board_name, vehicle))
+}
+
+/// What a flight log says about the board that wrote it (dflog::log_identity).
+pub struct LogBoard {
+    pub key: String,
+    pub board_name: String,
+    pub board_id: i64,
+    pub vehicle: String,
+    pub params: HashMap<String, f64>,
+}
+
+/// Makes a saved board from a flight log, or brings an existing one up to that log. The board is
+/// known by the hardware id the log carries, like a board seen on a link, so its logs, chats, and
+/// note find it, and board sync takes it to the account. The log's parameters become the board's
+/// saved set unless a set read from a link is already there. `comment` is the whole note (name on
+/// the first line); `profile` replaces the profile when given.
+pub fn board_from_log(board: &LogBoard, log_id: &str, comment: Option<&str>, profile: Option<&Value>) -> Result<Value, String> {
+    if board.key.is_empty() {
+        return Err("The log carries no board hardware id.".into());
+    }
+    let mut conn = open()?;
+    let out = board_from_log_in(&mut conn, board, log_id, comment, profile)?;
+    crate::board_sync::poke(5);
+    Ok(out)
+}
+
+fn board_from_log_in(conn: &mut Connection, board: &LogBoard, log_id: &str, comment: Option<&str>, profile: Option<&Value>) -> Result<Value, String> {
+    let comment = comment.map(user_comment).transpose()?;
+    let profile = profile.filter(|p| !p.is_null()).map(clean_profile).transpose()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let at = now();
+    let created = tx
+        .execute(
+            "INSERT INTO controllers (controller_key, board_id, vehicle_id, system_id, component_id, uid, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, 0, 0, ?1, ?4, 0) ON CONFLICT(controller_key) DO NOTHING",
+            params![board.key, board.board_id, board.vehicle, at],
+        )
+        .map_err(|e| e.to_string())?
+        > 0;
+    if let Some(comment) = &comment {
+        tx.execute("UPDATE controllers SET comment=?1, comment_at=?3 WHERE controller_key=?2", params![comment, board.key, at])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(profile) = &profile {
+        tx.execute("UPDATE controllers SET profile=?1, profile_at=?3 WHERE controller_key=?2", params![profile.to_string(), board.key, at])
+            .map_err(|e| e.to_string())?;
+    }
+    let held: Option<String> = tx
+        .query_row("SELECT source FROM param_cache_meta WHERE vehicle_key=?1", [&board.key], |row| row.get(0))
+        .ok();
+    let from_link = held.as_deref().is_some_and(|s| s.is_empty() || s == "link");
+    let source = format!("log:{log_id}");
+    let params_written = !from_link && !board.params.is_empty();
+    if params_written {
+        tx.execute("DELETE FROM param_cache WHERE vehicle_key=?1", [&board.key]).map_err(|e| e.to_string())?;
+        let mut insert = tx
+            .prepare("INSERT INTO param_cache (vehicle_key, name, value, saved_at) VALUES (?1, ?2, ?3, ?4)")
+            .map_err(|e| e.to_string())?;
+        for (name, value) in &board.params {
+            insert.execute(params![board.key, name, value, at]).map_err(|e| e.to_string())?;
+        }
+        drop(insert);
+        tx.execute(
+            "INSERT INTO param_cache_meta (vehicle_key, frame, board_name, boot_uid, saved_at, count, source) VALUES (?1, ?2, ?3, ?1, ?4, ?5, ?6)
+             ON CONFLICT(vehicle_key) DO UPDATE SET frame=excluded.frame, board_name=excluded.board_name, boot_uid=excluded.boot_uid,
+               saved_at=excluded.saved_at, count=excluded.count, source=excluded.source",
+            params![board.key, board.vehicle, board.board_name, at, board.params.len() as i64, source],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(json!({
+        "key": board.key,
+        "created": created,
+        "board_name": board.board_name,
+        "vehicle": board.vehicle,
+        "params_saved": if params_written { json!(board.params.len()) } else { json!(0) },
+        "params_kept": from_link,
+        "comment": comment,
+        "profile": profile,
+    }))
 }
 
 #[cfg(test)]
@@ -1112,5 +1230,62 @@ mod tests {
     fn user_comment_is_trimmed_and_limited() {
         assert_eq!(user_comment("  Field test  ").unwrap(), "Field test");
         assert!(user_comment(&"a".repeat(2_001)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod board_from_log_tests {
+    use super::*;
+
+    fn catalog() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::migrate::apply(&conn).unwrap();
+        conn
+    }
+
+    fn board(params: &[(&str, f64)]) -> LogBoard {
+        LogBoard {
+            key: "003100493233511737353639".into(),
+            board_name: "MatekH743-bdshot".into(),
+            board_id: 1013,
+            vehicle: "copter".into(),
+            params: params.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+        }
+    }
+
+    fn saved(conn: &Connection, name: &str) -> Option<f64> {
+        conn.query_row("SELECT value FROM param_cache WHERE vehicle_key=?1 AND name=?2", params!["003100493233511737353639", name], |r| r.get(0)).ok()
+    }
+
+    #[test]
+    fn a_log_makes_a_board_with_its_parameters_and_note() {
+        let mut conn = catalog();
+        let out = board_from_log_in(&mut conn, &board(&[("ATC_RAT_RLL_P", 0.12), ("FRAME_TYPE", 18.0)]), "003100493233511737353639/a.bin", Some("Quad 7\nlong range"), None).unwrap();
+        assert_eq!(out["created"], json!(true));
+        assert_eq!(out["params_saved"], json!(2));
+        let (uid, vehicle, comment): (String, String, String) = conn
+            .query_row("SELECT uid, vehicle_id, comment FROM controllers WHERE controller_key=?1", ["003100493233511737353639"], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!((uid.as_str(), vehicle.as_str(), comment.as_str()), ("003100493233511737353639", "copter", "Quad 7\nlong range"));
+        let source: String = conn.query_row("SELECT source FROM param_cache_meta WHERE vehicle_key=?1", ["003100493233511737353639"], |r| r.get(0)).unwrap();
+        assert_eq!(source, "log:003100493233511737353639/a.bin");
+        assert_eq!(saved(&conn, "ATC_RAT_RLL_P"), Some(0.12));
+
+        // A later log replaces a set that came from a log; the board is not made twice.
+        let again = board_from_log_in(&mut conn, &board(&[("ATC_RAT_RLL_P", 0.15)]), "003100493233511737353639/b.bin", None, None).unwrap();
+        assert_eq!(again["created"], json!(false));
+        assert_eq!(saved(&conn, "ATC_RAT_RLL_P"), Some(0.15));
+        assert_eq!(saved(&conn, "FRAME_TYPE"), None);
+    }
+
+    #[test]
+    fn a_set_read_from_a_link_is_kept() {
+        let mut conn = catalog();
+        board_from_log_in(&mut conn, &board(&[("ATC_RAT_RLL_P", 0.12)]), "x/a.bin", None, None).unwrap();
+        conn.execute("UPDATE param_cache_meta SET source='link' WHERE vehicle_key=?1", ["003100493233511737353639"]).unwrap();
+        let out = board_from_log_in(&mut conn, &board(&[("ATC_RAT_RLL_P", 0.2)]), "x/b.bin", None, None).unwrap();
+        assert_eq!(out["params_kept"], json!(true));
+        assert_eq!(out["params_saved"], json!(0));
+        assert_eq!(saved(&conn, "ATC_RAT_RLL_P"), Some(0.12));
     }
 }

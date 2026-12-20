@@ -2,32 +2,18 @@ import "./Aside.css";
 import { PhoneWorkspaceTabs } from "./WorkspaceTabs";
 import { Readouts } from "./Readouts";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { NODES as COPTER_NODES } from "../cascade";
 import { tDetail, useT } from "../i18n/i18n";
 import { addLog } from "../log";
-import { axisView, type Axis } from "../mav/axis";
+import type { Axis } from "../mav/axis";
 import { noteUi, send } from "../mav/cmd";
-import { paramOf } from "./GainRow";
-import { isSitl } from "../mav/sim";
 import { getLatest, getSetupSnapshot, subscribe } from "../mav/store";
 import { motorFrame } from "../lib/motorFrames";
 import { classifyLayout } from "../lib/planeAirframe";
 import type { CraftShape } from "./craft3d";
-import { frameLive, usePicked, viewBuffer } from "../mav/view";
+import { frameLive, usePicked } from "../mav/view";
 import type { Sample } from "../mav/types";
-import type { NodeDef } from "../lib/gains";
-import { GainRow } from "./GainRow";
 import { Craft, camStickAxis, type CraftImu } from "./Craft";
-
-type Feel = { kind: string; title: string; hint: string; axis?: Axis };
-
-const PRESET = {
-  // Sluggish (2026-12-09): P×0.2 still tracked on the SITL quad (roll reached 90% in 0.72 s against 0.55 s);
-  // at about 1/20 the actual rate peaks at half the desired and the return to level is slow, visibly.
-  wool: { p: 0.006, i: 0.004, d: 0.0005 },
-  stock: { p: 0.135, i: 0.135, d: 0.0036, tc: 0.1, acc: 1100, rmax: 0 },
-  hot: { p: 0.675, i: 0.135, d: 0.0036 },
-};
+import { gainEcho } from "./GainPresets";
 
 const COPTER_MODES = ["STABILIZE", "ALT_HOLD", "LOITER", "POSHOLD", "ACRO", "LAND", "RTL"];
 
@@ -71,11 +57,6 @@ function logStatus(raw: string): void {
   const sev = sp > 0 ? raw.slice(0, sp) : "";
   const kind = STATUS_KIND[sev];
   addLog(kind ? raw.slice(sp + 1) : raw, kind || "dim");
-}
-
-function stdev(xs: number[]): number {
-  const m = xs.reduce((a, b) => a + b, 0) / xs.length;
-  return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length);
 }
 
 function pwmFromNorm(n: number): number {
@@ -126,122 +107,6 @@ function sameLink(a: LinkSnap, b: LinkSnap): boolean {
   }
   for (let i = 0; i < a.texts.length; i++) if (a.texts[i] !== b.texts[i]) return false;
   return true;
-}
-
-function sameFeel(a: Feel, b: Feel): boolean {
-  return a.kind === b.kind && a.title === b.title && a.hint === b.hint && a.axis === b.axis;
-}
-
-function nextFeel(s: Sample, ax: Axis, vehicle: "copter" | "plane"): Feel {
-  if (!s.ok) {
-    return {
-      kind: "idle",
-      title: "Idle",
-      hint:
-        vehicle === "plane"
-          ? "No plane on this link. Grey until HEARTBEAT says plane."
-          : "No copter on this link. Grey until HEARTBEAT says copter.",
-    };
-  }
-  const plane = vehicle === "plane" || s.frame === "plane";
-  if (plane) {
-    if (s.alt != null && !Number.isNaN(s.alt) && s.alt < 2) {
-      return {
-        kind: "gnd",
-        title: "On the ground",
-        hint: "On the runway. MANUAL is the stick on the surface.",
-      };
-    }
-    return {
-      kind: "ok",
-      title: "Tune in FBWA",
-      axis: ax,
-      hint: "FBWA. Stick is an angle — FF, scaled by airspeed, moves the servo.",
-    };
-  }
-  if (s.alt != null && !Number.isNaN(s.alt) && s.alt < 2) {
-    return {
-      kind: "gnd",
-      title: "On the ground",
-      hint: "The craft is sitting. Raise throttle — otherwise the stick will not move it.",
-    };
-  }
-  const last = viewBuffer(vehicle).slice(-80);
-  const angs = last.map((p) => axisView(p, ax).ang || 0);
-  const rates = last.map((p) => axisView(p, ax).rate || 0);
-  const cmds = last.map((p) => axisView(p, ax).cmd || 0);
-  const meanAbs = angs.length ? angs.reduce((a, b) => a + Math.abs(b), 0) / angs.length : 0;
-  let zc = 0;
-  for (let n = 1; n < rates.length; n++) if (rates[n - 1] * rates[n] < 0) zc++;
-  const zcHz = zc / ((last.length > 1 ? last[last.length - 1].t - last[0].t : 1) || 1);
-  const rstd = rates.length ? stdev(rates) : 0;
-  const yawP = Number(s.params?.ATC_RAT_YAW_P ?? NaN);
-  const g = ax === "yaw" ? yawP : ax === "d" ? Number(s.params?.PSC_D_POS_P ?? NaN) : Number(s.gain_p ?? NaN);
-  if (ax === "d") {
-    const climb = Math.abs(s.climb || 0);
-    const thr = Math.abs(s.thr_cmd || 0);
-    if (climb > 0.2 || thr > 12) {
-      return {
-        kind: "ok",
-        title: "Climb",
-        axis: ax,
-        hint: "Throttle stick is climb. Amber on the lower plot should meet cyan.",
-      };
-    }
-    return {
-      kind: "ok",
-      title: "Holding",
-      axis: ax,
-      hint: "D+ is down. Height is AGL (−D). Left stick up/down is throttle.",
-    };
-  }
-  const moving =
-    ax === "yaw"
-      ? Math.max(...rates.map(Math.abs), ...cmds.map(Math.abs), 0) > 8
-      : meanAbs > 4 || Math.max(...cmds.map(Math.abs), 0) > 2;
-  const ringing = rstd > 8 || (zcHz > 4 && rstd > 1.5);
-  if (!Number.isNaN(g) && g < 0.1) {
-    return {
-      kind: "wool",
-      title: "Sluggish",
-      axis: ax,
-      hint: moving
-        ? "Act lags Tar. P and I are small: there is error, little rate."
-        : ax === "yaw"
-          ? "Yaw P is small. Left stick — a slow turn."
-          : "P and I are cut to about 1/20. Quiet in hover; {stick} stick — slow return (sluggish).",
-    };
-  }
-  if (!Number.isNaN(g) && g >= 0.4) {
-    return {
-      kind: "hot",
-      title: ringing ? "Overshoot / ringing" : "Overshoot",
-      axis: ax,
-      hint: ringing || moving
-        ? "Act chases Tar. P is large — expect overshoot or ringing."
-        : "P is high. {Stick} stick will show overshoot or ringing.",
-    };
-  }
-  if (moving) {
-    // The preset stays named while the stick moves, so Stock reads next to Sluggish and Overshoot.
-    return {
-      kind: "ok",
-      title: Number.isNaN(g) ? "Maneuver" : "Stock",
-      hint:
-        ax === "yaw"
-          ? "Yaw stick is rate. Watch whether amber and cyan match on the lower plot."
-          : "Watch whether cyan meets yellow after you release the stick.",
-    };
-  }
-  return {
-    kind: "ok",
-    title: Number.isNaN(g) ? "—" : "Stock",
-    axis: ax,
-    hint:
-      ax === "yaw"
-        ? "Yaw is separate: I is smaller, D is often 0. Left stick is the reference — does rate catch the command."
-        : "Typical P. {Stick} stick is the horizon-return reference.",
-  };
 }
 
 function SignalLog({
@@ -499,14 +364,22 @@ function FlightBar({
     (s) => ({ ok: s.ok, mode: s.mode, armed: !!s.armed }),
     (a, b) => a.ok === b.ok && a.mode === b.mode && a.armed === b.armed,
   );
-  const modeOptions = modes.includes(face.mode) || face.mode === "?" ? modes : [...modes, face.mode];
+  // The modes this vehicle offers, when it sends them; the app's short list stays first, the rest go below.
+  const board = usePicked(
+    (s) => (s.modes ?? []).filter((m) => m.pick).map((m) => m.name),
+    (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
+  );
+  const first = board.length ? modes.filter((m) => board.includes(m)) : modes;
+  const rest = board.filter((m) => !first.includes(m));
+  const known = [...first, ...rest];
+  const modeOptions = known.includes(face.mode) || face.mode === "?" ? first : [...first, face.mode];
   return (
     <div className="flight">
       <select
         title={t("Flight mode")}
         aria-label={t("Mode")}
         disabled={!face.ok}
-        value={modeOptions.includes(face.mode) ? face.mode : modes[0] ?? face.mode}
+        value={modeOptions.includes(face.mode) || rest.includes(face.mode) ? face.mode : modeOptions[0] ?? face.mode}
         onChange={(ev) => {
           const before = getLatest();
           if (!frameLive(vehicle, before)) return;
@@ -518,6 +391,13 @@ function FlightBar({
         {modeOptions.map((m) => (
           <option key={m} value={m}>{m}</option>
         ))}
+        {rest.length ? (
+          <optgroup label={t("Other modes")}>
+            {rest.map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </optgroup>
+        ) : null}
       </select>
       <button
         type="button"
@@ -546,100 +426,20 @@ function FlightBar({
   );
 }
 
-function FeelLive({
-  axis,
-  vehicle,
-  stickName,
-}: {
-  axis: Axis;
-  vehicle: "copter" | "plane";
-  stickName: string;
-}) {
-  const t = useT();
-  const feel = usePicked((s) => nextFeel(s, axis, vehicle), sameFeel);
-  const StickName = stickName.charAt(0).toUpperCase() + stickName.slice(1);
-  return (
-    <>
-      <div className={`feel ${feel.kind}`}>{feel.title === "—" ? "—" : t(feel.title)}</div>
-      <div className="hint">{t(feel.hint, { stick: stickName, Stick: StickName })}</div>
-    </>
-  );
-}
-
-export function FoldSection({
-  label,
-  extra,
-  scroll,
-  children,
-}: {
-  label: string;
-  extra?: string;
-  scroll?: boolean;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button
-        type="button"
-        className={open ? "controls-toggle on aside-fold" : "controls-toggle aside-fold"}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {label}
-        {extra ? <span>{extra}</span> : null}
-      </button>
-      <div className={scroll ? "fold-body fold-scroll" : "fold-body"} hidden={!open}>{children}</div>
-    </>
-  );
-}
-
-function PresetBar({ alive, onPick }: { alive: boolean; onPick: (name: "wool" | "stock" | "hot") => void }) {
-  const t = useT();
-  const gainP = usePicked((s) => s.gain_p);
-  const [held, setHeld] = useState<number | null>(null);
-  const p = held ?? gainP ?? 0.135;
-  function click(name: "wool" | "stock" | "hot") {
-    setHeld(PRESET[name].p);
-    window.setTimeout(() => setHeld(null), 1500);
-    onPick(name);
-  }
-  return (
-    <div className="btns">
-      <button disabled={!alive} className={p < 0.1 ? "cyan on" : "cyan"} onClick={() => click("wool")}>{t("Sluggish")}</button>
-      <button disabled={!alive} className={p >= 0.1 && p < 0.4 ? "on" : ""} onClick={() => click("stock")}>{t("Stock")}</button>
-      <button disabled={!alive} className={p >= 0.4 ? "hot on" : "hot"} onClick={() => click("hot")}>{t("Overshoot")}</button>
-    </div>
-  );
-}
-
 export function Aside({
   log,
-  sel,
-  onSel,
   axis,
   modes = COPTER_MODES,
-  nodes = COPTER_NODES,
-  presets = true,
   vehicle = "copter",
-  knobs = true,
-  inspect,
 }: {
   log: LogRow[];
-  sel: string | null;
-  onSel: (id: string) => void;
   axis: Axis;
   modes?: string[];
-  nodes?: NodeDef[];
-  presets?: boolean;
   vehicle?: "copter" | "plane";
-  knobs?: boolean;
-  inspect?: ReactNode;
 }) {
   const t = useT();
   const alive = usePicked((s) => s.ok);
   const [planeCam, setPlaneCam] = useState<"rear" | "side" | "top">("rear");
-  const holdUntil = useRef(0);
   const stickTimer = useRef(0);
   const rc = useRef({ roll: 1500, pitch: 1500, yaw: 1500, thr: 1500 });
   const leftN = useRef({ x: 0, y: 0 });
@@ -649,7 +449,6 @@ export function Aside({
   const knobL = useRef<HTMLDivElement>(null);
   const knobR = useRef<HTMLDivElement>(null);
   const logEl = useRef<HTMLDivElement>(null);
-  const shownGain = useRef("");
 
   useEffect(() => {
     const el = logEl.current;
@@ -767,58 +566,14 @@ export function Aside({
     };
   }, [vehicle]);
 
-  function applyPreset(name: "wool" | "stock" | "hot") {
-    const before = getLatest();
-    if (!frameLive(vehicle, before) || !(isSitl(before.params) || before.sitl_running)) return;
-    const pset = PRESET[name];
-    const ang = name === "wool" ? 2 : 4.5;
-    const written: { name: string; value: number }[] = [];
-    for (const axis of ["RLL", "PIT"]) {
-      written.push({ name: `ATC_RAT_${axis}_P`, value: pset.p });
-      written.push({ name: `ATC_RAT_${axis}_I`, value: pset.i });
-      written.push({ name: `ATC_RAT_${axis}_D`, value: pset.d });
-      written.push({ name: `ATC_ANG_${axis}_P`, value: ang });
-    }
-    if ("tc" in pset && pset.tc != null) {
-      written.push({ name: "ATC_INPUT_TC", value: pset.tc });
-      written.push({ name: "ATC_ACC_R_MAX", value: pset.acc });
-      written.push({ name: "ATC_ACC_P_MAX", value: pset.acc });
-      written.push({ name: "ATC_RATE_R_MAX", value: pset.rmax });
-      written.push({ name: "ATC_RATE_P_MAX", value: pset.rmax });
-    }
-    holdUntil.current = Date.now() + 1500;
-    send({ op: "preset", name });
-    noteUi(written.map((row) => ({ kind: "param", name: row.name, value: row.value, from: paramOf(before, row.name) })));
-    shownGain.current = pset.p.toFixed(3);
-    if ("tc" in pset && pset.tc != null) {
-      addLog(
-        t("Stock · P {p} I {i} D {d} · TC {tc} ACC {acc} Rmax {rmax}", {
-          p: pset.p,
-          i: pset.i,
-          d: pset.d,
-          tc: pset.tc.toFixed(2),
-          acc: Math.round(pset.acc),
-          rmax: pset.rmax <= 0 ? t("off") : Math.round(pset.rmax),
-        }),
-        "cmd",
-      );
-    } else if (name === "wool") {
-      addLog(t("Sluggish · P {p} I {i} D {d}", { p: pset.p, i: pset.i, d: pset.d }), "cmd");
-    } else {
-      addLog(t("Overshoot · P {p} I {i} D {d}", { p: pset.p, i: pset.i, d: pset.d }), "cmd");
-    }
-    onSel("atc_rat");
-  }
 
-  const tuneNode = nodes.find((n) => n.id === sel) ?? nodes.find((n) => n.guide) ?? nodes[0] ?? null;
   const stickAxis = vehicle === "plane" ? camStickAxis(planeCam) : axis;
   const [controlsOpen, setControlsOpen] = useState(false);
-  const sitl = usePicked((s) => isSitl(s.params) || !!s.sitl_running);
 
   return (
     <aside className={alive ? undefined : "idle"}>
       <PhoneWorkspaceTabs />
-      <SignalLog vehicle={vehicle} holdUntil={holdUntil} shownGain={shownGain} />
+      <SignalLog vehicle={vehicle} holdUntil={gainEcho.holdUntil} shownGain={gainEcho.shownGain} />
       <div className="aside-hud">
         <CraftLive axis={axis} vehicle={vehicle} onCam={vehicle === "plane" ? setPlaneCam : undefined} />
         <Readouts vehicle={vehicle} />
@@ -853,22 +608,6 @@ export function Aside({
         </div>
       </div>
       </div>
-      {sitl ? <FeelLive axis={axis} vehicle={vehicle} stickName={t(stickAxis)} /> : null}
-      {sitl && presets ? <PresetBar alive={alive} onPick={applyPreset} /> : null}
-      {knobs && tuneNode ? (
-          <FoldSection label={t(tuneNode.title)} extra={t(tuneNode.unit)}>
-            {tuneNode.gains.length ? (
-              <div className="sliders">
-                {tuneNode.gains.map((g) => (
-                  <GainRow key={g.key} gain={g} node={tuneNode} axis={axis} />
-                ))}
-              </div>
-            ) : (
-              <p className="tune-empty">{t("No gains. Pick a regulator — sliders stay here and on the plot.")}</p>
-            )}
-          </FoldSection>
-        ) : null}
-      {inspect}
       <div className="log-label">{t("Log")}</div>
       <div className="log" ref={logEl}>
         {log.map((row, idx) => (

@@ -11,6 +11,16 @@ const HIST_MAX = 12;
 
 export type LinkKind = "tcp" | "udp" | "serial";
 
+/**
+ * Fired when the user asks for a link (Link, Retry, a recent link, a SITL start). Until then a link
+ * that does not answer is shown as "not linked", not as an error the user never caused.
+ */
+export const LINK_ASKED_EVENT = "arduloops:link-asked";
+
+export function noteLinkAsked(): void {
+  window.dispatchEvent(new Event(LINK_ASKED_EVENT));
+}
+
 /** TCP is host:port. UDP is a listen port, or host:port to send to the vehicle. Serial is port@baud. */
 export function parseLink(url: string): { kind: LinkKind; value: string } {
   const s = url.trim();
@@ -53,7 +63,7 @@ export function formatLink(kind: LinkKind, value: string): string {
 export function linkLabel(url: string): string {
   const parsed = parseLink(url);
   if (parsed.kind === "udp") return `UDP ${parsed.value}`;
-  if (parsed.kind === "serial") return `SER ${parsed.value.replace("@", " ")}`;
+  if (parsed.kind === "serial") return `USB ${parsed.value.replace("@", " ")}`;
   return `TCP ${parsed.value}`;
 }
 

@@ -526,8 +526,21 @@ fn backfill_chat_vehicles(c: &Connection) {
     }
 }
 
-fn remember_chat_vehicle(c: &Connection, chat: &str, sample: &Sample) {
-    let key = chat_vehicle(sample);
+/// The saved board a turn is about: the board open on screen when the message was sent, else the
+/// saved board the chat already belongs to. A key that names no saved board is no board.
+fn turn_board(c: &Connection, chat: &str, body: &Value) -> String {
+    let sent = body["board"].as_str().unwrap_or("").trim();
+    let key = if sent.is_empty() {
+        c.query_row("SELECT vehicle_key FROM ai_chat WHERE id=?1", [chat], |row| row.get::<_, String>(0)).unwrap_or_default()
+    } else {
+        sent.to_string()
+    };
+    if !key.is_empty() && crate::db::controller_known(&key) { key } else { String::new() }
+}
+
+fn remember_chat_vehicle(c: &Connection, chat: &str, sample: &Sample, board: &str) {
+    // Off the link, a chat started with a board open belongs to that board.
+    let key = if !sample.ok && !board.is_empty() { board.to_string() } else { chat_vehicle(sample) };
     if key.is_empty() {
         return;
     }
@@ -637,7 +650,7 @@ fn send(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Resu
     }
     store_script_quote(c, chat, body, t)?;
     store_setup_view(c, chat, body, t)?;
-    remember_chat_vehicle(c, chat, sample);
+    remember_chat_vehicle(c, chat, sample, &turn_board(c, chat, body));
     if title_is_new(c, chat) {
         let title: String = text.chars().take(48).collect();
         c.execute("UPDATE ai_chat SET title=?1, updated_at=?2 WHERE id=?3", params![title, t, chat]).ok();
@@ -690,6 +703,7 @@ fn complete_turn(
     // Notes written while the previous step was still open are part of this turn.
     claim_steers_through(c, chat, latest_message_id(c, chat));
     let history = prepare_context(c, chat);
+    set_open_board(&turn_board(c, chat, body));
     let reasoning = body["reasoning"].as_str().unwrap_or("");
     set_turn_starter(chat, &body["starter"]);
     // A follow-up without a new log keeps the log this chat already has.

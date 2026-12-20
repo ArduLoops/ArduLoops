@@ -311,4 +311,36 @@
       padding: 20px 4px 16px;
     }
   }
+
+  /* The connect line above the assistant's starters on Home (ConnectStrip). */
+  .land-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px 8px;
+    width: min(640px, 100%);
+  }
+  .land-strip .land-chip {
+    padding: 6px 12px;
+  }
+  .land-chip.main {
+    background: var(--cyan-fill);
+    box-shadow: none;
+  }
+  button:where(.land-chip.main):hover {
+    background: var(--cyan-fill);
+    filter: brightness(1.15);
+  }
+  .land-chip.wait {
+    color: var(--dim);
+    box-shadow: none;
+    outline: 1px dashed var(--line-strong);
+    outline-offset: -1px;
+    cursor: default;
+  }
+  .land-or {
+    color: var(--faint);
+    font-size: 12px;
+  }
 }

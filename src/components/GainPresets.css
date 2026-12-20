@@ -1,0 +1,20 @@
+@layer components {
+  /* The PID sets sit behind a small "⋯" at the right of the scheme key, so the loop stays the subject. */
+  .gain-presets-btn {
+    margin: 0 0 0 auto; width: 28px; height: 24px; padding: 0; border-radius: 8px;
+    background: transparent; box-shadow: none; color: var(--dim); font-size: 16px; line-height: 1;
+  }
+  button:where(.gain-presets-btn):hover, button:where(.gain-presets-btn).on { background: var(--btn); color: var(--ink); }
+  .gain-presets-menu {
+    position: fixed; z-index: var(--z-sheet); min-width: 180px;
+    display: flex; flex-direction: column; gap: 3px; padding: 6px;
+    background: #1e232a; border-radius: 10px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5), inset 0 0 0 1px var(--btn);
+  }
+  .gain-presets-h { padding: 2px 6px 4px; color: var(--dim); font-size: 10px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; }
+  .gain-presets-menu button { height: 30px; margin: 0; padding: 0 10px; border-radius: 7px; text-align: left; font-size: 13px; }
+  @media (pointer: coarse) {
+    .gain-presets-btn { width: 40px; height: 36px; }
+    .gain-presets-menu button { height: 44px; }
+  }
+}

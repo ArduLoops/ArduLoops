@@ -708,6 +708,24 @@ pub fn run_loop(
                 version_asked = now;
                 version_asks += 1;
             }
+            // AVAILABLE_MODES: the vehicle's own mode list. Index 1 first, five times 3 s apart: firmware before 4.6
+            // does not answer, and the mode menu keeps the app's list. Then each missing index, 100 ms apart,
+            // up to three rounds of the list.
+            if stream_followup {
+                let (gap, cap) = if st.modes_total == 0 {
+                    (Duration::from_secs(3), 5)
+                } else {
+                    (Duration::from_millis(100), 5 + 3 * st.modes_total as u16)
+                };
+                if st.modes_asks < cap && st.modes_asked.is_none_or(|at| now.duration_since(at) > gap) {
+                    if let Some(index) = next_mode_index(&st) {
+                        request_available_mode(&*conn, &st, index);
+                        st.modes_cursor = index;
+                        st.modes_asked = Some(now);
+                        st.modes_asks += 1;
+                    }
+                }
+            }
             if stream_followup
                 && banner_asks < 10
                 && (st.sample.boot_uid.is_empty() || st.sample.board_name.is_empty())

@@ -2,6 +2,10 @@ import type { LuaQuote } from "../luaQuote";
 import type { SetupView } from "../lib/setupView";
 import { APP_HTTP } from "../mav/link";
 import { getDetailedReplies } from "./replyDetail";
+import { readNavParam } from "../lib/nav";
+
+/** The saved board open on screen: the assistant reads it as the vehicle when none is linked. */
+const openBoard = () => readNavParam("board") || "";
 
 /** The offered phrase a sent message came from: `id` its English label, `edited` true when the user changed it. */
 export type SentStarter = { id: string; edited: boolean };
@@ -102,7 +106,7 @@ export const ai = {
   send: (chat: string, text: string, lang: string, model: string, reasoning: string, log = "", script: LuaQuote | null = null, signal?: AbortSignal, view: SetupView | null = null, images: string[] = [], starter: SentStarter | null = null) =>
     json<{ ok: boolean; status?: string; message?: string; proposal?: Proposal | null }>("/ai/send", {
       method: "POST",
-      body: JSON.stringify({ chat, text, lang, model, reasoning, detailed: getDetailedReplies(), log, ...(script ? { script } : {}), ...(view ? { view } : {}), ...(images.length ? { images } : {}), ...(starter ? { starter } : {}) }),
+      body: JSON.stringify({ chat, text, lang, model, reasoning, detailed: getDetailedReplies(), log, ...(openBoard() ? { board: openBoard() } : {}), ...(script ? { script } : {}), ...(view ? { view } : {}), ...(images.length ? { images } : {}), ...(starter ? { starter } : {}) }),
       signal,
     }),
   /** Store one image on the bridge. The id goes into `send`. */

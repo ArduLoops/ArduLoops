@@ -158,7 +158,9 @@ export function BoardView({ boardKey, onClose }: { boardKey: string; onClose: ()
               {saved && saved.saved_at
                 ? saved.source === "cloud"
                   ? t("Saved {when} on another device, from your account. Read only.", { when: when(saved.saved_at) })
-                  : t("Saved {when}, when the board was last linked. Read only.", { when: when(saved.saved_at) })
+                  : saved.log
+                    ? t("Read {when} from the log {name}. Read only.", { when: when(saved.saved_at), name: saved.log.split("/").pop() ?? saved.log })
+                    : t("Saved {when}, when the board was last linked. Read only.", { when: when(saved.saved_at) })
                 : saved ? t("No parameters were saved for this board.") : t("Loading…")}
             </span>
           </div>

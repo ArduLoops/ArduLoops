@@ -105,6 +105,100 @@ struct GyroScan {
     rpm: Vec<(u64, f64)>,
     notch: Vec<(u64, f64)>,
     parms: BTreeMap<String, f64>,
+    source: GyroSource,
+}
+
+/// What the gyro spectrum rests on, for a result to say.
+#[derive(Clone, Default)]
+struct GyroSource {
+    /// "batch" (ISBH/ISBD), "raw" (GYR), or empty with neither.
+    kind: &'static str,
+    /// INS_RAW_LOG_OPT of a raw log: bit 2 logs each gyro after the filters only, bit 3 before and after.
+    raw_opt: u64,
+    /// The FFT windows (raw) or batches (batch) read, over all gyros.
+    windows: usize,
+    /// Raw: windows left out so that each gyro keeps RAW_WINDOW_CAP, evenly spaced.
+    left_out: usize,
+    /// Raw: seconds of continuous samples the windows came from, for the first gyro.
+    seconds: f64,
+}
+
+/// One series the spectrum is taken over: a whole gyro batch, or one window of the raw GYR stream.
+struct GyroWindow {
+    instance: u64,
+    time_us: u64,
+    rate: f64,
+    series: [Vec<f64>; 3],
+}
+
+/// The raw GYR samples of one gyro instance, in log order.
+#[derive(Default)]
+struct RawGyro {
+    t: Vec<u64>,
+    axes: [Vec<f64>; 3],
+}
+
+/// WebTools FilterReview for raw IMU: 1024-sample windows (its default), 50% overlap, Hann (in `magnitude`).
+const RAW_WINDOW: usize = 1024;
+/// WebTools raw_max_dt: a gap longer than this starts a new continuous section.
+const RAW_MAX_DT_US: u64 = 45_000;
+/// Windows kept per gyro; more are thinned evenly over the log. A 10-minute flight at 2 kHz has about 2300.
+const RAW_WINDOW_CAP: usize = 4096;
+
+/// The raw GYR stream cut as WebTools load_from_raw_log cuts it: continuous sections, split at a gap five
+/// times the average so far or over 45 ms, of 64 samples or more, each with its own sample rate; then
+/// RAW_WINDOW windows, half overlapping, inside each section.
+fn raw_windows(raw: &BTreeMap<u64, RawGyro>, source: &mut GyroSource) -> Vec<GyroWindow> {
+    let mut out = Vec::new();
+    for (index, (instance, gyro)) in raw.iter().enumerate() {
+        let len = gyro.t.len();
+        let mut sections: Vec<(usize, usize, f64)> = Vec::new();
+        let mut start = 0usize;
+        let mut count = 0usize;
+        for j in 1..len {
+            count += 1;
+            let gap = gyro.t[j].saturating_sub(gyro.t[j - 1]);
+            let span = gyro.t[j].saturating_sub(gyro.t[start]);
+            if (gap as f64) * (count as f64) > (span as f64) * 5.0 || gap > RAW_MAX_DT_US || j == len - 1 {
+                let took = gyro.t[j - 1].saturating_sub(gyro.t[start]) as f64;
+                if count >= 64 && took > 0.0 {
+                    sections.push((start, j, 1_000_000.0 / (took / count as f64)));
+                }
+                start = j;
+                count = 0;
+            }
+        }
+        let mut found: Vec<(usize, f64)> = Vec::new();
+        for (from, to, rate) in &sections {
+            if index == 0 {
+                source.seconds += (to - from) as f64 / rate;
+            }
+            let mut at = *from;
+            while at + RAW_WINDOW <= *to {
+                found.push((at, *rate));
+                at += RAW_WINDOW / 2;
+            }
+        }
+        let keep: Vec<(usize, f64)> = if found.len() > RAW_WINDOW_CAP {
+            source.left_out += found.len() - RAW_WINDOW_CAP;
+            (0..RAW_WINDOW_CAP).map(|k| found[k * found.len() / RAW_WINDOW_CAP]).collect()
+        } else {
+            found
+        };
+        for (at, rate) in keep {
+            out.push(GyroWindow {
+                instance: *instance,
+                time_us: gyro.t[at],
+                rate,
+                series: [
+                    gyro.axes[0][at..at + RAW_WINDOW].to_vec(),
+                    gyro.axes[1][at..at + RAW_WINDOW].to_vec(),
+                    gyro.axes[2][at..at + RAW_WINDOW].to_vec(),
+                ],
+            });
+        }
+    }
+    out
 }
 
 fn gyro_batch_fft_bytes(bytes: &[u8]) -> Value {
@@ -118,8 +212,19 @@ fn scan_gyro(bytes: &[u8]) -> GyroScan {
     let mut rpm = Vec::new();
     let mut notch = Vec::new();
     let mut parms: BTreeMap<String, f64> = BTreeMap::new();
+    let mut raw: BTreeMap<u64, RawGyro> = BTreeMap::new();
     let mut incomplete = false;
-    walk_only(bytes, &formats, &["ISBH", "ISBD", "CTUN", "ESC", "PARM", "FTNS"], |fmt, _, values| {
+    walk_only(bytes, &formats, &["ISBH", "ISBD", "CTUN", "ESC", "PARM", "FTNS", "GYR"], |fmt, _, values| {
+        if fmt.name == "GYR" {
+            let (Some(x), Some(y), Some(z)) = (field_f64(fmt, values, "GyrX"), field_f64(fmt, values, "GyrY"), field_f64(fmt, values, "GyrZ")) else { return };
+            let Some(t) = field_u64(fmt, values, "SampleUS").or_else(|| time_us(fmt, values)) else { return };
+            let gyro = raw.entry(field_u64(fmt, values, "I").unwrap_or(0)).or_default();
+            gyro.t.push(t);
+            gyro.axes[0].push(x);
+            gyro.axes[1].push(y);
+            gyro.axes[2].push(z);
+            return;
+        }
         if fmt.name == "ISBH" {
             let Some(n) = field_u64(fmt, values, "N") else { return };
             let type_ = field_u64(fmt, values, "type").unwrap_or(255);
@@ -155,7 +260,7 @@ fn scan_gyro(bytes: &[u8]) -> GyroScan {
             }
         } else if fmt.name == "PARM" {
             if let (Some(name), Some(value)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
-                if value.is_finite() && (name.starts_with("INS_HNTCH_") || name.starts_with("INS_HNTC2_") || name == "INS_GYRO_FILTER" || name == "INS_LOG_BAT_OPT" || (name.starts_with("INS_GYR") && name.ends_with("_ID"))) {
+                if value.is_finite() && (name.starts_with("INS_HNTCH_") || name.starts_with("INS_HNTC2_") || name == "INS_GYRO_FILTER" || name == "INS_LOG_BAT_OPT" || name == "INS_RAW_LOG_OPT" || (name.starts_with("INS_GYR") && name.ends_with("_ID"))) {
                     parms.insert(name, value);
                 }
             }
@@ -180,9 +285,24 @@ fn scan_gyro(bytes: &[u8]) -> GyroScan {
             batch.parts.insert(seq as u16, axes);
         }
     }, &mut incomplete);
+    // The gyro batch when the log has one (WebTools reads it first too); else the raw GYR stream.
+    let mut source = GyroSource::default();
+    let mut windows: Vec<GyroWindow> = batches
+        .values()
+        .filter_map(|batch| batch.series().map(|series| GyroWindow { instance: batch.instance, time_us: batch.time_us, rate: batch.rate, series }))
+        .collect();
+    if !windows.is_empty() {
+        source.kind = "batch";
+    } else if !raw.is_empty() {
+        source.kind = "raw";
+        source.raw_opt = parms.get("INS_RAW_LOG_OPT").map(|v| *v as u64).unwrap_or(0);
+        windows = raw_windows(&raw, &mut source);
+    }
+    drop(raw);
+    source.windows = windows.len();
     let mut groups: BTreeMap<u64, GyroGroup> = BTreeMap::new();
-    for batch in batches.values() {
-        let Some(series) = batch.series() else { continue };
+    for batch in &windows {
+        let series = &batch.series;
         let fft_n = series[0].len().next_power_of_two().clamp(8, 8192);
         let group = groups.entry(batch.instance).or_insert_with(|| GyroGroup {
             instance: batch.instance,
@@ -254,17 +374,53 @@ fn scan_gyro(bytes: &[u8]) -> GyroScan {
         group.rate = (group.rate * group.used as f64 + batch.rate) / (group.used as f64 + 1.0);
         group.used += 1;
     }
-    GyroScan { groups, throttle, rpm, notch, parms }
+    GyroScan { groups, throttle, rpm, notch, parms, source }
 }
 
-fn classify_captures(groups: &BTreeMap<u64, GyroGroup>, parms: &BTreeMap<String, f64>) -> Vec<Value> {
+/// One line on what the gyro spectrum rests on: the records, the captures, and for raw GYR how it was cut.
+fn source_text(source: &GyroSource, views: &[Value]) -> String {
+    let captures = if views.iter().any(|view| view["capture"].as_str() == Some("post-filter")) {
+        if views.iter().any(|view| view["capture"].as_str() == Some("pre-filter")) { "before and after the filters" } else { "after the filters only" }
+    } else {
+        "before the filters"
+    };
+    let gyros = views.len();
+    match source.kind {
+        "raw" => {
+            let mut line = format!(
+                "raw IMU GYR (INS_RAW_LOG_OPT {}), the gyro {captures}, {gyros} capture(s); {}-sample Hann windows with 50% overlap inside continuous sections, {} windows over {:.0} s, averaged, as WebTools FilterReview does for raw IMU",
+                source.raw_opt, RAW_WINDOW, source.windows, source.seconds,
+            );
+            if source.left_out > 0 {
+                line.push_str(&format!("; {} windows left out, evenly spaced, to keep {} per gyro", source.left_out, RAW_WINDOW_CAP));
+            }
+            line
+        }
+        "batch" => format!("gyro batch ISBH/ISBD, the gyro {captures}, {gyros} capture(s), {} batches averaged", source.windows),
+        _ => String::new(),
+    }
+}
+
+fn classify_captures(groups: &BTreeMap<u64, GyroGroup>, parms: &BTreeMap<String, f64>, source: &GyroSource) -> Vec<Value> {
     let mut views: Vec<Value> = groups.values().filter(|group| group.used > 0).map(gyro_group_view).collect();
     if views.is_empty() {
         return views;
     }
-    // INS_LOG_BAT_OPT bit 2: each gyro is logged before and after the filters, the filtered one as
-    // instance + gyro count. Then the post-filter capture is known, whatever the filters did to it.
-    let both = parms.get("INS_LOG_BAT_OPT").is_some_and(|v| (*v as u64) & 4 != 0);
+    // Raw GYR with INS_RAW_LOG_OPT bit 2 and not bit 3: every capture is after the filters.
+    if source.kind == "raw" && source.raw_opt & 4 != 0 && source.raw_opt & 8 == 0 {
+        for view in &mut views {
+            view["capture"] = json!("post-filter");
+        }
+        return views;
+    }
+    // INS_LOG_BAT_OPT bit 2 (batch) or INS_RAW_LOG_OPT bit 3 (raw): each gyro is logged before and after the
+    // filters, the filtered one as instance + gyro count. Then the post-filter capture is known, whatever the
+    // filters did to it.
+    let both = if source.kind == "raw" {
+        source.raw_opt & 8 != 0
+    } else {
+        parms.get("INS_LOG_BAT_OPT").is_some_and(|v| (*v as u64) & 4 != 0)
+    };
     // The gyro count is the number of gyros with an ID; without those parameters, half the instances.
     let ids = ["INS_GYR_ID", "INS_GYR2_ID", "INS_GYR3_ID"].iter().filter(|name| parms.get(**name).is_some_and(|id| *id != 0.0)).count() as u64;
     let count = if ids > 0 { ids } else { groups.keys().max().map(|top| (top + 1) / 2).unwrap_or(0) };
@@ -319,9 +475,9 @@ fn classify_captures(groups: &BTreeMap<u64, GyroGroup>, parms: &BTreeMap<String,
 }
 
 fn publish_fft(mut scan: GyroScan) -> Value {
-    let views = classify_captures(&scan.groups, &scan.parms);
+    let views = classify_captures(&scan.groups, &scan.parms, &scan.source);
     if views.is_empty() {
-        return json!({ "ok": false, "error": "no gyro batch in this log" });
+        return json!({ "ok": false, "error": "no gyro batch (ISBH, ISBD) or raw IMU (GYR) in this log" });
     }
     let primary = views[0].clone();
     scan.throttle.sort_by_key(|row| row.0);
@@ -340,7 +496,7 @@ fn publish_fft(mut scan: GyroScan) -> Value {
     json!({
         "ok": true,
         "op": "fft",
-        "source": "gyro batch ISBH/ISBD",
+        "source": source_text(&scan.source, &views),
         "type": "gyro",
         "instance": primary["instance"],
         "sample_hz": primary["sample_hz"],
@@ -359,7 +515,8 @@ fn publish_fft(mut scan: GyroScan) -> Value {
         "post": post,
         "instances": views.iter().map(public_capture).collect::<Vec<_>>(),
         "note": concat!(
-            "peak_hz, harmonics, peaks, spectrum, and the spectrogram describe the raw pre-filter capture. ",
+            "source says what the spectrum rests on: gyro batches or the raw GYR stream, and which captures (before, after the filters) the log holds. ",
+            "peak_hz, harmonics, peaks, spectrum, and the spectrogram describe the first capture: the pre-filter one when the log has it. ",
             "post is the filtered capture with the same fields: its peak_hz is the loudest line that remains, not the raw motor line. ",
             "harmonics.db is how far a line sits below that capture's own peak. ",
             "It is not how many dB a filter removed. ",
@@ -863,9 +1020,9 @@ pub fn gyro_picture(id: &str, kind: &str, spec: &Value) -> Value {
 fn picture_bytes(bytes: &[u8], kind: &str, spec: &Value) -> Value {
     let mut scan = scan_gyro(bytes);
     scan.notch.sort_by_key(|row| row.0);
-    let views = classify_captures(&scan.groups, &scan.parms);
+    let views = classify_captures(&scan.groups, &scan.parms, &scan.source);
     if views.is_empty() {
-        return json!({ "ok": false, "error": "no gyro batch in this log" });
+        return json!({ "ok": false, "error": "no gyro batch (ISBH, ISBD) or raw IMU (GYR) in this log" });
     }
     let title = spec.get("title").and_then(Value::as_str).unwrap_or("").trim();
     let primary_id = views[0]["instance"].as_u64().unwrap_or(0);

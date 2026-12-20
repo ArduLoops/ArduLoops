@@ -107,6 +107,18 @@ fn table_motors(frame: &Value) -> Vec<Motor> {
     }).collect()
 }
 
+/// A built-in matrix frame by FRAME_CLASS and FRAME_TYPE: its name and each motor's roll, pitch, and yaw
+/// factor, in motor-number order. Roll is positive for a motor left of centre, pitch for one ahead of it,
+/// yaw for one that spins counter-clockwise. None for a class that is not a motor matrix.
+pub fn matrix_factors(class: i64, ftype: i64) -> Option<(String, Vec<[f64; 3]>)> {
+    let data = layouts();
+    let c = class.to_string();
+    let cls = data["classes"].get(&c)?;
+    let entry = cls["types"].get(ftype.to_string()).or_else(|| cls["types"].get("default"))?;
+    let name = format!("{} {}", data["class_names"][&c].as_str().unwrap_or(""), entry["label"].as_str().unwrap_or(""));
+    Some((name.trim().to_string(), table_motors(entry).iter().map(|m| m.f).collect()))
+}
+
 fn spin_arg(v: &Value) -> Option<f64> {
     match v.as_str()?.to_ascii_lowercase().as_str() {
         "cw" => Some(-1.0),
@@ -548,6 +560,19 @@ mod tests {
 
     fn motor(out: &Value, n: u64) -> Value {
         out["motors"].as_array().unwrap().iter().find(|m| m["motor"] == n).cloned().unwrap()
+    }
+
+    #[test]
+    fn matrix_factors_place_each_motor_by_its_frame_type() {
+        // Quad X motor 1 is front right, counter-clockwise; on BF_X_REV (type 18) motor 1 is rear right.
+        let (name, x) = matrix_factors(1, 1).unwrap();
+        assert_eq!(name, "QUAD X");
+        assert!(x[0][0] < 0.0 && x[0][1] > 0.0 && x[0][2] > 0.0, "{x:?}");
+        let (name, rev) = matrix_factors(1, 18).unwrap();
+        assert_eq!(name, "QUAD X_REV");
+        assert!(rev[0][0] < 0.0 && rev[0][1] < 0.0 && rev[0][2] > 0.0, "{rev:?}");
+        assert!(rev[1][1] > 0.0 && rev[1][2] < 0.0, "{rev:?}");
+        assert!(matrix_factors(6, 0).is_none(), "a helicopter is not a motor matrix");
     }
 
     #[test]

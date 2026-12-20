@@ -103,18 +103,36 @@ export function useProfileStart(saved: VehicleProfile | null, comment: string): 
     ].join("|");
   });
   const [frame, cls, type, q, servo, cap, vmax, volts, arspdType, arspdUse] = key.split("|");
-  const vehicle = frame === "plane" || frame === "copter" ? frame : "";
   const params: Record<string, number> = {};
   const put = (name: string, raw: string) => { if (raw !== "") params[name] = Number(raw); };
   put("FRAME_CLASS", cls);
   put("FRAME_TYPE", type);
   put("Q_ENABLE", q);
   servo.split(",").forEach((raw, i) => put(`SERVO${i + 1}_FUNCTION`, raw));
+  put("BATT_CAPACITY", cap);
+  put("MOT_BAT_VOLT_MAX", vmax);
+  put("ARSPD_TYPE", arspdType);
+  put("ARSPD_USE", arspdUse);
+  return profileStart(t, frame === "plane" || frame === "copter" ? frame : "", params, volts === "" ? null : Number(volts), saved, comment);
+}
+
+/**
+ * Where the form starts, from a parameter set (the board's, or a log's): the saved profile, and for what it
+ * lacks, cells from MOT_BAT_VOLT_MAX or the pack voltage, and capacity from BATT_CAPACITY.
+ */
+export function profileStart(
+  t: Translate,
+  vehicle: "copter" | "plane" | "",
+  params: Record<string, number>,
+  volts: number | null,
+  saved: VehicleProfile | null,
+  comment: string,
+): ProfileStart {
   const label = frameLabel(t, vehicle, params);
   const profile = { ...EMPTY_PROFILE, ...(saved ?? {}) };
   let cellsHint = "";
   if (profile.cells == null) {
-    const guess = guessCells(volts === "" ? null : Number(volts), vmax === "" ? null : Number(vmax));
+    const guess = guessCells(volts, params.MOT_BAT_VOLT_MAX ?? null);
     if (guess) {
       profile.cells = guess.cells;
       cellsHint = guess.from === "max"
@@ -123,16 +141,18 @@ export function useProfileStart(saved: VehicleProfile | null, comment: string): 
     }
   }
   let capacityHint = "";
-  const boardCap = cap === "" ? null : Number(cap);
+  const boardCap = params.BATT_CAPACITY ?? null;
   if (profile.capacity_mah == null && boardCap != null && boardCap > 0) {
     profile.capacity_mah = boardCap;
     capacityHint = t("capacity from BATT_CAPACITY");
   }
-  const airspeed = vehicle !== "plane" || arspdType === ""
+  const arspdType = params.ARSPD_TYPE;
+  const arspdUse = params.ARSPD_USE ?? 0;
+  const airspeed = vehicle !== "plane" || arspdType == null
     ? ""
-    : Number(arspdType) === 0
+    : arspdType === 0
       ? t("No sensor (ARSPD_TYPE 0)")
-      : Number(arspdUse) > 0
+      : arspdUse > 0
         ? t("Fitted and used (ARSPD_TYPE {n})", { n: arspdType })
         : t("Fitted, not used (ARSPD_USE 0)");
   const note = splitNote(comment);

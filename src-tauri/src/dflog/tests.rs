@@ -1404,6 +1404,28 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_line_names_the_board_and_its_hardware_id() {
+        assert_eq!(
+            boot_board_line("MatekH743-bdshot 00310049 32335117 37353639"),
+            Some(("MatekH743-bdshot".to_string(), "003100493233511737353639".to_string()))
+        );
+        assert_eq!(boot_board_line("CubeOrange 003A0028 3131510E 37363531").map(|b| b.1), Some("003A00283131510E37363531".to_string()));
+        assert_eq!(boot_board_line("Frame: QUAD/X"), None);
+        assert_eq!(boot_board_line("ArduCopter V4.7.2 (fb773567)"), None);
+        assert_eq!(boot_board_line("RCOut: DS600:1-4 PWM:5-12"), None);
+    }
+
+    #[test]
+    fn sitl_log_identity_reads_vehicle_and_parameters() {
+        // A SITL log has no boot line with a hardware id: the key comes from the folder it is stored in.
+        let id = log_identity_bytes(&sitl_log("healthy")).unwrap();
+        assert_eq!(id.key, "");
+        assert_eq!(id.vehicle, "copter");
+        assert!(id.params.len() > 500, "{}", id.params.len());
+        assert_eq!(id.params.get("FRAME_CLASS"), Some(&1.0));
+    }
+
+    #[test]
     fn sitl_motor_balance_finds_the_weak_motor() {
         // Motor 1 gives 8% less thrust (SIM_ENGINE_MUL 0.92 on motor 1): it runs harder than the rest.
         let res = motor_balance_bytes(&sitl_log("motors"), None, None);
@@ -1413,6 +1435,12 @@ mod tests {
         let diff = |i: usize| motors[i]["diff_pct"].as_f64().unwrap();
         assert!(diff(0) > 1.5, "{res}");
         assert!((1..4).all(|i| diff(i) < 0.0), "{res}");
+        // Motor 1 of a Quad X is front right and spins counter-clockwise: the groups follow the frame's matrix.
+        assert_eq!(res["frame"]["name"], json!("QUAD X"), "{res}");
+        let b = &res["balance"];
+        assert!(b["cg_pitch_bias_pct"].as_f64().unwrap() > 0.0, "{b}");
+        assert!(b["cg_roll_bias_pct"].as_f64().unwrap() < 0.0, "{b}");
+        assert!(b["yaw_twist_pct"].as_f64().unwrap() < 0.0, "{b}");
     }
 
     #[test]
@@ -1455,6 +1483,25 @@ mod tests {
         assert_eq!(res["needs_update"], json!(true), "{res}");
         // The post-filter batch (INS_LOG_BAT_OPT 4) is read as such, not guessed from its level.
         assert!(res["measured_post_filter"]["attenuation_db"].as_f64().unwrap() > 0.0, "{res}");
+    }
+
+    #[test]
+    fn sitl_filter_review_reads_raw_imu_like_webtools() {
+        // The notch flight with GYR instead of the gyro batch: primary gyro before and after the filters.
+        let res = filter_review_bytes(&sitl_log("notch_raw"), None, None, None);
+        assert_eq!(res["ok"], json!(true), "{res}");
+        let source = res["source"].as_str().unwrap();
+        assert!(source.starts_with("raw IMU GYR (INS_RAW_LOG_OPT 9), the gyro before and after the filters"), "{source}");
+        assert!(source.contains("1024-sample Hann windows with 50% overlap"), "{source}");
+        let peak = res["primary_peak_hz"].as_f64().unwrap();
+        assert!((130.0..=185.0).contains(&peak), "{peak}");
+        assert!((proposed_freq(&res) - peak).abs() <= 5.0, "{res}");
+        // Instance 1 is the post-filter copy of gyro 0 (instance + gyro count), measured not simulated.
+        assert!(res["measured_post_filter"]["attenuation_db"].as_f64().unwrap() > 0.0, "{res}");
+    }
+
+    fn proposed_freq(res: &Value) -> f64 {
+        res["proposed_params"]["INS_HNTCH_FREQ"].as_f64().unwrap()
     }
 
     #[test]

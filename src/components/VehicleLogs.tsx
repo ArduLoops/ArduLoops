@@ -3,8 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { useT } from "../i18n/i18n";
 import { argsText, askAboutLog, FindingsWindow, FLAG_LABEL, HOT, spanText, toolLabel, type Finding, type Findings, type Flag } from "./LogFindings";
 import { pokeCloud, resumeUploads, uploadLog, useCloudSync, useCloudUploads } from "../lib/cloudSync";
-import { boardTitle, fetchBoards, fetchBoardSync, setBoardSync, type BoardSync } from "../lib/boards";
-import { splitNote } from "../lib/vehicleHeader";
+import { boardTitle, boardsChanged, onBoardsChanged, fetchBoards, fetchBoardSync, setBoardSync, type BoardSync } from "../lib/boards";
+import { joinNote, splitNote } from "../lib/vehicleHeader";
+import { ProfileForm, profileStart } from "./ProfileForm";
+import { readProfile, type VehicleProfile } from "../lib/vehicleProfile";
+import { navigate } from "../lib/nav";
+import { addLog } from "../log";
 import { BoardSyncSection } from "./BoardCloud";
 import { AUTO_STARTED, autoDownloadOn, cancelDownload, enqueueDownloads, setAutoDownload, useAutoDownload, useLogQueue } from "../lib/logQueue";
 import { APP_HTTP } from "../mav/link";
@@ -67,7 +71,8 @@ type Dialog =
   | { kind: "clean" }
   | { kind: "cloud" }
   | { kind: "delete"; rows: Row[] }
-  | { kind: "uncloud"; row: Row };
+  | { kind: "uncloud"; row: Row }
+  | { kind: "board"; id: string };
 type Menu = null | { kind: "row"; key: string; x: number; y: number } | { kind: "bar"; x: number; y: number };
 type Pop = null | { kind: "flags" | "changes"; key: string; x: number; y: number };
 
@@ -299,6 +304,10 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   const [pick, setPick] = useState<string | null>(null);
   const shownBoard = pick ?? (key || "all");
   const [boardNames, setBoardNames] = useState<Map<string, string>>(new Map());
+  /** Saved boards by key, with where their parameters came from: "link", "log:<log id>", or "cloud" (never here). */
+  const [savedBoards, setSavedBoards] = useState<Map<string, string>>(new Map());
+  const [boardsSeen, setBoardsSeen] = useState(0);
+  useEffect(() => onBoardsChanged(() => setBoardsSeen((n) => n + 1)), []);
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "log", down: true });
   const [search, setSearch] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -319,10 +328,14 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
     if (!active) return;
     let stop = false;
     fetchBoards()
-      .then((boards) => { if (!stop) setBoardNames(new Map(boards.map((b) => [b.key, boardTitle(b, (c) => splitNote(c).title)]))); })
+      .then((boards) => {
+        if (stop) return;
+        setBoardNames(new Map(boards.map((b) => [b.key, boardTitle(b, (c) => splitNote(c).title)])));
+        setSavedBoards(new Map(boards.map((b) => [b.key, b.source === "cloud" ? "cloud" : b.params_origin ?? "link"])));
+      })
       .catch(() => {});
     return () => { stop = true; };
-  }, [active]);
+  }, [active, boardsSeen]);
   const textsAtList = useRef<string[]>([]);
   const pendingMeta = useRef(new Map<string, { star?: boolean; note?: string }>());
   const statusTimer = useRef(0);
@@ -888,6 +901,22 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   const findingsRow = findingsKey ? rows.find((row) => row.key === findingsKey) : undefined;
   const popRow = pop ? rows.find((row) => row.key === pop.key) : undefined;
 
+  /**
+   * What "save as a board" does for a log: "save" when its board is not saved, "update" when the board was made
+   * from an older log, nothing when the board's parameters were read on a link (a log never replaces them) or
+   * the board is the account's, never here. A log loaded from elsewhere is known only once it is read: "save".
+   */
+  function boardFromLog(file: LocalLog | undefined): "save" | "update" | null {
+    if (!file) return null;
+    const origin = savedBoards.get(file.vehicle);
+    if (origin === undefined) return "save";
+    if (!origin.startsWith("log:")) return null;
+    const when = (f: LocalLog | undefined) => (f ? (dateOf(f.flight_utc) ?? dateOf(f.saved_at))?.getTime() ?? 0 : 0);
+    const source = local.find((f) => f.id === origin.slice(4));
+    if (source?.id === file.id) return null;
+    return !source || when(file) > when(source) ? "update" : null;
+  }
+
   function rowAction(row: Row): ReactNode {
     if (row.log && !row.file && busyRow === row.log.id) {
       return <DownloadingAction id={row.log.id} onCancel={() => void cancelDownload(row.log!.id)} />;
@@ -1134,6 +1163,13 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
             </button>
           ) : null}
           <button type="button" disabled={!menuRow.file} onClick={() => { setMenu(null); setDialog({ kind: "share", rows: [menuRow] }); }}><span>{t("Anonymise…")}</span><small>{t("a copy to share")}</small></button>
+          {boardFromLog(menuRow.file) ? (
+            <button type="button" onClick={() => { setMenu(null); if (menuRow.file) setDialog({ kind: "board", id: menuRow.file.id }); }}>
+              {boardFromLog(menuRow.file) === "update"
+                ? <><span>{t("Update the board from this log…")}</span><small>{t("a newer log")}</small></>
+                : <><span>{t("Save as a board…")}</span><small>{t("name, profile, parameters")}</small></>}
+            </button>
+          ) : null}
           <button type="button" onClick={() => { setMenu(null); setEditing({ key: menuRow.key, draft: menuRow.note }); }}>{t("Edit note")}</button>
           <button type="button" onClick={() => { setMenu(null); setMeta(menuRow, { star: !menuRow.star }); }}>★ {menuRow.star ? t("Unstar") : t("Star")}</button>
           <button type="button" disabled={!menuRow.file} onClick={() => { setMenu(null); if (menuRow.file) void reveal(menuRow.file.id); }}>{t("Show in folder")}</button>
@@ -1214,6 +1250,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
               <p>{t("It is deleted for every device. The copy on this computer stays, and so do its star and note.")}</p>
             </LogDialog>
           ) : null}
+          {dialog.kind === "board" ? <BoardFromLogDialog id={dialog.id} onClose={() => setDialog(null)} /> : null}
           {dialog.kind === "cloud" ? <CloudDialog cloud={cloud} onClose={() => setDialog(null)} onMode={(m) => void cloudMode(m)} /> : null}
           {dialog.kind === "clean" ? (
             <CleanDialog rows={rows.filter((r) => r.file || r.cloud?.stored)} allLocal={local} board={board} signedIn={cloud.signed_in} onClose={() => setDialog(null)} onClean={(list, here, there) => void deleteRows(list, here, there)} />
@@ -1237,6 +1274,102 @@ function LogDialog({ title, children, foot, onClose, wide = false }: { title: st
       <div className="log-dlg-body">{children}</div>
       <div className="log-dlg-foot">{foot}</div>
     </div>
+  );
+}
+
+type LogBoardPreview = {
+  ok: boolean;
+  key: string;
+  board_name: string;
+  vehicle: string;
+  params_count: number;
+  params: Record<string, number>;
+  exists: boolean;
+  comment: string;
+  profile: unknown;
+  error: string | null;
+};
+
+/**
+ * A saved board from one log: the board that wrote it, named and described by the user, with the profile form
+ * started from the log's parameters. The log's parameters become its saved set unless a set read from a link
+ * is saved already. The board then opens, as the assistant's vehicle while none is linked.
+ */
+function BoardFromLogDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  const t = useT();
+  const [preview, setPreview] = useState<LogBoardPreview | null>(null);
+  const [failed, setFailed] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const ac = new AbortController();
+    void getJson<LogBoardPreview>(`/boards/from-log?log=${encodeURIComponent(id)}`, { signal: ac.signal })
+      .then((v) => {
+        setPreview(v);
+        setName(splitNote(v.comment).title || v.board_name);
+      })
+      .catch((e: unknown) => { if (!ac.signal.aborted) setFailed(e instanceof Error ? e.message : String(e)); });
+    return () => ac.abort();
+  }, [id]);
+  const vehicle = preview?.vehicle === "copter" || preview?.vehicle === "plane" ? preview.vehicle : "";
+  const start = useMemo(
+    () => (preview ? profileStart(t, vehicle, preview.params, null, readProfile(preview.profile), preview.comment) : null),
+    [preview, vehicle, t],
+  );
+  async function save(profile: VehicleProfile, note: string) {
+    if (!preview) return;
+    setBusy(true);
+    setError("");
+    try {
+      const out = await postJson<{ key: string }>("/boards/from-log", { log: id, comment: joinNote(name, note), profile });
+      addLog(t(preview.exists ? "Board updated from the log" : "Board saved from the log"), "ok");
+      boardsChanged();
+      onClose();
+      navigate({ frame: "board", board: out.key });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const why = failed
+    || (preview?.error === "no_id" ? t("This log does not say which board wrote it: it has no board id, so it cannot be saved as a board.") : "")
+    || (preview?.error === "no_vehicle" ? t("This log does not name its vehicle type.") : "");
+  return (
+    <LogDialog title={t(preview?.exists ? "Update the board from this log" : "Save as a board")} onClose={onClose} wide foot={why ? <>
+      <span className="log-grow" />
+      <button type="button" className="log-act ghost" onClick={onClose}>{t("Close")}</button>
+    </> : null}>
+      {!preview && !failed ? <p className="dim">{t("Reading the log…")}</p> : null}
+      {why ? <p className="amber">{why}</p> : null}
+      {preview && start && !why ? (
+        <div className="log-board">
+          <p className="log-board-what">
+            <b>{[preview.board_name, t(vehicle || preview.vehicle)].filter(Boolean).join(" · ")}</b>
+            <small className="mono">{preview.key}</small>
+          </p>
+          <p className="dim">
+            {preview.exists
+              ? t("This board is saved already. Its name, description and profile are updated from this form. Its parameters become those of this log, unless they were read from the board on a link.")
+              : t("The {n} parameters in this log become the board's saved set. The assistant reads them when this board is open and no vehicle is linked.", { n: preview.params_count })}
+          </p>
+          <label className="log-board-name">
+            <span>{t("Name")}</span>
+            <input value={name} maxLength={80} placeholder={preview.board_name} onChange={(ev) => setName(ev.target.value)} />
+          </label>
+          <ProfileForm
+            start={start}
+            busy={busy}
+            error={error}
+            saveLabel={t(preview.exists ? "Update board" : "Save board")}
+            skipLabel={t("Cancel")}
+            onSave={(profile, note) => void save(profile, note)}
+            onSkip={onClose}
+          />
+        </div>
+      ) : null}
+    </LogDialog>
   );
 }
 
