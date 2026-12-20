@@ -1,10 +1,10 @@
-### What's new in 2.18.0
+### What's new in 2.19.0
 
-ArduLoops on Android is rebuilt for the phone, and now carries its own simulator: fly a copter or a plane right on your phone.
+Your board is now the centre of the app: pick it once, and the assistant, chats and parameters follow it. You can even make a board from a flight log.
 
-- **SITL on your phone** — start a copter or a plane simulator from the home page or the SITL rail. It runs on the phone itself: no computer, no board.
-- **A layout made for the phone** — one pane at a time: flight, controller, mission or Lua. Switch with the tabs; your readouts sit in a narrow strip above them.
-- **Send a log from the phone** — the anonymised copy of a log opens the share sheet, so you can send it to a chat or by email.
-- **A calmer assistant** — actions show as small chips, the model's reasoning stays on screen in small grey text, and replies flow in smoothly. The "+" menu is simpler: "Load a log", "Add an image", "Current view".
-- **A cleaner controller header** — only problems show: pre-arm, GPS, EKF, battery, RC. When all is well, the header stays clear.
-- **The simulator keeps its parameters** — a reboot of SITL keeps what you set, like a real board; "wipe" erases them only at that start.
+- **A board from a flight log** — "Save as a board…" in the log menu takes the board ID, the parameters and the frame from the log; you add a name, a note and the profile. It syncs to all your devices.
+- **The board stays with you** — open the assistant or switch tabs: the selected board stays. Without a link, the assistant reads that board's parameters, and the chat list shows its chats.
+- **Chats one click away** — "ArduLoops" in the header opens the assistant chats.
+- **A clearer start** — the ways to connect sit in one row: the board found on USB, SITL copter, SITL plane.
+- **Flight modes from your board** — the mode list comes from the vehicle itself (ArduPilot 4.6 and later).
+- **Sharper log reviews** — the filter review works on raw IMU data, motor balance follows your frame, and the assistant tells you once when your firmware is far behind the latest stable release.
