@@ -1,10 +1,10 @@
-### What's new in 2.19.0
+### What's new in 2.20.0
 
-Your board is now the centre of the app: pick it once, and the assistant, chats and parameters follow it. You can even make a board from a flight log.
+See how your loops really work in flight: the schemes now follow the ArduPilot firmware step by step, with live values.
 
-- **A board from a flight log** — "Save as a board…" in the log menu takes the board ID, the parameters and the frame from the log; you add a name, a note and the profile. It syncs to all your devices.
-- **The board stays with you** — open the assistant or switch tabs: the selected board stays. Without a link, the assistant reads that board's parameters, and the chat list shows its chats.
-- **Chats one click away** — "ArduLoops" in the header opens the assistant chats.
-- **A clearer start** — the ways to connect sit in one row: the board found on USB, SITL copter, SITL plane.
-- **Flight modes from your board** — the mode list comes from the vehicle itself (ArduPilot 4.6 and later).
-- **Sharper log reviews** — the filter review works on raw IMU data, motor balance follows your frame, and the assistant tells you once when your firmware is far behind the latest stable release.
+- **Inside the motor mixer** — see how throttle, roll, pitch and yaw add up on each motor, how much yaw room is left, and what gives way when thrust runs out.
+- **What your stick becomes** — the "Pilot stick" block draws the angle the copter will follow after a full stick step, with your own settings.
+- **How far you can lean** — the "lean angle" block shows how much throttle a lean costs and the angle where the copter can no longer hold height.
+- **The angle loop, live** — watch the error move along the firmware's own curve, and see whether the EKF trusts its sensors.
+- **More for planes** — turn rate, the bank limit before a stall, and how airspeed scales the surfaces.
+- **A clearer filter chart** — frequencies from 0 to 300 Hz on an even scale, as in FilterReview.
