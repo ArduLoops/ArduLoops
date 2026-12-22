@@ -64,6 +64,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "navl1",
+    model: "math",
     title: "L1 track",
     param: "NAVL1_*",
     kind: "track → bank",
@@ -79,6 +80,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "tecs",
+    model: "law",
     title: "TECS energy",
     param: "TECS_*",
     kind: "energy mix",
@@ -95,6 +97,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "rll_ang",
+    model: "math",
     title: "Roll angle",
     param: "RLL2SRV_TCONST",
     kind: "P / TCONST",
@@ -116,6 +119,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "ptch_ang",
+    model: "math",
     title: "Pitch angle",
     param: "PTCH2SRV_TCONST",
     kind: "P / TCONST",
@@ -138,6 +142,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "rll_rate",
+    model: "math",
     title: "Roll rate",
     param: "RLL_RATE_*",
     kind: "rate + FF",
@@ -164,6 +169,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "ptch_rate",
+    model: "math",
     title: "Pitch rate",
     param: "PTCH_RATE_*",
     kind: "rate + FF",
@@ -190,6 +196,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "yaw_damp",
+    model: "math",
     title: "Yaw damper",
     param: "YAW2SRV_*",
     kind: "damper",
@@ -208,6 +215,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "ahrs",
+    model: "math",
     title: "AHRS",
     param: "AP_AHRS",
     kind: "sensor",
@@ -220,6 +228,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "steer",
+    model: "math",
     title: "Ground steer",
     param: "STEER2SRV_*",
     kind: "runway",
@@ -257,6 +266,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "aileron",
+    model: "model",
     title: "Aileron",
     param: "SCALING_SPEED",
     kind: "PWM",
@@ -270,6 +280,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "elevator",
+    model: "model",
     title: "Elevator",
     param: "elevator",
     kind: "PWM",
@@ -282,6 +293,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "rudder",
+    model: "model",
     title: "Rudder",
     param: "rudder",
     kind: "PWM",

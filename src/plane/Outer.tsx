@@ -3,7 +3,8 @@ import { paramOf } from "../components/GainRow";
 import { LoopFrame, LoopLiveBox, loopBoxHit, type LoopMark } from "../components/LoopPids";
 import { namedGains, SchemeDoc, SchemeKey, SchemeKnobs, loopCls, schemeHit } from "../components/SchemeKnobs";
 import { PaneHead } from "../components/Studio";
-import { useT } from "../i18n/i18n";
+import { t, useT } from "../i18n/i18n";
+import { ModelTag } from "../components/ModelTag";
 import { isPaused } from "../mav/store";
 import { usePicked } from "../mav/view";
 import type { Sample } from "../mav/types";
@@ -246,6 +247,20 @@ function LiveB({ read }: { read: (s: Sample) => string }) {
   return <b>{text}</b>;
 }
 
+/**
+ * Stall prevention (Plane::apply_load_factor_roll_limits): a bank of φ loads the wing by n = 1 / cos φ, and the
+ * wing can carry n ≤ (V / Vs)². Vs is AIRSPEED_STALL, or AIRSPEED_MIN when that is 0.
+ */
+function stallText(p: Sample): string {
+  const v = p.aspd;
+  const stall = (p.params?.AIRSPEED_STALL ?? 0) > 0 ? p.params.AIRSPEED_STALL : p.params?.AIRSPEED_MIN ?? p.params?.ARSPD_FBW_MIN;
+  const n = 1 / Math.cos((Math.min(85, Math.abs(p.roll)) * Math.PI) / 180);
+  if (v == null || stall == null || !(stall > 0)) return t("n {n}", { n: fmt(n, 2) });
+  const nMax = (v / Math.max(stall, 1)) ** 2;
+  const bank = nMax > 1 ? (Math.acos(1 / nMax) * 180) / Math.PI : 25;
+  return t("n {n} ≤ {max} · bank ≤ {b}°", { n: fmt(n, 2), max: fmt(nMax, 1), b: Math.round(Math.max(25, bank)) });
+}
+
 function SkeFill({ x, y, h, maxW }: { x: number; y: number; h: number; maxW: number }) {
   const width = usePicked((s) => Math.max(4, maxW * energyFrac(skeOf(s.aspd), 350) - 2));
   return <rect x={x + 2} y={y + 2} width={width} height={h - 4} rx="2" fill={COL.cyan} opacity="0.55" stroke="none" />;
@@ -337,6 +352,7 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
       )}
       <PaneHead>
         <b>{t("L1 · track → bank")}</b>
+        <ModelTag kind="math" />
       </PaneHead>
       {compact ? null : (
         <p className="loop-lead">{t("1 look ahead → 2 Nu → 3 accel → 4 bank. Solid left edge is a knob.")}</p>
@@ -553,6 +569,21 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
             <code>atan(a / g) → nav_roll</code>
             <LiveB read={(p) => `${fmt(p.tar, 1)}°`} />
           </div>
+          <div className="frow">
+            <span>ω</span>
+            <code>g · tan φ / V</code>
+            <LiveB read={(p) => {
+              const v = p.aspd ?? p.gspd;
+              if (v == null || !(v > 1)) return "—";
+              const w = (9.80665 * Math.tan((p.roll * Math.PI) / 180)) / v;
+              return t("{w} °/s turn", { w: fmt((Math.abs(w) * 180) / Math.PI, 1) });
+            }} />
+          </div>
+          <div className="frow">
+            <span>n</span>
+            <code>1 / cos φ ≤ (V / Vs)²</code>
+            <LiveB read={stallText} />
+          </div>
         </div>
       <SchemeKnobs node={knobNode} gains={knobs} picked={pick} quiet />
         <SchemeDoc lines={l1Doc(t, pick)} href={L1_WIKI} wiki={t("L1 navigation")} />
@@ -668,6 +699,7 @@ export function TecsScheme({ embed, compact }: { embed?: boolean; compact?: bool
       )}
       <PaneHead>
         <b>{t("TECS · energy → pitch + throttle")}</b>
+        <ModelTag kind="law" />
       </PaneHead>
       {compact ? null : (
         <p className="loop-lead">{t("1 height · 2 speed → W mix → 3 throttle adds, 4 pitch trades. Solid left edge is a knob.")}</p>
@@ -949,6 +981,17 @@ export function TecsScheme({ embed, compact }: { embed?: boolean; compact?: bool
             <LiveB read={(p) => {
               const ske = skeOf(p.aspd);
               return ske == null || p.aspd == null ? "—" : `0.5 × ${fmt(p.aspd, 1)}² = ${fmt(ske, 1)}`;
+            }} />
+          </div>
+          <div className="frow">
+            <span>V</span>
+            <code>√(ARSPD_RATIO · Δp)</code>
+            <LiveB read={(p) => {
+              const ratio = p.params?.ARSPD_RATIO;
+              if (p.aspd == null) return "—";
+              // ARSPD_TYPE = 0 hides ARSPD_*: airspeed is then estimated from GPS and wind.
+              if (!(ratio != null && ratio > 0)) return t("no sensor · estimate");
+              return t("Δp {dp} Pa · RATIO {r}", { dp: fmt((p.aspd * p.aspd) / ratio, 0), r: fmt(ratio, 2) });
             }} />
           </div>
           <div className="frow">

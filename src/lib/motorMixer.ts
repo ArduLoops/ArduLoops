@@ -115,6 +115,66 @@ export function fitMix(factors: MixFactor[], thrust: Record<number, number>): Mi
   return fit;
 }
 
+/** `partial`: more may give way than the outputs can show. */
+export type MixLimits = { yaw: boolean; scaled: boolean; throttle: boolean; partial: boolean };
+
+/**
+ * What AP_MotorsMatrix::output_armed_stabilizing is giving up now, worked back from the thrusts and their fit.
+ * - yaw: the yaw left in the outputs is the most the firmware lets through: the motors' room at its best throttle, or
+ *   MOT_YAW_HEADROOM. That can happen with no motor at 0 or 1.
+ * - scaled: roll, pitch and yaw fill the whole 0…1, or hold a motor at 0 with throttle at hover or more. Yaw above
+ *   MOT_YAW_HEADROOM is cut to fit first, so more yaw than that in the outputs means a yaw cut and no scaling.
+ * - throttle: a motor is held at 0 or 1 because throttle was moved to fit roll, pitch and yaw.
+ * The requested throttle is not known. Below hover a motor held at 0 therefore reads as a throttle shift alone, though
+ * yaw may be cut or all three scaled as well.
+ * Motor-loss boost is not modelled.
+ */
+export function mixLimits(factors: MixFactor[], thrust: Record<number, number>, fit: MixFit, hover: number, headroom: number): MixLimits {
+  const none = { yaw: false, scaled: false, throttle: false, partial: false };
+  const outs = factors.map((f) => thrust[f.n]).filter((v) => Number.isFinite(v));
+  // At idle every motor sits at the floor because nothing is asked, not because the mixer ran out.
+  if (!outs.length || fit.thr < 0.08) return none;
+  const hi = Math.max(...outs);
+  const lo = Math.min(...outs);
+  const apart = hi - lo > 0.05;
+  const atTop = apart && hi >= 0.99;
+  const atFloor = apart && lo <= 0.01;
+  // Battery and air-density compensation raise the hover thrust above MOT_THST_HOVER by some per cent.
+  const hoverThrust = Math.min(0.5, (hover > 0 ? hover : 0.5) * 1.1);
+  const yaw = Math.abs(fit.yaw);
+  const full = atFloor && (atTop || fit.thr >= hoverThrust);
+  // With yaw above its headroom the top motor is fitted at the requested throttle, so throttle below 0.5 has not moved.
+  const kept = yaw > headroom + 0.01 && fit.thr < 0.495;
+  return {
+    yaw: full ? yaw >= headroom - 0.01 : yawAtCap(factors, fit, atTop, atFloor, hoverThrust, headroom),
+    scaled: full && yaw < headroom - 0.005,
+    throttle: (atTop && !kept) || (atFloor && !full),
+    partial: atFloor && !full,
+  };
+}
+
+function yawAtCap(factors: MixFactor[], fit: MixFit, atTop: boolean, atFloor: boolean, hoverThrust: number, headroom: number): boolean {
+  const yaw = Math.abs(fit.yaw);
+  if (yaw < 0.02) return false;
+  // throttle_thrust_best_rpy = min(0.5, average maximum throttle). The average is the requested throttle, or between it
+  // and hover when it is lower. A throttle shift hides the request: it was below fit.thr at the floor, above it at the top.
+  const t = Math.min(0.5, fit.thr);
+  const from = atFloor ? 0 : t;
+  const to = atTop ? 0.5 : Math.max(t, hoverThrust);
+  let cap = Math.min(1, headroom);
+  for (let i = 0; i <= 10; i += 1) {
+    const best = from + ((to - from) * i) / 10;
+    let room = 1;
+    for (const f of factors) {
+      if (Math.abs(f.yaw) < 1e-6) continue;
+      const at = best + fit.roll * f.roll + fit.pitch * f.pitch;
+      room = Math.min(room, Math.max(0, fit.yaw * f.yaw > 0 ? 1 - at : at) / Math.abs(f.yaw));
+    }
+    cap = Math.max(cap, room);
+  }
+  return yaw >= cap - 0.01;
+}
+
 /** One motor's thrust from the mixer inputs. */
 export function mixOut(f: MixFactor, mix: Record<MixAxis, number>): number {
   return mix.thr + mix.roll * f.roll + mix.pitch * f.pitch + mix.yaw * f.yaw;

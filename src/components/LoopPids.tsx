@@ -6,6 +6,7 @@ import { useVehicle, useViewSample, viewBuffer } from "../mav/view";
 import type { Sample } from "../mav/types";
 import { sparkSeries } from "../plot";
 import { paramOf } from "./GainRow";
+import { angleSqrtLimits, planeAngleGain, sqrtController } from "../lib/controlMath";
 
 export const PID_COL = {
   cyan: "#4fc3f7",
@@ -152,6 +153,10 @@ function loopErr(node: NodeDef, s: Sample, axis: Axis): number | null {
     return v.des != null ? v.des - v.rate : null;
   }
   if (node.id === "atc_ang") return axisTar(v) - v.ang;
+  if (node.id === "rll_ang" || node.id === "ptch_ang") {
+    const a = axisView(s, node.id === "ptch_ang" ? "pitch" : "roll");
+    return axisTar(a) - a.ang;
+  }
   return null;
 }
 
@@ -159,6 +164,17 @@ export function termOf(letter: "P" | "I" | "D", node: NodeDef, s: Sample, axis: 
   const v = axisView(s, axis === "d" && node.inner ? "roll" : axis);
   if (node.id === "atc_rat" || node.id === "rll_rate" || node.id === "ptch_rate") {
     return letter === "P" ? v.p : letter === "I" ? v.i : v.d;
+  }
+  // The angle loop runs sqrt_controller: straight P near the target, √ beyond.
+  if (letter === "P" && node.id === "atc_ang" && s.params) {
+    const { p, a } = angleSqrtLimits(s.params, axis);
+    const e = loopErr(node, s, axis);
+    return e == null || p == null || !(p > 0) ? null : sqrtController(e, p, a);
+  }
+  if (letter === "P" && (node.id === "rll_ang" || node.id === "ptch_ang")) {
+    const { p, a } = planeAngleGain(s.params ?? {}, node.id);
+    const e = loopErr(node, s, axis);
+    return e == null || p == null ? null : sqrtController(e, p, a);
   }
   if (letter === "P" && kp != null) {
     const e = loopErr(node, s, axis);

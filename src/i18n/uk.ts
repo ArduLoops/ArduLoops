@@ -1883,8 +1883,8 @@ export const uk: Record<string, string> = {
     "Високий P → осциляція; низький → мляво. Не крути ANG P, щоб сховати слабкий rate. Autotune ставить це після rate.",
   "The loop you actually fly: °/s error → mixer torque. Rate P is the first parameter that matters.":
     "Контур, яким реально літаєш: помилка °/с → момент у мікшер. Rate P — перший параметр, що має значення.",
-  "Tune in Stabilize before Autotune. Oscillation → lower P/D, not more I. Fix gyro notch/vibe before chasing D. Yaw is separate (small I, D often 0).":
-    "Налаштовуй у Stabilize до Autotune. Осциляція → знижуй P/D, не досипай I. Спершу notch/вібрації гіро, потім D. Yaw окремо (малий I, D часто 0).",
+  "Tune in Stabilize before Autotune. Oscillation → lower P/D, not more I. Fix harmonic notch/vibe before chasing D. Yaw is separate (small I, D often 0).":
+    "Налаштовуй у Stabilize до Autotune. Осциляція → знижуй P/D, не досипай I. Спершу harmonic notch і вібрації, потім D. Yaw окремо (малий I, D часто 0).",
   "Mixer: rate torque plus D-accel throttle. Not a PID.":
     "Мікшер: момент з rate плюс газ з D-accel. Не PID.",
   "Hover should sit near mid stick (~50%). That is MOT_THST_HOVER below. Above ~70% the frame is underpowered — motors/props, not PIDs.":
@@ -2020,7 +2020,7 @@ export const uk: Record<string, string> = {
   "(−1…+1 mixer)": "(−1…+1 мікшер)",
   "(−1…+1 servo)": "(−1…+1 серво)",
   "FF is the lead into the servo. P/I/D trim the error. Same FF at two speeds is a different plant because authority grows with airspeed² around SCALING_SPEED.":
-    "FF — випередження в серво. P/I/D дорізають помилку. Той самий FF на двох швидкостях — різна рослина, бо влада росте з airspeed² навколо SCALING_SPEED.",
+    "FF — випередження в серво. P/I/D дорізають помилку. Той самий FF на двох швидкостях — різний об’єкт керування, бо влада росте з airspeed² навколо SCALING_SPEED.",
   "RLL reads sin(this bank)": "RLL читає sin(цього крену)",
   actual: "факт",
   none: "немає",
@@ -2035,14 +2035,14 @@ export const uk: Record<string, string> = {
   "This is a simplification of AC_PID / AC_P. Firmware also has target and D filters (FLTT / FLTE / FLTD), integrator ceiling IMAX and slew limits (SMAX). On the wing, FF · r is added.":
     "Це спрощення AC_PID / AC_P. У прошивці ще фільтри цілі й D (FLTT / FLTE / FLTD), стеля інтегратора IMAX і обмеження slew (SMAX). На крилі додається FF · r.",
   extend: "ширше",
-  "This stage is P only. Gyro notch is still on the IMU return.":
-    "Тут лише P. Виріз гіроскопа все одно на поверненні IMU.",
-  "gyro notch": "виріз гіро",
+  "This stage is P only. Harmonic notch is still on the IMU return.":
+    "Тут лише P. Harmonic notch однаково стоїть на зворотному зв’язку від IMU.",
+  "harmonic notch": "harmonic notch",
   "gyro IMU": "гіро IMU",
   PID: "ПІД",
 
   "A wing is not a copter. The same AC_PID sits on roll and pitch rate, but the plant is a servo whose authority grows with airspeed.":
-    "Крило — не коптер. Той самий AC_PID на rate крену й тангажу, але рослина — серво, чия влада росте зі швидкістю.",
+    "Крило — не коптер. Той самий AC_PID на rate крену й тангажу, але об’єкт керування — серво, чия влада росте зі швидкістю.",
   "ACRO rate": "ACRO rate",
   "AC_PID + FF": "AC_PID + FF",
   "AGL {ang} m   throttle {cmd}%": "AGL {ang} м   газ {cmd}%",
@@ -2081,9 +2081,61 @@ export const uk: Record<string, string> = {
     "FBWA. Стік — це кут. Серво рухає FF, масштабований швидкістю.",
   "FBWA angle": "кут FBWA",
   "FBWA stick is an angle. Yellow is the target — actual should catch it. Airspeed is the plant, not this plot.":
-    "Стік FBWA — це кут. Жовта — ціль, факт має її спіймати. Повітряна швидкість — рослина, не цей графік.",
+    "Стік FBWA — це кут. Жовта — ціль, факт має її спіймати. Повітряна швидкість — це об’єкт керування, не цей графік.",
+  "Yellow is the altitude target, cyan is AGL (−D).":
+    "Жовта — ціль висоти, блакитна — AGL (−D).",
+  "Amber is the climb command, cyan is climb. Up is +.":
+    "Бурштинова — команда набору, блакитна — набір. Вгору — плюс.",
+  "Throttle stick is climb. Mid stick is 0 on the plot.":
+    "Стік газу — це набір висоти. Середина стіка на графіку — 0.",
+  "Amber on the lower plot should meet cyan.":
+    "На нижньому графіку бурштинова має збігтися з блакитною.",
+  "The stick request. Stabilize wants an angle. Actual should catch the demand.":
+    "Запит стіка. У Stabilize це кут. Факт має наздогнати завдання.",
+  "NE accel becomes this bank. ATC_ANGLE_MAX is the ceiling — not Loiter speed.":
+    "Прискорення NE стає цим нахилом. Стеля — ATC_ANGLE_MAX, а не швидкість Loiter.",
+  "N/E is not on this MAVLink sample. Lean (roll/pitch) is the downstream output.":
+    "N/E на цьому MAVLink-семплі немає. Нахил (крен/тангаж) — вихід далі по ланцюжку.",
+  "Holds height: AGL error (−D) → desired climb. Yellow is the target.":
+    "Тримає висоту: похибка AGL (−D) → бажаний набір. Жовта — ціль.",
+  "Turns the climb command into vertical acceleration. Cyan should catch amber.":
+    "Перетворює команду набору на вертикальне прискорення. Блакитна має наздогнати бурштинову.",
+  "Vertical accel demand is not on this MAVLink sample. Climb is the plant we can see. Do not chase bounce on this P.":
+    "Завдання вертикального прискорення на цьому MAVLink-семплі немає. Видно лише набір висоти. Не лікуй підстрибування цим P.",
+  "ATT.Des vs ATT. Do not crank ANG P to hide a weak rate tune.":
+    "ATT.Des проти ATT. Не піднімай ANG P, щоб сховати слабке налаштування rate.",
+  "RATE desired vs achieved. Tune in Stabilize. Oscillation → lower P/D, not more I.":
+    "RATE: завдання проти факту. Налаштовуй у Stabilize. Осциляція → знижуй P/D, не додавай I.",
+  "Hover should sit near mid stick. That is MOT_THST_HOVER, not a PID.":
+    "Висіння має бути біля середини стіка. Це MOT_THST_HOVER, а не PID.",
+  "In FBWA the stick asks for roll and pitch angle. Actual should catch the demand.":
+    "У FBWA стік просить кут крену й тангажа. Факт має наздогнати завдання.",
+  "AUTO / LOITER / RTL write a ground track and an altitude to hold.":
+    "AUTO / LOITER / RTL задають трек над землею і висоту, яку тримати.",
+  "L1 asks for a bank. Watch demanded roll vs ATTITUDE.roll in a turn. Tune Rate in FBWA first.":
+    "L1 просить крен. У розвороті порівнюй заданий крен з ATTITUDE.roll. Спершу налаштуй Rate у FBWA.",
+  "Height hold in loiter / RTL. If it porpoises, pitch rate first — not a height P.":
+    "Утримання висоти в Loiter / RTL. Якщо гойдає по висоті, спершу налаштуй швидкість тангажа, а не P висоти.",
+  "TECS pitch demand is nav_pitch. Wiki: check nav_pitch if height oscillates.":
+    "Завдання тангажа від TECS — nav_pitch. Вікі: якщо висота коливається, перевір nav_pitch.",
+  "FBWA stick is an angle. Actual should catch nav_roll. Airspeed is the plant, not this plot.":
+    "Стік FBWA — це кут. Факт має наздогнати nav_roll. Повітряна швидкість — це об’єкт керування, а не цей графік.",
+  "FBWA stick is an angle. Actual should catch nav_pitch. Porpoise is usually PTCH_RATE.":
+    "Стік FBWA — це кут. Факт має наздогнати nav_pitch. Гойдання по тангажу — зазвичай PTCH_RATE.",
+  "FF until amber and cyan match in FBWA, then I = FF, then P, then D.":
+    "FF, доки бурштинова і блакитна не збігнуться у FBWA, далі I = FF, потім P, потім D.",
+  "Same FF-first order as roll. Do not copy roll numbers onto pitch.":
+    "Той самий порядок, що й у крену: спершу FF. Не копіюй числа крену на тангаж.",
+  "Wag the tail = too much DAMP. Lateral accel ay is not on this MAVLink sample.":
+    "Хвіст виляє — забагато DAMP. Бокового прискорення ay на цьому MAVLink-семплі немає.",
+  "YAW2SRV_RLL reads this measured bank, not RLL_RATE.":
+    "YAW2SRV_RLL бере цей виміряний крен, а не RLL_RATE.",
+  "Runway tracking, not flight yaw. Idle above GROUND_STEER_ALT and in MANUAL.":
+    "Утримання курсу на смузі, а не рискання в польоті. Вище GROUND_STEER_ALT і в MANUAL не працює.",
+  "TECS writes this in AUTO / FBWB. In FBWA the left stick is still throttle.":
+    "В AUTO / FBWB це задає TECS. У FBWA лівий стік досі керує газом.",
   "FBWA stick is an angle. Actual should catch the demand. Airspeed is the plant, not this plot.":
-    "Стік FBWA — це кут. Факт має спіймати завдання. Повітряна швидкість — рослина, не цей графік.",
+    "Стік FBWA — це кут. Факт має спіймати завдання. Повітряна швидкість — це об’єкт керування, не цей графік.",
   "FBWA, not MANUAL. FF until amber and cyan match, then I = FF, then P, then D.":
     "FBWA, не MANUAL. FF, доки жовта й блакитна зійдуться, далі I = FF, потім P, потім D.",
   "FBWA, not MANUAL. Match FF to surface, set I = FF, then add P, then D. Do not copy pitch numbers onto roll.":
@@ -2114,9 +2166,9 @@ export const uk: Record<string, string> = {
   MANUAL: "MANUAL",
   Map: "карта",
   "Mixer output. Roll/pitch authority is scaled by airspeed² around SCALING_SPEED. Same FF at two speeds is a different plant.":
-    "Вихід мікшера. Влада крену/тангажу масштабується airspeed² навколо SCALING_SPEED. Той самий FF на двох швидкостях — різна рослина.",
+    "Вихід мікшера. Влада крену/тангажу масштабується airspeed² навколо SCALING_SPEED. Той самий FF на двох швидкостях — різний об’єкт керування.",
   "Aileron, elevator, rudder (and nosewheel). Roll/pitch authority is scaled by airspeed² around SCALING_SPEED. Same FF at two speeds is a different plant.":
-    "Елерон, руль висоти, руль напряму (і носове колесо). Влада крену/тангажу масштабується airspeed² навколо SCALING_SPEED. Той самий FF на двох швидкостях — різна рослина.",
+    "Елерон, руль висоти, руль напряму (і носове колесо). Влада крену/тангажу масштабується airspeed² навколо SCALING_SPEED. Той самий FF на двох швидкостях — різний об’єкт керування.",
   "Not AC_PID. DAMP on yaw rate, RLL to coordinate the turn.":
     "Не AC_PID. DAMP на yaw rate, RLL координує розворот.",
   "Not AC_PID. YAW2SRV_DAMP damps yaw rate; YAW2SRV_RLL coordinates the turn. YAW_RATE_* is ACRO-only and off by default.":
@@ -2124,7 +2176,7 @@ export const uk: Record<string, string> = {
   "Not PosControl. L1 turns cross-track error into a desired bank. TECS shares height and airspeed: pitch and throttle together, not a height PID.":
     "Не PosControl. L1 робить з помилки треку бажаний крен. TECS ділить висоту й швидкість: тангаж і газ разом, не PID висоти.",
   "Not a height PID. Pitch and throttle are two plants. SPDWEIGHT is the mix — 0 height, 2 speed, 1 both.":
-    "Не PID висоти. Тангаж і газ — дві рослини. SPDWEIGHT — суміш: 0 висота, 2 швидкість, 1 обидва.",
+    "Не PID висоти. Тангаж і газ — два об’єкти керування. SPDWEIGHT — суміш: 0 висота, 2 швидкість, 1 обидва.",
   "Not a loop. In FBWA the stick asks for roll and pitch angle; throttle is still the left stick. In MANUAL the stick is the surface.":
     "Не контур. У FBWA стик просить кут крену й тангажу; газ лишається лівим стиком. У MANUAL стик і є поверхня.",
   "Outside attitude: L1 writes desired bank for the track; TECS shares height and airspeed into pitch and throttle. There is no copter PosControl (PSC_*) on a wing — that stack is QuadPlane Q_P, out of scope.":
@@ -2145,7 +2197,7 @@ export const uk: Record<string, string> = {
     "SPDWEIGHT 0 = тангаж тримає висоту; 2 = тангаж тримає швидкість (глайдер); 1 = суміш. Це не P. Спочатку pitch rate, потім TECS.",
   "Same AC_PID as roll, into elevator. Default P is about half of roll — the tail is a different surface.":
     "Той самий AC_PID, що на крені, на руль висоти. Типове P приблизно вдвічі менше за крен — хвіст інша поверхня.",
-  "Same PID, different plant": "Той самий PID, інша рослина",
+  "Same PID, different plant": "Той самий PID, інший об’єкт керування",
   "Same idea as roll, for elevator. PTCH2SRV_RLL adds pitch in a bank so the nose does not drop.":
     "Та сама ідея, що на крені, для руля висоти. PTCH2SRV_RLL додає тангаж у крені, щоб ніс не падав.",
   Scope: "графік",
@@ -2170,7 +2222,7 @@ export const uk: Record<string, string> = {
     "Повна енергія: висота й швидкість разом. Завдання тангажу й газу — не PSC_D. Вкладка Energy — межі й SPDWEIGHT.",
   Navigate: "Navigate",
   "Navigate outside: L1 and TECS. Angle and rate in the body. Airspeed is the plant.":
-    "Navigate зовні: L1 і TECS. Кут і rate в тілі. Повітряна швидкість — рослина.",
+    "Navigate зовні: L1 і TECS. Кут і rate в тілі. Повітряна швидкість — це об’єкт керування.",
   "L1 / TECS": "L1 / TECS",
   "Tune after the wing holds bank in FBWA. NAVL1_PERIOD smaller = tighter turns. TECS_SPDWEIGHT is a mix, not a P gain.":
     "Тюніть, коли крило вже тримає крен у FBWA. Менший NAVL1_PERIOD — тісніші розвороти. TECS_SPDWEIGHT — суміш, не P.",
@@ -2339,9 +2391,9 @@ export const uk: Record<string, string> = {
   "Wiring this to the roll-rate output is the convenient lie. The damper uses the measured attitude, even while the rate loop is still catching up.":
     "Підключати це до виходу roll-rate — зручна брехня. Демпфер бере виміряний attitude, навіть поки rate ще наздоганяє.",
   "RLL_RATE writes this channel. Roll (and pitch) authority scales with airspeed² around SCALING_SPEED. Same FF at two speeds is a different plant.":
-    "RLL_RATE пише цей канал. Влада крену (і тангажу) масштабується airspeed² навколо SCALING_SPEED. Той самий FF на двох швидкостях — різна рослина.",
+    "RLL_RATE пише цей канал. Влада крену (і тангажу) масштабується airspeed² навколо SCALING_SPEED. Той самий FF на двох швидкостях — різний об’єкт керування.",
   "PTCH_RATE writes this channel. Same SCALING_SPEED as aileron — not a second plant knob.":
-    "PTCH_RATE пише цей канал. Той самий SCALING_SPEED, що на елероні — не другий важіль рослини.",
+    "PTCH_RATE пише цей канал. Той самий SCALING_SPEED, що на елероні — не другий важіль керування.",
   "If the nose porpoises, the pitch rate loop is still wrong. Do not hunt a new elevator P here.":
     "Якщо ніс дельфінить — ще кривий pitch rate. Не шукайте тут нове P руля висоти.",
   "YAW2SRV writes this in the air. Separate from the nosewheel. KFF_RDDRMIX can add aileron into this channel — that is a mix, not the damper.":
@@ -2354,7 +2406,7 @@ export const uk: Record<string, string> = {
     "Якщо колесо б’ється в повітрі — GROUND_STEER_ALT зависокий. Вище цієї висоти канал мовчить.",
   "Yaw in FBWA is YAW2SRV damper. YAW2SRV_RLL reads AHRS roll (measured bank), not RLL_RATE. Ground steering is STEER2SRV, only below GROUND_STEER_ALT.":
     "Yaw у FBWA — демпфер YAW2SRV. YAW2SRV_RLL читає крен AHRS (виміряний), не RLL_RATE. Кермо на землі — STEER2SRV, лише нижче GROUND_STEER_ALT.",
-  "command · plant": "команда · рослина",
+  "command · plant": "команда · об’єкт",
   "dashed · no P I D": "пунктир · без P I D",
   "dashed · no knobs": "пунктир · без кнобів",
   "pilot override": "перехоплення стиком",
@@ -3990,6 +4042,76 @@ export const uk: Record<string, string> = {
   "Report feedback: good answer": "Надіслати відгук: добра відповідь",
   "Report feedback: bad answer": "Надіслати відгук: погана відповідь",
   "Feedback sent. Thank you.": "Відгук надіслано. Дякуємо.",
+  // Loop map: model kinds, lean, sqrt controller, stick shaping, mixer limits, plane physics.
+  "physical law": "фізичний закон",
+  "math method": "математичний метод",
+  "engineering model": "інженерна модель",
+  "heuristic": "евристика",
+  "roll + pitch": "крен + тангаж",
+  "yaw, at least HEADROOM": "рискання, не менше HEADROOM",
+  "all three scaled down": "три осі пропорційно менші",
+  "throttle shifts": "зсув газу",
+  "compass": "компас",
+  "90% in {s} s": "90% за {s} с",
+  "Lit: what gives way now, read from the outputs.": "Підсвічено те, що поступається зараз, за виходами моторів.",
+  "Throttle is raised to keep the lowest motor above zero. Yaw may be cut too: the outputs do not show it below hover.": "Газ піднято, щоб найслабший мотор не впав до нуля. Рискання теж може бути обрізане: нижче висіння виходи цього не показують.",
+  "ATC_ACC_*_MAX = 0: P alone": "ATC_ACC_*_MAX = 0: лише P",
+  "Desired rate against angle error": "Цільова кутова швидкість від похибки кута",
+  "I {v}% of IMAX · warns at 75%": "I {v}% від IMAX · попередження з 75%",
+  "Larger TC: softer. ACC and Rmax are the ceilings; they set feel, not stability.": "Більший TC — мʼякше. ACC і Rmax — стелі: вони задають відчуття, а не стійкість.",
+  "No gain here: this is Newton's second law. Thrust/weight 2:1 holds height up to 60°; ATC_ANGLE_MAX only caps the lean.": "Гейна тут немає: це другий закон Ньютона. Тяга/вага 2:1 тримає висоту до 60°; ATC_ANGLE_MAX лише обмежує нахил.",
+  "Everything asked for fits now.": "Зараз вміщується все, що просять контури.",
+  "Out of thrust: what gives first": "Бракує тяги: що поступається першим",
+  "P alone: P · e": "Лише P: P · e",
+  "Stick step and shaped target": "Сходинка стика і сформована ціль",
+  "The stick jumps. The target follows a curve the copter can fly: rate, acceleration and jerk are limited.": "Стік стрибає. Ціль іде кривою, яку апарат може виконати: швидкість, прискорення і ривок обмежено.",
+  "Throttle command to thrust": "Команда газу → тяга",
+  "Thrust and its two parts": "Тяга і дві її складові",
+  "Thrust loss check: above 90% for 1 s while descending": "Перевірка втрати тяги: понад 90% протягом 1 с при зниженні",
+  "Thrust only pushes along the frame. To speed up sideways the copter tilts, and adds throttle so it does not sink.": "Тяга штовхає лише вздовж осі рами. Щоб розігнатися вбік, апарат нахиляється і додає газу, щоб не просісти.",
+  "Waiting for ATC_INPUT_TC and ATC_ACC_*_MAX.": "Чекаємо ATC_INPUT_TC і ATC_ACC_*_MAX.",
+  "Yaw imbalance": "Дисбаланс рискання",
+  "a {a} m/s² → {th}°": "a {a} м/с² → {th}°",
+  "angle error, °": "похибка кута, °",
+  "boost": "підсилення",
+  "ceiling": "межа",
+  "firmware: √(2·a·e) far from the target": "прошивка: √(2·a·e) далеко від цілі",
+  "half command → {v}% thrust": "пів команди → {v}% тяги",
+  "hover throttle MOT_THST_HOVER {v}": "газ висіння MOT_THST_HOVER {v}",
+  "up to {deg}° (hover {h})": "до {deg}° (висіння {h})",
+  "hover {v}": "висіння {v}",
+  "m · NED · 50 Hz": "м · NED · 50 Гц",
+  "n {n}": "n {n}",
+  "n {n} ≤ {max} · bank ≤ {b}°": "n {n} ≤ {max} · крен ≤ {b}°",
+  "off · ATC_ANGLE_BOOST = 0": "вимкнено · ATC_ANGLE_BOOST = 0",
+  "scale": "масштаб",
+  "stick {c}° → target {r}°": "стік {c}° → ціль {r}°",
+  "stick: full step": "стік: повна сходинка",
+  "target the angle loop gets": "ціль, яку отримує контур кута",
+  "throttle / cos θ": "газ / cos θ",
+  "thrust": "тяга",
+  "thrust loss 90%": "втрата тяги 90%",
+  "v* = P · e near, √ far": "v* = P · e поруч, √ далеко",
+  "yaw room +{u} / −{d} (min {h})": "запас рискання +{u} / −{d} (мін. {h})",
+  "{band} · {hz} Hz": "{band} · {hz} Гц",
+  "{e}°: P ends": "{e}°: межа P",
+  "no sensor · estimate": "без датчика · оцінка",
+  "target {r}°": "ціль {r}°",
+  "lean from navigation: step": "нахил від навігації: сходинка",
+  "In {mode} the stick asks for acceleration (LOIT_ACC_MAX). Navigation turns it into a lean; TC smooths that lean.": "У {mode} стік просить прискорення (LOIT_ACC_MAX). Навігація робить з нього нахил, TC згладжує цей нахил.",
+  "In {mode} the stick does not steer roll and pitch. Navigation sets the lean; TC smooths it.": "У {mode} стік не керує креном і тангажем. Нахил задає навігація, TC його згладжує.",
+  "In {mode} the stick sets a rotation rate, not an angle. The curve is for the angle modes.": "У {mode} стік задає швидкість обертання, а не кут. Крива — для режимів з кутом.",
+  "rejects": "відкидає",
+  "doubts": "сумнів",
+  "trusts": "довіряє",
+  "{name} {v} · limit 1": "{name} {v} · межа 1",
+  "sensors → estimate": "датчики → оцінка",
+  "Actual here is the EKF estimate, not a raw sensor. The EKF checks each measurement: under 1 it is used, from 1 it is thrown out. {all}": "Факт тут — оцінка EKF, а не сирий датчик. EKF перевіряє кожен вимір: нижче 1 — бере, від 1 — відкидає. {all}",
+  "Motor: command → thrust": "Мотор: команда → тяга",
+  "{ss} / {v} → deflection × {k}": "{ss} / {v} → відхилення × {k}",
+  "{w} °/s turn": "поворот {w} °/с",
+  "× {k} throttle": "газ × {k}",
+  "Δp {dp} Pa · RATIO {r}": "Δp {dp} Па · RATIO {r}",
   // Release post files (release/news/, scripts/news.mjs): the English file name is the key.
   "news.md": "news.uk.md",
   "news.jpg": "news.uk.jpg",

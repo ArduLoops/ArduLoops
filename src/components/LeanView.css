@@ -1,0 +1,19 @@
+@layer components {
+  .lean { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: auto; padding: 4px 8px 8px; }
+  .lean-lead, .lean-note { flex: none; margin: 0; font-size: 12px; color: var(--dim); line-height: 1.4; }
+  .lean.compact .lean-lead { display: none; }
+  .lean-board { flex: none; display: flex; justify-content: center; background: var(--sunk); border-radius: 10px;
+    box-shadow: inset 0 0 0 1px var(--line); padding: 4px; }
+  .lean-svg { width: 100%; max-width: 360px; height: auto; max-height: 180px; display: block; }
+  .lean.compact .lean-svg { max-height: 120px; }
+  .lean-body { stroke: var(--ink-2); stroke-width: 4; stroke-linecap: round; }
+  .lean-motor { fill: var(--panel); stroke: var(--wool); stroke-width: 1.5; }
+  .lean-thrust { stroke: var(--cyan); stroke-width: 2.4; }
+  .lean-up { stroke: var(--ok); stroke-width: 1.4; stroke-dasharray: 4 3; }
+  .lean-side { stroke: var(--amber); stroke-width: 1.4; stroke-dasharray: 4 3; }
+  .lean-t { font-size: 10px; fill: var(--dim); }
+  .lean-t.up { fill: var(--ok); }
+  .lean-t.side { fill: var(--amber); }
+  .lean-form .frow b.off { color: var(--faint); }
+  .lean .loop-xgain { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+}

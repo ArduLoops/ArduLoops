@@ -3,6 +3,7 @@ import { paramOf } from "../components/GainRow";
 import { LoopLiveBox } from "../components/LoopPids";
 import { namedGains, SchemeKey, SchemeKnobs, loopCls, schemeHit } from "../components/SchemeKnobs";
 import { PaneHead } from "../components/Studio";
+import { ModelTag } from "../components/ModelTag";
 import { useT } from "../i18n/i18n";
 import { usePicked } from "../mav/view";
 import { NODES, steerLive } from "./cascade";
@@ -45,6 +46,7 @@ export function PlaneSteer({ embed, compact }: { embed?: boolean; compact?: bool
       )}
       <PaneHead>
         <b>{t("Ground steering · STEER2SRV")}</b>
+        <ModelTag kind="math" />
       </PaneHead>
       {compact ? null : (
         <p className="loop-lead">{t("Tracks heading on the runway. Every mode except MANUAL, only below GROUND_STEER_ALT.")}</p>

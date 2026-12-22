@@ -41,6 +41,7 @@ export function isLaterNode(node: NodeDef): boolean {
 export const NODES: NodeDef[] = [
   {
     id: "pilot",
+    model: "math",
     title: "Pilot stick",
     param: "RC / sticks",
     kind: "command",
@@ -60,10 +61,11 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "nav",
+    model: "math",
     title: "Navigation",
     param: "WP_SPD / LOIT_SPEED_MS",
     kind: "targets",
-    unit: "m · NED",
+    unit: "m · NED · 50 Hz",
     axes: "nav",
     does: "Writes where PSC should hold, and how fast to get there. WP_SPD is mission cruise; LOIT_SPEED_MS is stick speed in Loiter. Live in Loiter / PosHold / Auto / RTL — idle in Stabilize.",
     trap: "Drifting in Loiter is GPS, compass, vibe or PSC. These speeds only cap how fast it flies the path — raising them will not hold position.",
@@ -75,6 +77,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "psc_ne_pos",
+    model: "math",
     title: "NE position",
     param: "PSC_NE_POS_P",
     kind: "P",
@@ -89,6 +92,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "psc_d_pos",
+    model: "math",
     title: "D position",
     param: "PSC_D_POS_P",
     kind: "P",
@@ -104,6 +108,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "psc_ne_vel",
+    model: "math",
     title: "NE velocity",
     param: "PSC_NE_VEL_*",
     kind: "speed → lean",
@@ -126,6 +131,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "psc_d_vel",
+    model: "math",
     title: "D velocity",
     param: "PSC_D_VEL_*",
     kind: "climb → accel",
@@ -149,6 +155,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "lean",
+    model: "law",
     title: "lean angle",
     param: "ATC_ANGLE_MAX",
     kind: "geometry",
@@ -163,6 +170,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "psc_d_acc",
+    model: "math",
     title: "D acceleration",
     param: "PSC_D_ACC_*",
     kind: "accel → throttle",
@@ -187,6 +195,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "atc_ang",
+    model: "math",
     title: "angle → rate",
     param: "ATC_ANG_*_P",
     kind: "P only",
@@ -211,6 +220,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "atc_rat",
+    model: "math",
     title: "rate → torque",
     param: "ATC_RAT_RLL/PIT_*",
     kind: "rate → torque",
@@ -218,7 +228,7 @@ export const NODES: NodeDef[] = [
     unit: "°/s · body",
     axes: "rate",
     does: "The loop you actually fly: °/s error → mixer torque. Rate P is the first parameter that matters.",
-    trap: "Tune in Stabilize before Autotune. Oscillation → lower P/D, not more I. Fix gyro notch/vibe before chasing D. Yaw is separate (small I, D often 0).",
+    trap: "Tune in Stabilize before Autotune. Oscillation → lower P/D, not more I. Fix harmonic notch/vibe before chasing D. Yaw is separate (small I, D often 0).",
     live: ["des", "rate"],
     guide: true,
     gains: [
@@ -237,6 +247,7 @@ export const NODES: NodeDef[] = [
   },
   {
     id: "motors",
+    model: "math",
     title: "Motors",
     param: "AP_Motors",
     kind: "mixer",
@@ -356,9 +367,17 @@ export function nodesLiveIn(mode: string): Set<string> {
   return new Set(NODES.map((n) => n.id));
 }
 
-export function edgeLiveIn(edge: EdgeDef, mode: string, live: Set<string>): boolean {
+/**
+ * `stick`: whether the roll / pitch stick is out of its dead zone, when known. PosHold hands that axis to the pilot
+ * while the stick is deflected (PILOT_OVERRIDE) and brakes, then holds position, once it is centred (mode_poshold.cpp).
+ */
+export function edgeLiveIn(edge: EdgeDef, mode: string, live: Set<string>, stick?: boolean | null): boolean {
   const m = (mode || "").toUpperCase();
   if (m === "ALL") return true;
+  if (m === "POSHOLD" && stick != null && edge.from === "pilot") {
+    if (edge.to === "atc_ang") return stick;
+    if (edge.to === "nav") return !stick;
+  }
   if (edge.from === "pilot" && edge.to === "atc_ang") {
     return m === "STABILIZE" || m === "ALT_HOLD";
   }
@@ -379,10 +398,10 @@ export function edgeLiveIn(edge: EdgeDef, mode: string, live: Set<string>): bool
 }
 
 /** Drawn on the map. Live = solid. PosHold stick→angle is the only idle (dashed) stick path — Loiter never writes angle. */
-export function edgeShownIn(edge: EdgeDef, mode: string, live: Set<string>): boolean {
-  if (edgeLiveIn(edge, mode, live)) return true;
+export function edgeShownIn(edge: EdgeDef, mode: string, live: Set<string>, stick?: boolean | null): boolean {
+  if (edgeLiveIn(edge, mode, live, stick)) return true;
   const m = (mode || "").toUpperCase();
   if (m === "ALL") return true;
-  return m === "POSHOLD" && edge.from === "pilot" && edge.to === "atc_ang";
+  return m === "POSHOLD" && edge.from === "pilot" && (edge.to === "atc_ang" || edge.to === "nav");
 }
 

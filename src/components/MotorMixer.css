@@ -23,7 +23,7 @@
   .mm-in-name { color: var(--ink-2); }
   .mm-in.on .mm-in-name { color: var(--ink); font-weight: 650; }
   .mm-in b { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
-  .mm-track { position: relative; height: 8px; border-radius: 4px; background: var(--sunk); border: 1px solid var(--line-soft); overflow: hidden; }
+  .mm-track { position: relative; height: 8px; border-radius: 4px; background: var(--sunk); border: 1px solid var(--line-soft); }
   .mm-track.bi::after { content: ""; position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px; background: var(--line-bright); }
   .mm-track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--mm-thr); }
   .mm-roll .mm-track i { background: var(--mm-roll); }
@@ -39,7 +39,7 @@
   .mm-table td.mm-k { color: var(--dim); }
   .mm-table td.mm-k.on.pos, .mm-table td.mm-k.on.neg { color: var(--ink); font-weight: 600; }
   .mm-table td.mm-k.on { background: var(--card-dim); }
-  .mm-table th.mm-wide { width: 100%; }
+  .mm-table th.mm-wide { width: 100%; min-width: 120px; white-space: normal; }
   .mm-table .mm-n { width: 1%; font-weight: 650; color: var(--ink); }
   .mm-table .mm-out { width: 1%; white-space: nowrap; text-align: right; color: var(--ink); }
   .mm-table .mm-out em { margin-left: 4px; font-style: normal; font-size: 10px; color: var(--amber); }
@@ -55,4 +55,28 @@
   .mm-build .mm-part.mm-yaw { top: 11px; background: var(--mm-yaw); }
   .mm-build .mm-part.neg { opacity: 0.55; background-image: repeating-linear-gradient(90deg, transparent 0 2px, var(--sunk) 2px 3px); }
   .mm-build .mm-mark { top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink); border-radius: 1px; }
+}
+@layer components {
+  .mm-track em { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; }
+  .mm-track em.tk-hover { background: var(--ok); }
+  .mm-track em.tk-loss { background: var(--hot); opacity: 0.8; }
+  .mm-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-variant-numeric: tabular-nums; }
+  .mm-facts .tk-hover { color: var(--ok); }
+  .mm-facts .tk-loss { color: var(--hot-ink); }
+
+  .mm-bottom { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start; }
+  .mm-expo { flex: none; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+  .mm-expo svg { width: 170px; height: auto; display: block; background: var(--sunk); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line-soft); }
+  .mm-expo figcaption { max-width: 170px; font-size: 11px; color: var(--dim); line-height: 1.35; }
+  .mm-ax { stroke: var(--line-strong); stroke-width: 1; }
+  .mm-lin { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3; }
+  .mm-curve { fill: none; stroke: var(--wool); stroke-width: 2; }
+  .mm-dot { fill: var(--amber); stroke: var(--sunk); stroke-width: 1; }
+  .mm-tx { font-size: 9px; fill: var(--faint); }
+  .mm-steps { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 6px; }
+  .mm-steps ol { margin: 0; padding: 0; list-style: none; counter-reset: st; display: flex; flex-wrap: wrap; gap: 4px; }
+  .mm-steps li { counter-increment: st; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; color: var(--dim);
+    border: 1px solid var(--line-strong); white-space: nowrap; }
+  .mm-steps li::before { content: counter(st) " · "; color: var(--faint); }
+  .mm-steps li.on { color: var(--hot-ink); border-color: var(--hot); background: color-mix(in srgb, var(--hot) 12%, transparent); }
 }

@@ -1,0 +1,24 @@
+@layer components {
+  .mk-law { --mk: var(--ok); }
+  .mk-math { --mk: var(--pid); }
+  .mk-model { --mk: var(--amber); }
+  .mk-heuristic { --mk: var(--wool); }
+
+  .model-tag {
+    flex: none; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 500; line-height: 1.5;
+    color: var(--mk, var(--dim)); border: 1px solid color-mix(in srgb, var(--mk, var(--dim)) 55%, transparent);
+    background: color-mix(in srgb, var(--mk, var(--dim)) 10%, transparent); white-space: nowrap;
+  }
+  /* A pane head stretches its text spans; the pill keeps its own width. */
+  .plot-head > .model-tag { flex: none; }
+
+  /* On a map card: a dot in the bottom right corner, only for the kinds that are not plain maths. */
+  .cnode .mdot {
+    position: absolute; right: 6px; bottom: 6px; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--mk, var(--dim)); pointer-events: none;
+  }
+  .cnode.dense .mdot { right: 3px; bottom: 3px; width: 5px; height: 5px; }
+  .cmap-key .k-model::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--mk, var(--dim));
+  }
+}

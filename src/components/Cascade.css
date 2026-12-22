@@ -122,10 +122,10 @@
   .cband.sel.inner { background: rgba(79, 195, 247, 0.16); }
   .cband:focus,
   .cband:focus-visible { outline: none; box-shadow: none; }
-  .cmap-key { flex: none; display: flex; gap: 14px; padding: 0 4px;
+  .cmap-key { flex: none; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0 4px;
     font-size: 10px; color: var(--dim); letter-spacing: 0.02em; }
   .cmap-bar { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 4px; }
-  .cmap-bar .cmap-key { padding: 0; min-width: 0; }
+  .cmap-bar .cmap-key { flex: 1 1 auto; padding: 0; min-width: 0; }
   .cmap-bar .map-sw { margin-left: auto; font-size: 11px; font-weight: 500; }
   .cmap-key span { display: inline-flex; align-items: center; gap: 6px; }
   .cmap-key .k-tune::before,

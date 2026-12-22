@@ -3,6 +3,7 @@ import { paramOf } from "../components/GainRow";
 import { LoopLiveBox } from "../components/LoopPids";
 import { namedGains, SchemeKey, SchemeKnobs, loopCls, schemeHit } from "../components/SchemeKnobs";
 import { PaneHead } from "../components/Studio";
+import { ModelTag } from "../components/ModelTag";
 import { useT } from "../i18n/i18n";
 import { type Axis } from "../mav/axis";
 import { usePicked } from "../mav/view";
@@ -44,6 +45,7 @@ export function PlaneRate({ axis, embed, compact }: { axis: Axis; embed?: boolea
       ) : null}
       <PaneHead>
         <b>{t("Yaw damper · rudder")}</b>
+        <ModelTag kind="math" />
       </PaneHead>
       {compact ? null : (
         <p className="loop-lead">{t("DAMP resists yaw rate; RLL coordinates from AHRS bank. Live in FBWA and the nav modes.")}</p>

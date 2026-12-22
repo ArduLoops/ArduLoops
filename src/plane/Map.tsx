@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cardMarks, hasKnobs } from "../lib/gains";
-import { edgeRoute, fitScale, preferredLayoutWidth } from "../lib/layout";
+import { ModelKey, markedKind } from "../components/ModelTag";
+import { edgeRoute, fitScale, mapObstacles, placeEdgeLabels, preferredLayoutWidth } from "../lib/layout";
 import { t, useT } from "../i18n/i18n";
 import { axisTar, axisView, type Axis } from "../mav/axis";
 import { usePicked } from "../mav/view";
@@ -203,44 +204,67 @@ export function PlaneMap({
                   {t("boundary · bank becomes desired angle")}
                 </text>
               ) : null}
-              {EDGES.map((e) => {
-                const a = boxById.get(e.from);
-                const b = boxById.get(e.to);
-                if (!a || !b) return null;
-                const r = edgeRoute(a, b);
-                const on = edgeLiveIn(e, modeKey, live);
-                const io = !!node && (e.from === sel || e.to === sel);
-                const bandHit = !!band && (nodeBand(e.from) === band || nodeBand(e.to) === band);
-                const hot = on && (node ? io : band ? bandHit : true);
-                const label = hot && (!!node || !!band);
-                return (
-                  <g key={`${e.from}-${e.to}-${e.label}`}>
-                    <path
-                      d={r.d}
-                      fill="none"
-                      stroke={hot ? (node || band ? "#4fc3f7" : "#8b98a8") : on ? "#3a4650" : "#2a333c"}
-                      strokeWidth={hot ? (node || band ? 2.2 : 1.8) : 1.2}
-                      strokeDasharray={on ? undefined : "4 4"}
-                      opacity={hot ? 1 : on ? 0.28 : node || band ? 0.12 : 0.45}
-                      markerEnd={hot ? (node || band ? "url(#parrHot)" : "url(#parr)") : undefined}
-                    />
-                    {label ? (
-                      <text
-                        x={r.lx}
-                        y={r.ly}
-                        textAnchor="middle"
-                        fill={node || band ? "#4fc3f7" : "#8b98a8"}
-                        fontSize="10"
-                        stroke="#0c0e11"
-                        strokeWidth="3"
-                        paintOrder="stroke"
-                      >
-                        {t(e.label)}
-                      </text>
-                    ) : null}
-                  </g>
+              {(() => {
+                const vis = EDGES.flatMap((e) => {
+                  const a = boxById.get(e.from);
+                  const b = boxById.get(e.to);
+                  if (!a || !b) return [];
+                  const on = edgeLiveIn(e, modeKey, live);
+                  const io = !!node && (e.from === sel || e.to === sel);
+                  const bandHit = !!band && (nodeBand(e.from) === band || nodeBand(e.to) === band);
+                  const hot = on && (node ? io : band ? bandHit : true);
+                  const label = hot && (!!node || !!band);
+                  return [{ e, a, b, r: edgeRoute(a, b), on, hot, label, key: `${e.from}-${e.to}-${e.label}` }];
+                });
+                const seen = new Set<string>();
+                const reqs = vis.flatMap((v) => {
+                  const text = t(v.e.label);
+                  if (!v.label || seen.has(`${v.e.from}|${text}`)) return [];
+                  seen.add(`${v.e.from}|${text}`);
+                  return [{ key: v.key, text, a: v.a, b: v.b }];
+                });
+                const at = placeEdgeLabels(
+                  reqs,
+                  layout.nodes,
+                  mapObstacles(layout, (l) => t(l), t("boundary · bank becomes desired angle")),
+                  { w: layout.width, h: layout.height },
                 );
-              })}
+                const sel2 = !!node || !!band;
+                return (
+                  <>
+                    {vis.map((v) => (
+                      <path
+                        key={v.key}
+                        d={v.r.d}
+                        fill="none"
+                        stroke={v.hot ? (sel2 ? "#4fc3f7" : "#8b98a8") : v.on ? "#3a4650" : "#2a333c"}
+                        strokeWidth={v.hot ? (sel2 ? 2.2 : 1.8) : 1.2}
+                        strokeDasharray={v.on ? undefined : "4 4"}
+                        opacity={v.hot ? 1 : v.on ? 0.28 : sel2 ? 0.12 : 0.45}
+                        markerEnd={v.hot ? (sel2 ? "url(#parrHot)" : "url(#parr)") : undefined}
+                      />
+                    ))}
+                    {reqs.map((q) => {
+                      const p = at.get(q.key);
+                      return p ? (
+                        <text
+                          key={q.key}
+                          x={p.x}
+                          y={p.y}
+                          textAnchor="middle"
+                          fill="#4fc3f7"
+                          fontSize="10"
+                          stroke="#0c0e11"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                        >
+                          {q.text}
+                        </text>
+                      ) : null;
+                    })}
+                  </>
+                );
+              })()}
             </svg>
             {layout.groups.map((g) => (
               <button
@@ -298,6 +322,7 @@ export function PlaneMap({
                     </span>
                   ) : null}
                   <span className="t">{t(n.title)}</span>
+                  {markedKind(n.model) ? <span className={`mdot mk-${n.model}`} aria-hidden="true" /> : null}
                   <CardReadout node={n} on={on} />
                 </button>
               );
@@ -311,6 +336,7 @@ export function PlaneMap({
           <span className="k-tune">{t("tune · FBWA first")}</span>
           <span className="k-later">{t("sometimes · after rate")}</span>
           <span className="k-struct">{t("dashed · no knobs")}</span>
+          <ModelKey kinds={NODES.flatMap((n) => (n.model ? [n.model] : []))} />
         </div>
           <button
             type="button"

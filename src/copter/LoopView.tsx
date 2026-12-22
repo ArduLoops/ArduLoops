@@ -1,5 +1,7 @@
 import { Loop } from "../components/Loop";
 import { MotorMixer } from "../components/MotorMixer";
+import { LeanView } from "../components/LeanView";
+import { StickShaping } from "../components/StickShaping";
 import type { Axis } from "../mav/axis";
 
 function resolve(sel: string | null, axis: Axis): string {
@@ -35,6 +37,9 @@ export function CopterLoopView({
 }) {
   // The Motors card opens the mixer, not a loop: what the motors get, not how a PID makes it.
   if (sel === "motors") return <MotorMixer axis={axis} compact={compact} />;
+  // Lean is a law, not a loop; the stick on roll and pitch is the command shaper.
+  if (sel === "lean") return <LeanView axis={axis} compact={compact} />;
+  if (sel === "pilot" && (axis === "roll" || axis === "pitch")) return <StickShaping axis={axis} compact={compact} />;
   const id = resolve(sel, axis);
   const loopAxis: Axis = id.startsWith("psc_d") ? "d" : id.startsWith("psc_ne") ? (axis === "d" || axis === "yaw" ? "roll" : axis) : axis === "d" ? "roll" : axis;
   return <Loop sel={PID.has(id) ? id : "atc_rat"} axis={loopAxis} compact={compact} />;

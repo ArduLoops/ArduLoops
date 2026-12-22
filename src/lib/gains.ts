@@ -27,8 +27,23 @@ export type AxisFocus =
   | "steer"
   | "aspd";
 
+/**
+ * What kind of rule a block is: a physical law (nothing to fit), a mathematical method (exact maths, tuned by
+ * gains), an engineering model (physics simplified with a fitted parameter) or a heuristic (thresholds and timers).
+ */
+export type ModelKind = "law" | "math" | "model" | "heuristic";
+
+export const MODEL_LABEL: Record<ModelKind, string> = {
+  law: "physical law",
+  math: "math method",
+  model: "engineering model",
+  heuristic: "heuristic",
+};
+
 export type NodeDef = {
   id: string;
+  /** The kind of rule this block runs. Unset for a command or a channel. */
+  model?: ModelKind;
   title: string;
   param: string;
   kind: string;

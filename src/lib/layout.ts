@@ -178,3 +178,73 @@ export function edgeRoute(a: NodeBox, b: NodeBox): EdgeRoute {
   const ly = p.kind === "h" ? p.y1 - 8 : (p.y1 + p.y2) / 2 - 6;
   return { d: edgePath(p.x1, p.y1, p.x2, p.y2, p.kind), lx, ly };
 }
+
+export type Rect = { x: number; y: number; w: number; h: number };
+export type EdgeLabelReq = { key: string; text: string; a: NodeBox; b: NodeBox };
+
+/** Rough box of a centred SVG text line, from its baseline point. */
+export function labelRect(x: number, y: number, text: string, fontSize = 10): Rect {
+  const w = text.length * fontSize * 0.58 + 6;
+  return { x: x - w / 2, y: y - fontSize, w, h: fontSize + 3 };
+}
+
+function hits(r: Rect, o: Rect): boolean {
+  return r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h;
+}
+
+/**
+ * Edge labels that keep off the cards, the given obstacles and each other. Each label tries its default spot, then
+ * spots above and below its line, then along the line; it takes the first free one, or the default when none is.
+ */
+export function placeEdgeLabels(
+  reqs: EdgeLabelReq[],
+  boxes: NodeBox[],
+  obstacles: Rect[],
+  bounds: { w: number; h: number },
+  fontSize = 10,
+): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>();
+  const taken: Rect[] = [...obstacles];
+  for (const q of reqs) {
+    const p = edgePorts(q.a, q.b);
+    const r = edgeRoute(q.a, q.b);
+    const cands: Array<[number, number]> = [[r.lx, r.ly]];
+    if (p.kind === "h") {
+      const mx = (p.x1 + p.x2) / 2;
+      cands.push([mx, Math.min(q.a.y, q.b.y) - 4], [mx, Math.max(q.a.y + q.a.h, q.b.y + q.b.h) + fontSize + 3]);
+    }
+    for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+      const x = p.x1 + (p.x2 - p.x1) * f;
+      const y = p.y1 + (p.y2 - p.y1) * f;
+      cands.push([x, y - 6], [x, y + fontSize + 6]);
+    }
+    let pick: { x: number; y: number } | null = null;
+    for (const [cx, cy] of cands) {
+      const w0 = labelRect(0, 0, q.text, fontSize).w;
+      const x = Math.max(w0 / 2 + 2, Math.min(bounds.w - w0 / 2 - 2, cx));
+      const rect = labelRect(x, cy, q.text, fontSize);
+      if (rect.y < 0 || rect.y + rect.h > bounds.h) continue;
+      if (boxes.some((b) => hits(rect, { x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 }))) continue;
+      if (taken.some((o) => hits(rect, o))) continue;
+      pick = { x, y: cy };
+      break;
+    }
+    const at = pick ?? { x: r.lx, y: r.ly };
+    taken.push(labelRect(at.x, at.y, q.text, fontSize));
+    out.set(q.key, at);
+  }
+  return out;
+}
+
+/** What edge labels must not cover on a loop map: the row names and the boundary caption. */
+export function mapObstacles(layout: CascadeLayout, rankText: (label: string) => string, cutText: string | null): Rect[] {
+  const out: Rect[] = layout.ranks.map((r) => {
+    const w = labelRect(0, 0, rankText(r.label)).w;
+    return labelRect(r.x + 30 + w / 2, r.y + 16, rankText(r.label));
+  });
+  if (layout.cutY != null && cutText) {
+    const cx = (layout.ranks[0]?.x ?? 0) + (layout.ranks[0]?.w ?? layout.width) / 2;
+    out.push(labelRect(cx, layout.cutY + 4, cutText));
+  }
+  return out;
+}

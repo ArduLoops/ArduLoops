@@ -14,6 +14,10 @@ import { PaneHead } from "./Studio";
 import { FilterView } from "./FilterView";
 import { GainPresets } from "./GainPresets";
 import type { FilterSpec } from "../lib/filters";
+import { planeAngleGain, sqrtController } from "../lib/controlMath";
+import { ModelTag } from "./ModelTag";
+import { SqrtCurve, SqrtPBlock, angleSqrtLimits } from "./SqrtCurve";
+import { EkfBlock, YawImbalance } from "./LoopChecks";
 
 const COL = {
   ink: "#e8eef4",
@@ -221,6 +225,17 @@ function notchOf(s: Sample): { on: boolean; ready: boolean; freq: string; bw: st
 
 type FormRow = { name: string; tex: string; live: string; extra?: boolean };
 
+/** Plane::calc_speed_scaler: surfaces move less as airspeed grows, clamped to the firmware's limits. */
+function speedScaler(s: Sample): string {
+  const ss = paramOf(s, "SCALING_SPEED");
+  const v = s.aspd;
+  if (ss == null || v == null || !(v > 0.5)) return "—";
+  const min = paramOf(s, "AIRSPEED_MIN") ?? paramOf(s, "ARSPD_FBW_MIN") ?? 9;
+  const max = paramOf(s, "AIRSPEED_MAX") ?? paramOf(s, "ARSPD_FBW_MAX") ?? 22;
+  const k = Math.max(Math.min(0.5, ss / (2 * max)), Math.min(Math.max(2, ss / (0.7 * Math.max(min, 5))), ss / v));
+  return t("{ss} / {v} → deflection × {k}", { ss: fmt(ss, 0), v: fmt(v, 1), k: fmt(k, 2) });
+}
+
 /** How a tracking notch moves (AP_Vehicle::update_dynamic_notch); undefined when it is fixed. */
 function notchTrack(s: Sample): { src: "throttle" | "RPM" | "ESC" | "FFT"; lo: number; hi?: number } | undefined {
   const freq = paramOf(s, "INS_HNTCH_FREQ");
@@ -254,7 +269,24 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
       Kp?.v != null && err != null && !Number.isNaN(err)
         ? `${Kp.text} × ${eLive} = ${fmt(Kp.v * err, 2)} ${w.unit === "°" ? t("°/s") : w.outUnit ?? w.unit}`
         : "—";
-    rows.push({ name: "P", tex: "ω* = P · e", live: prod });
+    if (node.id === "atc_ang") {
+      // AC_AttitudeControl: sqrt_controller, linear P near the target and √(2·a·e) beyond lim / P².
+      const { p, a } = angleSqrtLimits(s.params ?? {}, axis);
+      const live =
+        p != null && err != null && !Number.isNaN(err)
+          ? `${fmt(sqrtController(err, p, a), 1)} ${t("°/s")}`
+          : "—";
+      rows.push({ name: "P", tex: a > 0 ? "ω* = sqrt(e, P, a)" : "ω* = P · e", live });
+    } else if (node.id === "rll_ang" || node.id === "ptch_ang") {
+      const { p, a, fromTc } = planeAngleGain(s.params ?? {}, node.id);
+      const live =
+        p != null && err != null && !Number.isNaN(err)
+          ? `${fromTc ? `P = 1 / TC = ${fmt(p, 1)}` : `P = ${fmt(p, 1)}`} → ${fmt(sqrtController(err, p, a), 2)} ${t("°/s")}`
+          : "—";
+      rows.push({ name: "P", tex: a > 0 ? "ω* = sqrt(e, P, a)" : "ω* = P · e", live });
+    } else {
+      rows.push({ name: "P", tex: node.id.startsWith("psc_") ? t("v* = P · e near, √ far") : "ω* = P · e", live: prod });
+    }
     if (extend) rows.push({ name: "HNTCH", tex: t("gyro IMU"), live: notchOf(s).live, extra: true });
     return rows;
   }
@@ -287,6 +319,7 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
       live: w.dTerm != null ? `${fmt(w.dTerm, 4)}${mix}` : `${Kd?.text ?? "Kd"} · de/dt`,
     });
   }
+  if (node.id === "rll_rate" || node.id === "ptch_rate") rows.push({ name: t("scale"), tex: "SCALING_SPEED / V", live: speedScaler(s) });
   if (terms.length > 1) {
     const ff = extraOf(node, "FF", s, axis);
     const ffLead = node.gains.some((g) => g.label === "FF");
@@ -558,10 +591,12 @@ export function Loop({
     : extend
       ? extras.length
         ? t("Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.")
-        : t("This stage is P only. Gyro notch is still on the IMU return.")
+        : t("This stage is P only. Harmonic notch is still on the IMU return.")
       : t("This is a simplification of AC_PID / AC_P. Firmware also has target and D filters (FLTT / FLTE / FLTD), integrator ceiling IMAX and slew limits (SMAX). On the wing, FF · r is added.");
 
   const hit = (id: string) => schemeHit(id, pick, setPick);
+  // Rate loops read the gyro; angle and position loops read the EKF's estimate.
+  const ekfFed = node.id === "atc_ang" || node.id === "rll_ang" || node.id === "ptch_ang" || node.id.startsWith("psc_");
   const extraGain = (label: string) => extras.find((x) => x.label === label);
   const knobGains = (() => {
     if (pick === "I") return extraGain("IMAX") ? [extraGain("IMAX")!] : [];
@@ -606,7 +641,7 @@ export function Loop({
                     fs: 1000,
                     track: notchTrack(s),
                   },
-                  title: `${t("gyro notch")} · INS_HNTCH`,
+                  title: `${t("harmonic notch")} · INS_HNTCH`,
                 }
               : null;
 
@@ -621,6 +656,7 @@ export function Loop({
       ) : null}
       <PaneHead>
         <b>{t(node.title)}</b>
+        <ModelTag kind={node.model} />
         <button
           type="button"
           className={extend ? "map-sw on hot" : "map-sw"}
@@ -685,7 +721,7 @@ export function Loop({
                 w={120}
                 h={44}
                 kind="notch"
-                label={t("gyro notch")}
+                label={t("harmonic notch")}
                 value={notch.ready ? (notch.on ? notch.freq : "off") : "—"}
                 off={!notch.on}
                 {...hit("notch")}
@@ -701,9 +737,10 @@ export function Loop({
                 off={glpf != null && glpf <= 0}
                 {...hit("glpf")}
               />
-              <text x={(L.sumC + L.glpf) / 2} y="298" textAnchor="middle" fill={COL.cyan} fontSize="11" fontWeight="650">
+              <text x={((ekfFed ? 360 : L.glpf) + L.sumC) / 2} y="298" textAnchor="middle" fill={COL.cyan} fontSize="11" fontWeight="650">
                 {t("feedback")}
               </text>
+              {ekfFed ? <EkfBlock x={360} y={282} w={140} h={44} /> : null}
             </>
           ) : (
             <>
@@ -714,9 +751,10 @@ export function Loop({
                 strokeWidth="1.8"
                 markerEnd="url(#loopArrC)"
               />
-              <text x="470" y="320" textAnchor="middle" fill={COL.cyan} fontSize="11" fontWeight="650">
+              <text x={ekfFed ? 340 : 470} y="320" textAnchor="middle" fill={COL.cyan} fontSize="11" fontWeight="650">
                 {t("feedback — that is why it is a loop")}
               </text>
+              {ekfFed ? <EkfBlock x={560} y={282} w={150} h={44} /> : null}
             </>
           )}
 
@@ -790,8 +828,12 @@ export function Loop({
 
           {(["P", "I", "D"] as const).map((letter, i) => {
             const g = gainOf(node, letter, s, axis);
-            const extra = extend && letter === "I" && imax ? `IMAX ${imax.text}` : g?.text ?? null;
+            const angleP = letter === "P" && (node.id === "rll_ang" || node.id === "ptch_ang") ? planeAngleGain(s.params ?? {}, node.id).p : null;
+            const extra = extend && letter === "I" && imax ? `IMAX ${imax.text}` : angleP != null ? fmt(angleP, 1) : g?.text ?? null;
             const extraHot = extend && letter === "I" && !!imax;
+            if (letter === "P" && node.id === "atc_ang") {
+              return <SqrtPBlock key="P" axis={axis} params={params} x={L.pid} y={8} w={170} h={84} {...hit("P")} />;
+            }
             return (
               <LoopPidBlock
                 key={letter}
@@ -911,6 +953,11 @@ export function Loop({
           </text>
         </svg>
       </div>
+      {pick === "P" && node.id === "atc_ang" && !compact ? (
+        <div className="loop-sqrt" onClick={(e) => e.stopPropagation()}>
+          <SqrtCurve axis={axis} params={params} />
+        </div>
+      ) : null}
       {filterPick ? (
         <div className="loop-filter" onClick={(e) => e.stopPropagation()}>
           <FilterView spec={filterPick.spec} title={filterPick.title} accent={FILT} />
@@ -927,6 +974,7 @@ export function Loop({
       </div>
       {!compact ? (
       <div className="loop-rest">
+      {node.id === "atc_rat" && axis === "yaw" ? <YawImbalance /> : null}
       <div className="loop-legend">
         <span>
           <i className={w.refColor === COL.white ? "w" : w.refColor === COL.cyan ? "c" : "a"} />

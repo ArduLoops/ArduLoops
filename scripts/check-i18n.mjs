@@ -53,6 +53,8 @@ for (const rel of ["cascade.ts", "mav/axis.ts", "plane/cascade.ts"]) {
   const re = /(?:title|hint):\s*"((?:\\.|[^"\\])*)"/g;
   let m;
   while ((m = re.exec(src))) used.add(m[1]);
+  // The pane helpers take the hint as an argument: every sentence in the file is one.
+  for (const h of src.matchAll(/"((?:\\.|[^"\\\n])* (?:\\.|[^"\\\n])*\.)"/g)) used.add(h[1]);
 }
 {
   const src = readFileSync(join(root, "mav/sim.ts"), "utf8");

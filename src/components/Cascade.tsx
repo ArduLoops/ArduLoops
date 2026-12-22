@@ -18,8 +18,9 @@ import {
   type Band,
   type NodeDef,
 } from "../cascade";
-import { fitScale, preferredLayoutWidth } from "../lib/layout";
+import { fitScale, mapObstacles, placeEdgeLabels, preferredLayoutWidth } from "../lib/layout";
 import { FrameGuide } from "./FrameGuide";
+import { ModelKey, markedKind } from "./ModelTag";
 import { t, useT } from "../i18n/i18n";
 import { axisTar, axisView, type Axis } from "../mav/axis";
 import { usePicked } from "../mav/view";
@@ -79,6 +80,14 @@ export function Cascade({
     (s) => ({ ok: s.ok, mode: s.mode }),
     (a, b) => a.ok === b.ok && a.mode === b.mode,
   );
+  // PosControl and Attitude both run in the fast loop, every SCHED_LOOP_RATE cycle (ArduCopter/Copter.cpp).
+  const loopHz = usePicked((s) => s.params?.SCHED_LOOP_RATE ?? null);
+  // PosHold gives an axis to the pilot while its stick is out of the dead zone; roll and pitch switch on their own.
+  const stick = usePicked((s) => {
+    if (!s.ok || (s.mode || "").toUpperCase() !== "POSHOLD") return null;
+    const out = (a: Axis) => Math.abs(axisView(s, a).cmd) > 0.5;
+    return axis === "roll" || axis === "pitch" ? out(axis) : out("roll") || out("pitch");
+  });
   const wrapRef = useRef<HTMLDivElement>(null);
   const prefW = useMemo(() => preferredLayoutWidth(LAYERS), []);
   const [box, setBox] = useState({ w: 0, h: 0 });
@@ -98,7 +107,7 @@ export function Cascade({
   if (sel) {
     neighbors.add(sel);
     for (const e of EDGES) {
-      if (!edgeShownIn(e, modeKey, closed)) continue;
+      if (!edgeShownIn(e, modeKey, closed, stick)) continue;
       if (e.from === sel) neighbors.add(e.to);
       if (e.to === sel) neighbors.add(e.from);
     }
@@ -165,7 +174,7 @@ export function Cascade({
                       dominantBaseline="middle"
                       transform={`rotate(-90 ${cx} ${cy})`}
                     >
-                      {t(g.label)}
+                      {loopHz ? t("{band} · {hz} Hz", { band: t(g.label), hz: Math.round(loopHz) }) : t(g.label)}
                     </text>
                   </g>
                 );
@@ -189,44 +198,64 @@ export function Cascade({
                   {t("boundary · lean becomes desired angle")}
                 </text>
               ) : null}
-              {EDGES.map((e) => {
-                const a = boxById.get(e.from);
-                const b = boxById.get(e.to);
-                if (!a || !b) return null;
-                if (!edgeShownIn(e, modeKey, closed)) return null;
-                const r = edgeRoute(a, b);
-                const on = link.ok && edgeLiveIn(e, modeKey, closed);
-                const connected = !band && sel != null && (e.from === sel || e.to === sel);
-                const bandEdge = !!band && (nodeBand(e.from) === band || nodeBand(e.to) === band);
-                const hot = connected;
-                return (
-                  <g key={`${e.from}-${e.to}-${e.label}`}>
-                    <path
-                      d={r.d}
-                      fill="none"
-                      stroke={hot ? "#4fc3f7" : on ? "#6b7884" : "#2a333c"}
-                      strokeWidth={hot ? 2.2 : 1.2}
-                      strokeDasharray={on ? undefined : "4 4"}
-                      opacity={sel && !hot && !bandEdge ? 0.22 : 1}
-                      markerEnd={hot ? "url(#arrHot)" : on ? "url(#arr)" : undefined}
-                    />
-                    {hot ? (
-                      <text
-                        x={r.lx}
-                        y={r.ly}
-                        textAnchor="middle"
-                        fill="#4fc3f7"
-                        fontSize="10"
-                        stroke="#0c0e11"
-                        strokeWidth="3"
-                        paintOrder="stroke"
-                      >
-                        {t(e.label)}
-                      </text>
-                    ) : null}
-                  </g>
+              {(() => {
+                const vis = EDGES.flatMap((e) => {
+                  const a = boxById.get(e.from);
+                  const b = boxById.get(e.to);
+                  if (!a || !b || !edgeShownIn(e, modeKey, closed, stick)) return [];
+                  const on = link.ok && edgeLiveIn(e, modeKey, closed, stick);
+                  const hot = !band && sel != null && (e.from === sel || e.to === sel);
+                  const bandEdge = !!band && (nodeBand(e.from) === band || nodeBand(e.to) === band);
+                  return [{ e, a, b, r: edgeRoute(a, b), on, hot, bandEdge, key: `${e.from}-${e.to}-${e.label}` }];
+                });
+                const seen = new Set<string>();
+                const reqs = vis.flatMap((v) => {
+                  const text = t(v.e.label);
+                  if (!v.hot || seen.has(`${v.e.from}|${text}`)) return [];
+                  seen.add(`${v.e.from}|${text}`);
+                  return [{ key: v.key, text, a: v.a, b: v.b }];
+                });
+                const at = placeEdgeLabels(
+                  reqs,
+                  layout.nodes,
+                  mapObstacles(layout, (l) => t(l), t("boundary · lean becomes desired angle")),
+                  { w: layout.width, h: layout.height },
                 );
-              })}
+                return (
+                  <>
+                    {vis.map((v) => (
+                      <path
+                        key={v.key}
+                        d={v.r.d}
+                        fill="none"
+                        stroke={v.hot ? "#4fc3f7" : v.on ? "#6b7884" : "#2a333c"}
+                        strokeWidth={v.hot ? 2.2 : 1.2}
+                        strokeDasharray={v.on ? undefined : "4 4"}
+                        opacity={sel && !v.hot && !v.bandEdge ? 0.22 : 1}
+                        markerEnd={v.hot ? "url(#arrHot)" : v.on ? "url(#arr)" : undefined}
+                      />
+                    ))}
+                    {reqs.map((q) => {
+                      const p = at.get(q.key);
+                      return p ? (
+                        <text
+                          key={q.key}
+                          x={p.x}
+                          y={p.y}
+                          textAnchor="middle"
+                          fill="#4fc3f7"
+                          fontSize="10"
+                          stroke="#0c0e11"
+                          strokeWidth="3"
+                          paintOrder="stroke"
+                        >
+                          {q.text}
+                        </text>
+                      ) : null;
+                    })}
+                  </>
+                );
+              })()}
             </svg>
             {layout.groups.map((g) => (
               <button
@@ -284,6 +313,7 @@ export function Cascade({
                     </span>
                   ) : null}
                   <span className="t">{t(n.title)}</span>
+                  {markedKind(n.model) ? <span className={`mdot mk-${n.model}`} aria-hidden="true" /> : null}
                   <CardReadout node={n} axis={axis} on={on} />
                 </button>
               );
@@ -297,6 +327,7 @@ export function Cascade({
           <span className="k-tune">{t("tune · manuals")}</span>
           <span className="k-later">{t("sometimes · Loiter")}</span>
           {NODES.some((n) => !hasKnobs(n)) ? <span className="k-struct">{t("dashed · no knobs")}</span> : null}
+          <ModelKey kinds={NODES.flatMap((n) => (n.model ? [n.model] : []))} />
         </div>
           <button
             type="button"

@@ -9,11 +9,12 @@ const W = 560;
 const H = 150;
 const BODE = { x: 34, y: 14, w: 230, h: 104 };
 const TIME = { x: 300, y: 14, w: 250, h: 104 };
-const F_MIN = 1;
 const F_MAX = 300;
 const DB_MIN = -40;
 
-const fx = (f: number) => BODE.x + (Math.log10(f / F_MIN) / Math.log10(F_MAX / F_MIN)) * BODE.w;
+// Linear, as in ArduPilot's Filter Review: on a log axis 1–30 Hz, where a gyro filter does nothing,
+// took more than half of the plot, and the notches were squeezed at its right edge.
+const fx = (f: number) => BODE.x + (f / F_MAX) * BODE.w;
 const dy = (db: number) => BODE.y + (Math.max(DB_MIN, Math.min(0, db)) / DB_MIN) * BODE.h;
 
 /** Where the cut starts: the cutoff of a low-pass, the centre of a notch. */
@@ -26,10 +27,10 @@ export function FilterView({ spec, title, accent }: { spec: FilterSpec; title: s
   // NaN: the value is not read yet (no link). 0: the filter is off.
   const unknown = Number.isNaN(spec.hz);
   const off = unknown || !(spec.hz > 0) || (spec.kind === "notch" && spec.harmonics === 0);
-  // Magnitude curve on a log axis. A notch dip is narrower than the grid step, so each centre is
+  // Magnitude curve. A notch dip is narrower than the grid step, so each centre is
   // added as its own point: otherwise the drawn dip is shallower than the real one.
   const fr: number[] = [];
-  for (let i = 0; i <= 240; i++) fr.push(F_MIN * (F_MAX / F_MIN) ** (i / 240));
+  for (let i = 0; i <= 240; i++) fr.push((F_MAX * i) / 240);
   if (!off) fr.push(...centres(spec).filter((c) => c <= F_MAX));
   const pts = fr
     .filter((f) => f < spec.fs / 2)
@@ -94,7 +95,7 @@ export function FilterView({ spec, title, accent }: { spec: FilterSpec; title: s
             </text>
           </g>
         ))}
-        {[1, 10, 100].map((f) => (
+        {[0, 100, 200].map((f) => (
           <text key={f} x={fx(f)} y={BODE.y + BODE.h + 13} className="tick" textAnchor="middle">
             {f}
           </text>
@@ -107,7 +108,7 @@ export function FilterView({ spec, title, accent }: { spec: FilterSpec; title: s
         {m && !off ? (
           <g>
             <line x1={fx(m)} x2={fx(m)} y1={BODE.y} y2={BODE.y + BODE.h} className="mark" />
-            <text x={fx(m) + 4} y={BODE.y + 10} className="mark-t">
+            <text x={fx(m) - 3} y={BODE.y - 4} className="mark-t">
               {track?.src === "throttle" ? t("{hz} Hz at hover", { hz: Math.round(m) }) : `${Math.round(m)} Hz`}
             </text>
           </g>
