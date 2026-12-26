@@ -30,6 +30,7 @@ mod sitl_wasm;
 mod tlog;
 mod udp;
 mod update;
+mod video;
 
 pub fn migrate_force(on: bool) {
     migrate::force_latest(on);

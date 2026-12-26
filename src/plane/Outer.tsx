@@ -6,9 +6,12 @@ import { PaneHead } from "../components/Studio";
 import { t, useT } from "../i18n/i18n";
 import { ModelTag } from "../components/ModelTag";
 import { isPaused } from "../mav/store";
-import { usePicked } from "../mav/view";
+import { usePicked, useVehicle, useViewSample, viewBuffer } from "../mav/view";
 import type { Sample } from "../mav/types";
 import { NODES, nodesLiveIn } from "./cascade";
+import { EnergyScene } from "./EnergyScene";
+import { L1Scene } from "./L1Scene";
+import { l1Accel, l1Now } from "./l1";
 import type { Gain } from "../lib/gains";
 
 const COL = {
@@ -74,7 +77,7 @@ function l1Doc(t: Phrase, pick: string | null): string[] {
   switch (pick) {
     case "xtrack":
       return [
-        t("Cross-track error to the line. L1 uses it with Nu (the angle to the L1 point). This MAVLink sample does not carry the error itself — you see the bank that came out."),
+        t("Cross-track error to the line. L1 uses it with Nu (the angle to the L1 point). Metres to the side of the line, from NAV_CONTROLLER_OUTPUT."),
       ];
     case "gspd":
       return [
@@ -82,7 +85,7 @@ function l1Doc(t: Phrase, pick: string | null): string[] {
       ];
     case "nu":
       return [
-        t("Nu is the angle from the velocity vector to the L1 point. Lateral acceleration is K · V² / L1 · sin(Nu). Not on this MAVLink sample."),
+        t("Nu is the angle from the velocity vector to the L1 point. Lateral acceleration is K · V² / L1 · sin(Nu). Here it is nav_bearing less the ground course. On a loiter circle L1 holds the radius by another law, without Nu."),
       ];
     case "l1":
       return [
@@ -98,7 +101,7 @@ function l1Doc(t: Phrase, pick: string | null): string[] {
       ];
     case "ay":
       return [
-        t("Demanded lateral acceleration a = K · V² / L1 · sin(Nu). Bank is atan(a/g). This sample does not carry a_y; nav_roll is what we see."),
+        t("Demanded lateral acceleration a = K · V² / L1 · sin(Nu). Bank is atan(a/g). Calculated here from Nu and groundspeed; on a loiter circle, back from nav_roll."),
       ];
     case "bank":
       return [
@@ -261,32 +264,6 @@ function stallText(p: Sample): string {
   return t("n {n} ≤ {max} · bank ≤ {b}°", { n: fmt(n, 2), max: fmt(nMax, 1), b: Math.round(Math.max(25, bank)) });
 }
 
-function SkeFill({ x, y, h, maxW }: { x: number; y: number; h: number; maxW: number }) {
-  const width = usePicked((s) => Math.max(4, maxW * energyFrac(skeOf(s.aspd), 350) - 2));
-  return <rect x={x + 2} y={y + 2} width={width} height={h - 4} rx="2" fill={COL.cyan} opacity="0.55" stroke="none" />;
-}
-
-function L1Plane() {
-  return (
-    <g fill="#1a1e24" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
-      <polygon points="0,-26 -4,-13 4,-13" />
-      <rect x="-3.4" y="-13" width="6.8" height="38" rx="2" />
-      <polygon points="-38,-1 0,-10 38,-1 0,5" />
-      <polygon points="-12,17 0,14 12,17 0,23" />
-    </g>
-  );
-}
-
-function TecsPlane() {
-  return (
-    <g fill="#1a1e24" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round">
-      <polygon points="-40,4 -34,-18 -24,4" />
-      <polygon points="-42,-5.5 28,-5.5 50,0 28,5.5 -42,5.5" />
-      <polygon points="-12,5.5 28,5.5 18,16 -10,16" />
-    </g>
-  );
-}
-
 export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolean }) {
   const t = useT();
   const face = usePicked(
@@ -311,31 +288,10 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
   );
   const knobNode = pick === "t" || pick === "k" || pick === "l1" ? { ...L1, gains: [] } : L1;
 
-  const PX = 252;
-  const PY = 255;
-  const hdDeg = 0;
-  const vx = 0;
-  const vy = -1;
-  const L1X = 362;
-  const L1Y = 85;
-  const T2X = 552;
-  const T2Y = 50;
-  const rL = Math.hypot(L1X - PX, L1Y - PY);
-  const aL = Math.atan2(L1Y - PY, L1X - PX);
-  const aStart = 0.22;
-  const arcX = PX + rL * Math.cos(aStart);
-  const arcY = PY + rL * Math.sin(aStart);
-  const nose = 28;
-  const nX = PX + vx * nose;
-  const nY = PY + vy * nose;
-  const vLen = 50;
-  const vX = nX + vx * vLen;
-  const vY = nY + vy * vLen;
-  const nuR = 54;
-  const nuVx = PX + vx * nuR;
-  const nuVy = PY + vy * nuR;
-  const nuLx = PX + Math.cos(aL) * nuR;
-  const nuLy = PY + Math.sin(aL) * nuR;
+  const vehicle = useVehicle();
+  const sample = useViewSample();
+  const now = face.ok && face.live ? l1Now(sample, viewBuffer(vehicle)) : null;
+  const l1Shown = (p: Sample) => (nodesLiveIn(p.mode, p).has("navl1") ? l1Accel(p) : null);
   const xtrackOn = pick === "xtrack";
   const nuOn = pick === "nu";
   const l1On = pick === "l1" || pick === "t";
@@ -370,94 +326,26 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
               <polygon points="0 0, 7 3.5, 0 7" fill={COL.cyan} />
             </marker>
           </defs>
-          <text x={PX + 16} y="22" fill={COL.dim} fontSize="11">
-            {t("track")}
-          </text>
-          <path
-            d={`M ${PX} 322 L ${PX} 118 L ${L1X} ${L1Y} L ${T2X} ${T2Y}`}
-            fill="none"
-            stroke={xtrackOn ? COL.amber : COL.line}
-            strokeWidth={xtrackOn ? 2 : 1.45}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <circle cx={PX} cy="312" r="3.2" fill={xtrackOn ? COL.amber : COL.dim} stroke="none" />
-          <circle cx={T2X} cy={T2Y} r="3.2" fill={xtrackOn ? COL.amber : COL.dim} stroke="none" />
-          <path
-            d={`M ${arcX.toFixed(1)} ${arcY.toFixed(1)} A ${rL.toFixed(1)} ${rL.toFixed(1)} 0 0 0 ${L1X} ${L1Y}`}
-            fill="none"
-            stroke={l1On ? COL.amber : "#5a4a32"}
-            strokeWidth={l1On ? 2 : 1.3}
-            strokeDasharray="5 4"
-          />
-          <line x1={PX} y1={PY} x2={L1X} y2={L1Y} stroke={COL.amber} strokeWidth={l1On ? 2.4 : 1.7} />
-          <circle cx={L1X} cy={L1Y} r="5" fill={COL.amber} stroke="#0c0e11" strokeWidth="1.2" />
-          <line
-            x1={nX}
-            y1={nY}
-            x2={vX}
-            y2={vY}
-            stroke={vOn ? COL.cyan : COL.amber}
-            strokeWidth={vOn ? 2.4 : 1.8}
-            strokeLinecap="round"
-            markerEnd="url(#l1ArrC)"
-          />
-          <path
-            d={`M ${nuVx.toFixed(1)} ${nuVy.toFixed(1)} A ${nuR} ${nuR} 0 0 1 ${nuLx.toFixed(1)} ${nuLy.toFixed(1)}`}
-            fill="none"
-            stroke={nuOn ? COL.amber : COL.dim}
-            strokeWidth={nuOn ? 2.4 : 1.6}
-          />
-          <g transform={`translate(${PX} ${PY}) rotate(${hdDeg})`} color={COL.amber} pointerEvents="none">
-            <L1Plane />
-          </g>
-          <LoopChip
-            x={12}
-            y={8}
-            w={156}
-            h={34}
-            title="PERIOD"
-            value={per == null ? "—" : `${fmt(per, 1)} s`}
-            stroke={COL.amber}
-            mark="tune"
-            {...hit("t")}
-          />
-          <LoopChip
-            x={12}
-            y={96}
-            w={128}
-            h={32}
-            title={t("cross-track")}
-            stroke={COL.dim}
-            mark="struct"
-            {...hit("xtrack")}
-          />
+          <L1Scene live={face.ok && face.live} hit={hit("l1")} l1On={l1On} nuOn={nuOn} xOn={xtrackOn} vOn={vOn} />
+          <path d="M 588 158 H 598 V 82 H 606" fill="none" stroke={COL.amber} strokeWidth="1.4" markerEnd="url(#l1ArrA)" />
+          <path d="M 588 206 H 598 V 82" fill="none" stroke={COL.amber} strokeWidth="1.4" />
+          <LoopChip x={448} y={8} w={140} h={34} title="PERIOD" value={per == null ? "—" : `${fmt(per, 1)} s`} stroke={COL.amber} mark="tune" {...hit("t")} />
+          <LoopChip x={448} y={48} w={140} h={34} title="DAMP" value={fmt(damp, 2)} stroke={COL.amber} mark="later" {...hit("k")} />
           <LiveChip
-            x={12}
-            y={220}
-            w={128}
-            h={32}
+            x={448}
+            y={88}
+            w={140}
+            h={34}
             title="V"
             read={(p) => (p.gspd == null ? "—" : `${fmt(p.gspd, 1)} m/s`)}
             stroke={COL.cyan}
             mark="struct"
             {...hit("gspd")}
           />
-          <LoopChip
-            x={280}
-            y={165}
-            w={96}
-            h={32}
-            step="2"
-            title="Nu"
-            stroke={COL.dim}
-            mark="struct"
-            {...hit("nu")}
-          />
           <LiveChip
-            x={376}
-            y={8}
-            w={168}
+            x={448}
+            y={141}
+            w={140}
             h={34}
             step="1"
             title="L1"
@@ -469,24 +357,8 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
             mark="struct"
             {...hit("l1")}
           />
-          <path
-            d={`M ${L1X + 12} ${L1Y} L 608 80`}
-            fill="none"
-            stroke={COL.amber}
-            strokeWidth="1.5"
-            markerEnd="url(#l1ArrA)"
-          />
-          <LoopChip
-            x={608}
-            y={6}
-            w={160}
-            h={34}
-            title="DAMP"
-            value={fmt(damp, 2)}
-            stroke={COL.amber}
-            mark="later"
-            {...hit("k")}
-          />
+          <LoopChip x={448} y={189} w={140} h={34} step="2" title="Nu" value={now && now.phase !== "circle" ? `${fmt(now.nu, 0)}°` : "—"} stroke={COL.amber} mark="struct" {...hit("nu")} />
+          <LoopChip x={448} y={237} w={140} h={34} title={t("cross-track")} value={now ? `${fmt(Math.abs(now.xtrack), 0)} m` : "—"} stroke={COL.dim} mark="struct" {...hit("xtrack")} />
           <LoopLiveBox
             x={608}
             y={46}
@@ -496,7 +368,8 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
             title={`3 · ${t("lateral accel")}`}
             sub={t("K · V² / L1 · sin(Nu)")}
             value="—"
-            pick={() => null}
+            liveText={(n) => (n == null ? "—" : `${fmt(n, 1)} m/s²`)}
+            pick={l1Shown}
             mark="struct"
             {...hit("ay")}
           />
@@ -562,7 +435,10 @@ export function L1Scheme({ embed, compact }: { embed?: boolean; compact?: boolea
           <div className="frow">
             <span>a</span>
             <code>K · V² / L1 · sin(Nu)</code>
-            <b>{t("not on this MAVLink sample")}</b>
+            <LiveB read={(p) => {
+              const a = l1Shown(p);
+              return a == null ? "—" : `${fmt(a, 1)} m/s²`;
+            }} />
           </div>
           <div className="frow">
             <span>φ*</span>
@@ -626,11 +502,6 @@ function steOf(alt: number | null | undefined, v: number | null | undefined): nu
   return pe == null || ke == null ? null : pe + ke;
 }
 
-function energyFrac(v: number | null, typical: number): number {
-  if (v == null || Number.isNaN(v) || typical <= 0) return 0.5;
-  return Math.min(0.92, Math.max(0.16, v / typical));
-}
-
 function sebOf(alt: number | null | undefined, v: number | null | undefined, w: number | null): number | null {
   const pe = speOf(alt);
   const ke = skeOf(v);
@@ -663,26 +534,10 @@ export function TecsScheme({ embed, compact }: { embed?: boolean; compact?: bool
   const wX2 = knobX + 148;
   const wY = 130;
   const wFx = wX0 + (wVal / 2) * (wX2 - wX0);
-  const PX = 132;
-  const PY = 196;
-  const GND = 286;
-  const planeScale = 1.58;
-  const noseX = PX + 50 * planeScale;
-  const speX = 28;
-  const speW = 20;
-  const speTop = 8;
-  const speTankH = GND - speTop;
-  const speFillH = GND - PY;
-  const vArrow = 78;
-  const skeX = noseX + 6;
-  const skeY = PY - 38;
-  const skeH = 18;
-  const skeMaxW = 72;
   const tcW = 124;
   const tcH = 28;
   const tcY = 36;
   const tcCy = tcY + tcH / 2;
-  const skeRight = skeX + skeMaxW;
   const hOn = pick === "herr" || pick === "spe";
   const vOn = pick === "aspd" || pick === "ske";
   const wOn = pick === "w" || pick === "seb";
@@ -714,83 +569,20 @@ export function TecsScheme({ embed, compact }: { embed?: boolean; compact?: bool
               <polygon points="0 0, 7 3.5, 0 7" fill={COL.cyan} />
             </marker>
           </defs>
-          <line x1="16" y1={GND} x2="360" y2={GND} stroke={COL.line} strokeWidth="1.2" strokeDasharray="5 4" />
-          <g {...loopBoxHit(hit("spe").onPick)}>
-            <rect
-              x={speX}
-              y={speTop}
-              width={speW}
-              height={speTankH}
-              rx="3"
-              fill="#2a2014"
-              stroke={COL.amber}
-              strokeWidth={hOn ? 2 : 1.3}
-              strokeDasharray={hOn ? undefined : "4 3"}
-            />
-            <rect
-              x={speX + 2}
-              y={GND - speFillH}
-              width={speW - 4}
-              height={speFillH - 2}
-              rx="2"
-              fill={COL.amber}
-              opacity="0.55"
-              stroke="none"
-            />
-            <text x={speX + speW + 6} y={speTop + 16} fill={hOn ? COL.amber : COL.dim} fontSize="11" fontWeight="700">
-              SPE
-            </text>
-            <text x={speX + speW + 6} y={speTop + 28} fill={COL.amber} fontSize="10">
-              h
-            </text>
-            <line
-              x1={speX + speW}
-              y1={PY}
-              x2={PX - 70}
-              y2={PY}
-              stroke={COL.amber}
-              strokeWidth="1.1"
-              strokeDasharray="3 3"
-            />
-          </g>
-          <g {...loopBoxHit(hit("ske").onPick)}>
-            <rect
-              x={skeX}
-              y={skeY}
-              width={skeMaxW}
-              height={skeH}
-              rx="3"
-              fill="#102028"
-              stroke={COL.cyan}
-              strokeWidth={vOn ? 2 : 1.3}
-              strokeDasharray={vOn ? undefined : "4 3"}
-            />
-            <SkeFill x={skeX} y={skeY} h={skeH} maxW={skeMaxW} />
-            <text x={skeX} y={skeY - 5} fill={vOn ? COL.cyan : COL.dim} fontSize="11" fontWeight="700">
-              SKE
-            </text>
-            <text x={skeX + 36} y={skeY - 5} fill={COL.dim} fontSize="10">
-              {t("½ V²")}
-            </text>
-          </g>
-          <g transform={`translate(${PX} ${PY}) scale(${planeScale})`} color={COL.amber} pointerEvents="none">
-            <TecsPlane />
-          </g>
-          <g pointerEvents="none">
-            <line
-              x1={noseX}
-              y1={PY}
-              x2={noseX + vArrow}
-              y2={PY}
-              stroke={COL.cyan}
-              strokeWidth="2"
-              markerEnd="url(#tecsArrC)"
-            />
-          </g>
+          <EnergyScene
+            spe={hit("spe")}
+            ske={hit("ske")}
+            hOn={hOn}
+            vOn={vOn}
+            addOn={addOn}
+            wOn={wOn}
+            toThrottle={{ x: knobX, y: tcCy }}
+            toPitch={{ x: knobX, y: 106 }}
+          />
           <LoopLiveBox
-            x={speX + speW + 8}
-            y={86}
-            w={132}
+            x={16}
+            y={234}
+            w={148}
             h={56}
             stroke={COL.amber}
             title={`1 · ${t("height")}`}
@@ -803,10 +595,10 @@ export function TecsScheme({ embed, compact }: { embed?: boolean; compact?: bool
             {...hit("herr")}
           />
           <LoopLiveBox
-            x={skeX}
-            y={PY + 32}
-            w={132}
-            h={52}
+            x={172}
+            y={234}
+            w={148}
+            h={56}
             stroke={COL.cyan}
             title="2 · V"
             value="—"
@@ -822,20 +614,7 @@ export function TecsScheme({ embed, compact }: { embed?: boolean; compact?: bool
             mark="later"
             {...hit("aspd")}
           />
-          <path
-            d={`M ${speX + speW} ${tcCy} H ${knobX}`}
-            fill="none"
-            stroke={addOn ? COL.amber : COL.line}
-            strokeWidth="1.4"
-          />
-          <path
-            d={`M ${skeRight} ${skeY} V ${tcCy} H ${knobX}`}
-            fill="none"
-            stroke={addOn ? COL.cyan : COL.line}
-            strokeWidth="1.4"
-          />
-          <circle cx={skeRight} cy={tcCy} r="3.5" fill={addOn ? COL.amber : COL.line} stroke="#0c0e11" strokeWidth="1" />
-          <text x={skeRight} y={tcCy - 10} textAnchor="middle" fill={addOn ? COL.amber : COL.dim} fontSize="11" fontWeight="700">
+          <text x={344} y={tcCy - 8} textAnchor="end" fill={addOn ? COL.amber : COL.dim} fontSize="11" fontWeight="700">
             Σ {t("add")}
           </text>
           <path

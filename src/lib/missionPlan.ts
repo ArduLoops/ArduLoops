@@ -532,6 +532,32 @@ function boardAct(it: BoardItem, c: CmdSpec, vehicle: Vehicle): Act {
  * never holds, a delay ends at once, and the actions after it may never run.
  */
 /** Whether the plan flies home at the end: RTL is on and the last point is not a landing. */
+/** The plan with every jump's and ROI's point moved by `to`; an act whose point is gone (null) goes too. */
+function movedRefs(plan: Plan, points: Pt[], to: (i: number) => number | null): Plan {
+  const fix = (acts: Act[]) =>
+    acts.flatMap((a) => {
+      if (!ACTS[a.kind].a?.point) return [a];
+      const next = to(a.a);
+      return next == null ? [] : [{ ...a, a: next }];
+    });
+  return {
+    ...plan,
+    ...(plan.pre ? { pre: fix(plan.pre) } : {}),
+    points: points.map((pt) => (pt.acts ? { ...pt, acts: fix(pt.acts) } : pt)),
+  };
+}
+
+export function withoutPoint(plan: Plan, i: number): Plan {
+  return movedRefs(plan, plan.points.filter((_, j) => j !== i), (k) => (k === i ? null : k > i ? k - 1 : k));
+}
+
+/** The plan with `pt` placed before point `i`; at the length of the list, after the last one. */
+export function withPoint(plan: Plan, i: number, pt: Pt): Plan {
+  if (plan.points.length >= MAX_POINTS) return plan;
+  const next = movedRefs(plan, plan.points, (k) => (k >= i ? k + 1 : k));
+  return { ...next, points: [...next.points.slice(0, i), pt, ...next.points.slice(i)] };
+}
+
 export function endsHome(plan: Plan): boolean {
   return plan.finish === "rtl" && plan.points[plan.points.length - 1]?.kind !== "land";
 }

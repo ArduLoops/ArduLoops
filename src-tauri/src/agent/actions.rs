@@ -131,6 +131,7 @@ const WIZARDS: &[WizardSpec] = &[
     WizardSpec { name: "airspeed", copter: false, plane: true },
     WizardSpec { name: "airframe", copter: false, plane: true },
     WizardSpec { name: "flow_check", copter: true, plane: true },
+    WizardSpec { name: "osd", copter: true, plane: true },
 ];
 
 fn wizard_spec(name: &str) -> Option<&'static WizardSpec> {

@@ -9,6 +9,7 @@ export type Glance = { text: string; live: boolean; off?: boolean };
  * a line that matches nothing still shows in the header tile.
  */
 const PREARM_STEP: [RegExp, string][] = [
+  [/\bOSD(_|\b)/, "osd"],
   [/compass|\bmag\b|magnetometer/i, "compass"],
   [/batt|voltage/i, "battery"],
   [/accel|gyro|\bINS\b|AHRS_ORIENTATION|AHRS_TRIM|level|inconsistent/i, "level"],

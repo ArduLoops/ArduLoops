@@ -88,6 +88,8 @@ export type Sample = {
   frame: "copter" | "plane" | "";
   board_name?: string;
   boot_uid?: string;
+  /** Off the ground by the vehicle's own account; null before it says. */
+  flying?: boolean | null;
   /** The vehicle's flight modes from AVAILABLE_MODES (ArduPilot 4.6+), in its order; `pick` false when a ground station may not choose it. */
   modes?: { n: number; name: string; pick: boolean }[];
   /** The last message of each kind the bridge keeps by name, e.g. AUTOPILOT_VERSION. */
@@ -216,6 +218,7 @@ export type Cmd =
   | { op: "preset"; name: string }
   | { op: "tune"; p: number; i: number; d: number }
   | { op: "mode"; mode: string }
+  | { op: "modes_refresh" }
   | { op: "arm"; on: boolean }
   | { op: "hover" }
   | { op: "land" }

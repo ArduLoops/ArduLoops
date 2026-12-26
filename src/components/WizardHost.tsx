@@ -16,6 +16,7 @@ import { MotorSetup, type MotorScope, type MotorStep } from "./MotorSetup";
 import { RadioDirectionsWizard, RadioEndsWizard } from "./RadioStep";
 import { AirspeedWizard, FailsafeWizard, ServoWizard } from "./SetupWizards";
 import { FlowCheck } from "./FlowCheck";
+import { OsdEditor } from "./OsdEditor";
 import { useT } from "../i18n/i18n";
 import { getLatest, subscribe } from "../mav/store";
 import type { WizardClose } from "../wizards/close";
@@ -129,6 +130,7 @@ export function WizardHost({
       </WizardFrame>
     );
   }
+  if (ask.wizard === "osd") return <OsdEditor onClose={finish} />;
   if (ask.wizard === "motors") return <MotorSetup onClose={finish} scope={ask.scope} fromAssistant />;
   if (ask.wizard === "frame") return <FrameWizard start="class" onClose={finish} fromAssistant />;
   if (ask.wizard === "airframe") return <AirframeWizard start="surfaces" onClose={finish} fromAssistant />;

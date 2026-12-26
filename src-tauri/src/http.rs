@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::link::{mode_number, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
+use crate::link::{mode_number, GuidedOrder, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HTTP_ADDR: &str = "127.0.0.1:8767";
@@ -140,6 +140,25 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
                 &serde_json::to_vec(&serde_json::json!({ "error": error }))?,
             ),
         };
+    }
+
+    if method == "POST" && (path == "/video" || path == "/video/whep") {
+        let len = headers.get("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(65_536);
+        let mut raw = vec![0u8; len];
+        reader.read_exact(&mut raw)?;
+        let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+        let mut socket = reader.into_inner();
+        if path == "/video" {
+            return match crate::video::ask(&body) {
+                Ok(ask) => video(socket, ask),
+                Err(message) => reply(&mut socket, 400, "application/json", &serde_json::to_vec(&serde_json::json!({ "message": message }))?),
+            };
+        }
+        let (code, answer) = match crate::video::whep(body["url"].as_str().unwrap_or(""), body["sdp"].as_str().unwrap_or("")) {
+            Ok(sdp) => (200, serde_json::json!({ "sdp": sdp })),
+            Err(message) => (409, serde_json::json!({ "message": message })),
+        };
+        return reply(&mut socket, code, "application/json", &serde_json::to_vec(&answer)?);
     }
 
     if method == "GET" && path == "/auth/callback" {
@@ -382,6 +401,11 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
             "application/json",
             &serde_json::to_vec(&serde_json::json!({"ok": ok, "message": message}))?,
         );
+    }
+
+    if method == "POST" && path == "/guided" {
+        let body = read_json_body(&mut reader, &headers, 4_096)?;
+        return guided_reply(reader.into_inner(), &latest, &tx, &body);
     }
 
     if method == "POST" && path == "/cmd" {
@@ -1221,6 +1245,178 @@ fn set_mode_reply(
         "application/json",
         &serde_json::to_vec(&body)?,
     )
+}
+
+/// One order from the map's menu against the vehicle's state: `{"action": …}` with `lat`, `lon`, `alt`
+/// (metres above home), `ms` or `seq`. A goto on the ground is refused here: ArduCopter accepts it
+/// and stays put.
+fn guided_ask(body: &serde_json::Value, s: &Sample, at: f64) -> Result<GuidedOrder, &'static str> {
+    if !s.ok || at - s.heartbeat_at > 3.0 {
+        return Err("No link");
+    }
+    let number = |key: &str, lo: f64, hi: f64| body[key].as_f64().filter(|v| (lo..=hi).contains(v));
+    let alt = || number("alt", 1.0, 1000.0).map(|v| v as f32).ok_or("Bad altitude");
+    let place = || number("lat", -90.0, 90.0).zip(number("lon", -180.0, 180.0)).ok_or("Bad position");
+    let in_the_air = || if s.flying == Some(false) { Err("The vehicle is on the ground.") } else { Ok(()) };
+    match body["action"].as_str() {
+        Some("goto") => {
+            let ((lat, lon), alt) = (place()?, alt()?);
+            in_the_air()?;
+            Ok(GuidedOrder::Goto { lat, lon, alt })
+        }
+        Some("takeoff") => {
+            let alt = alt()?;
+            if s.frame != "copter" {
+                return Err("Only a copter takes off this way.");
+            }
+            if !s.armed {
+                return Err("Arm the vehicle first.");
+            }
+            if s.flying == Some(true) {
+                return Err("The vehicle is already flying.");
+            }
+            Ok(GuidedOrder::Takeoff { alt })
+        }
+        Some("speed") => {
+            let ms = number("ms", 0.5, 100.0).ok_or("Bad speed")? as f32;
+            Ok(GuidedOrder::Speed { ms, air: s.frame == "plane" })
+        }
+        Some("look") => place().map(|(lat, lon)| GuidedOrder::Look { lat, lon }),
+        Some("look_off") => Ok(GuidedOrder::LookOff),
+        Some("home") => {
+            let (lat, lon) = place()?;
+            // The height stays: the map does not know the ground's, and altitudes count from home.
+            let amsl = s.home_alt_m.ok_or("The vehicle has no home yet.")? as f32;
+            Ok(GuidedOrder::Home { lat, lon, amsl })
+        }
+        Some("photo") => Ok(GuidedOrder::Photo),
+        Some("mission_from") => {
+            let seq = number("seq", 1.0, 32_766.0).ok_or("Bad request")? as u16;
+            in_the_air()?;
+            Ok(GuidedOrder::MissionItem { seq })
+        }
+        _ => Err("Bad request"),
+    }
+}
+
+/// The final COMMAND_ACK for a command since `started`: true when accepted.
+fn ack_since(s: &Sample, command: &str, started: f64) -> Option<bool> {
+    s.events
+        .iter()
+        .filter(|e| e["message"] == "COMMAND_ACK" && e["received_at"].as_f64().unwrap_or(0.0) >= started && e["data"]["command"] == command)
+        .find_map(|e| match e["data"]["result"].as_str() {
+            Some("MAV_RESULT_IN_PROGRESS") | None => None,
+            Some(result) => Some(result == "MAV_RESULT_ACCEPTED"),
+        })
+}
+
+/// Warnings and errors among the status texts, newest first, as one line. A message over 50 characters comes in pieces, so a full
+/// piece runs into the next one; `texts` rows start with the severity and lose a piece's last space.
+fn join_texts(newest_first: &[&str]) -> Option<String> {
+    let mut out = String::new();
+    let mut full = 0;
+    // Information lines tell of something else, such as the order before this one.
+    for row in newest_first.iter().rev().filter(|row| !row.starts_with("INFO ") && !row.starts_with("DEBUG ")) {
+        let body = row.split_once(' ').map_or(*row, |(severity, body)| if severity.chars().all(|c| c.is_ascii_uppercase()) { body } else { row });
+        if !out.is_empty() {
+            out.push_str(match full {
+                50 => "",
+                49 => " ",
+                _ => " · ",
+            });
+        }
+        out.push_str(body);
+        full = body.len();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn guided_reply(
+    mut socket: TcpStream,
+    latest: &Mutex<Sample>,
+    tx: &Sender<Cmd>,
+    body: &serde_json::Value,
+) -> std::io::Result<()> {
+    let result = guided_run(latest, tx, body);
+    let (code, body) = match result {
+        Ok(()) => (200, serde_json::json!({"ok": true})),
+        Err((message, text)) => (409, serde_json::json!({"ok": false, "message": message, "text": text})),
+    };
+    reply(&mut socket, code, "application/json", &serde_json::to_vec(&body)?)
+}
+
+/// The error is our reason, then what the vehicle itself said about it, when it said anything.
+fn guided_run(latest: &Mutex<Sample>, tx: &Sender<Cmd>, body: &serde_json::Value) -> Result<(), (String, Option<String>)> {
+    let plain = |message: &str| (message.to_string(), None);
+    let look = || latest.lock().map_err(|_| plain("No link"));
+    let (order, mode, resumes, said) = {
+        let s = look()?;
+        let resumes = s.params.get("MIS_RESTART").is_some_and(|v| *v < 0.5);
+        (guided_ask(body, &s, now()).map_err(plain)?, s.mode.clone(), resumes, s.texts.first().cloned())
+    };
+    let refused = |message: &str| {
+        // The reason comes as a STATUSTEXT beside the answer.
+        std::thread::sleep(Duration::from_millis(400));
+        let text = latest.lock().ok().and_then(|s| {
+            let fresh: Vec<&str> = s.texts.iter().take_while(|text| Some(*text) != said.as_ref()).map(String::as_str).collect();
+            join_texts(&fresh)
+        });
+        (message.to_string(), text)
+    };
+    let enter = |wanted: &str, refusal: &str, silence: &str| {
+        let started = now();
+        tx.send(Cmd::Mode { mode: wanted.into() }).map_err(|_| plain("No link"))?;
+        for _ in 0..80 {
+            std::thread::sleep(Duration::from_millis(50));
+            let outcome = mode_outcome(&*look()?, wanted, started);
+            match outcome {
+                Some(outcome) if outcome["ok"] == true => return Ok(()),
+                Some(_) => return Err(refused(refusal)),
+                None => {}
+            }
+        }
+        Err(refused(silence))
+    };
+    let command = format!("{:?}", crate::link::guided_command(0, 0, order).command);
+    // The same order again changes nothing, so a lost packet is repeated. A takeoff is sent once:
+    // repeated in the air it is refused, and that would read as a failure. A photo would be two.
+    let tries = if matches!(order, GuidedOrder::Takeoff { .. } | GuidedOrder::Photo) { 1 } else { 3 };
+    let give = || {
+        let started = now();
+        for _ in 0..tries {
+            tx.send(Cmd::Guided(order)).map_err(|_| plain("No link"))?;
+            for _ in 0..(90 / tries) {
+                std::thread::sleep(Duration::from_millis(50));
+                let answer = ack_since(&*look()?, &command, started);
+                match answer {
+                    Some(true) => return Ok(()),
+                    Some(false) => return Err(refused("The vehicle refused the command.")),
+                    None => {}
+                }
+            }
+        }
+        Err(refused("The vehicle did not confirm the command."))
+    };
+    match order {
+        // A takeoff is taken only in GUIDED; a reposition enters it by itself.
+        GuidedOrder::Takeoff { .. } if mode != "GUIDED" => {
+            enter("GUIDED", "The vehicle refused GUIDED.", "The vehicle did not enter GUIDED.")?;
+            give()
+        }
+        // AUTO resumes at the current item, so it is set first. With MIS_RESTART, AUTO goes back to
+        // the first item on entry, and the item is set after it.
+        GuidedOrder::MissionItem { .. } if mode != "AUTO" => {
+            let auto = || enter("AUTO", "The vehicle refused AUTO.", "The vehicle did not enter AUTO.");
+            if resumes {
+                give()?;
+                auto()
+            } else {
+                auto()?;
+                give()
+            }
+        }
+        _ => give(),
+    }
 }
 
 fn bootloader_allowed(s: &Sample, at: f64) -> bool {
@@ -2100,6 +2296,7 @@ fn state_view(s: &Sample) -> serde_json::Value {
         // The flight modes this vehicle offers (AVAILABLE_MODES); empty on firmware before 4.6.
         "modes": s.modes,
         "armed": s.armed,
+        "flying": s.flying,
         "frame": s.frame,
         "roll": s.roll,
         "pitch": s.pitch,
@@ -2221,6 +2418,16 @@ pub fn glob_match(pat: &str, name: &str) -> bool {
     true
 }
 
+/// Frames until the page closes the request or the source ends; the last message then says why.
+fn video(mut socket: TcpStream, ask: crate::video::Ask) -> std::io::Result<()> {
+    socket.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n{CORS}\r\n").as_bytes())?;
+    for message in crate::video::watch(ask) {
+        socket.write_all(&message)?;
+    }
+    Ok(())
+}
+
 fn sse(mut socket: TcpStream, latest: Arc<Mutex<Sample>>) -> std::io::Result<()> {
     socket.set_write_timeout(Some(Duration::from_secs(5))).ok();
     socket.write_all(
@@ -2266,6 +2473,73 @@ mod diagnostics_tests {
         );
         assert_eq!(mode_outcome(&s, "FLOWHOLD", 10.0).unwrap()["ok"], false);
         assert!(mode_outcome(&s, "FLOWHOLD", 12.0).is_none());
+    }
+
+    #[test]
+    fn guided_asks_are_checked_against_the_vehicle() {
+        let mut s = Sample::empty();
+        s.ok = true;
+        s.heartbeat_at = 10.0;
+        s.frame = "copter".into();
+        s.flying = Some(false);
+        let goto = serde_json::json!({"action": "goto", "lat": 50.0, "lon": 30.0, "alt": 20});
+        let up = serde_json::json!({"action": "takeoff", "alt": 10});
+        assert_eq!(guided_ask(&goto, &s, 10.0), Err("The vehicle is on the ground."));
+        assert_eq!(guided_ask(&up, &s, 10.0), Err("Arm the vehicle first."));
+        s.armed = true;
+        assert_eq!(guided_ask(&up, &s, 10.0), Ok(GuidedOrder::Takeoff { alt: 10.0 }));
+        assert_eq!(guided_ask(&up, &s, 14.0), Err("No link"));
+        s.flying = Some(true);
+        assert_eq!(guided_ask(&up, &s, 10.0), Err("The vehicle is already flying."));
+        assert_eq!(guided_ask(&goto, &s, 10.0), Ok(GuidedOrder::Goto { lat: 50.0, lon: 30.0, alt: 20.0 }));
+        for bad in [
+            serde_json::json!({"action": "goto", "lat": 95.0, "lon": 30.0, "alt": 20}),
+            serde_json::json!({"action": "goto", "lat": 50.0, "alt": 20}),
+            serde_json::json!({"action": "goto", "lat": 50.0, "lon": 30.0}),
+            serde_json::json!({"action": "goto", "lat": 50.0, "lon": 30.0, "alt": 0}),
+            serde_json::json!({"action": "spin", "alt": 20}),
+        ] {
+            assert!(guided_ask(&bad, &s, 10.0).is_err(), "{bad}");
+        }
+        let home = serde_json::json!({"action": "home", "lat": 50.0, "lon": 30.0});
+        assert_eq!(guided_ask(&home, &s, 10.0), Err("The vehicle has no home yet."));
+        s.home_alt_m = Some(584.0);
+        assert_eq!(guided_ask(&home, &s, 10.0), Ok(GuidedOrder::Home { lat: 50.0, lon: 30.0, amsl: 584.0 }));
+        let speed = serde_json::json!({"action": "speed", "ms": 7});
+        assert_eq!(guided_ask(&speed, &s, 10.0), Ok(GuidedOrder::Speed { ms: 7.0, air: false }));
+        assert_eq!(guided_ask(&serde_json::json!({"action": "speed", "ms": 0}), &s, 10.0), Err("Bad speed"));
+        assert!(guided_ask(&serde_json::json!({"action": "mission_from", "seq": 0}), &s, 10.0).is_err());
+        s.frame = "plane".into();
+        assert_eq!(guided_ask(&up, &s, 10.0), Err("Only a copter takes off this way."));
+    }
+
+    #[test]
+    fn a_split_status_text_reads_as_one() {
+        let head = "WARNING Mode change to GUIDED failed: GCS entry disabled (";
+        assert_eq!(head.len() - "WARNING ".len(), 50);
+        assert_eq!(
+            join_texts(&["WARNING FLTMODE_GCSBLOCK)", head]).as_deref(),
+            Some("Mode change to GUIDED failed: GCS entry disabled (FLTMODE_GCSBLOCK)")
+        );
+        assert_eq!(join_texts(&["ERROR Second", "INFO Set airspeed 18 m/s", "WARNING First"]).as_deref(), Some("First · Second"));
+        assert_eq!(join_texts(&["INFO Set airspeed 18 m/s"]), None);
+        assert_eq!(join_texts(&[]), None);
+    }
+
+    #[test]
+    fn only_a_fresh_final_ack_counts() {
+        let mut s = Sample::empty();
+        let ack = |at: f64, result: &str| {
+            serde_json::json!({"message": "COMMAND_ACK", "received_at": at,
+                "data": {"command": "MAV_CMD_DO_REPOSITION", "result": result}})
+        };
+        s.events = vec![ack(5.0, "MAV_RESULT_FAILED")];
+        assert_eq!(ack_since(&s, "MAV_CMD_DO_REPOSITION", 6.0), None);
+        s.events.insert(0, ack(7.0, "MAV_RESULT_IN_PROGRESS"));
+        assert_eq!(ack_since(&s, "MAV_CMD_DO_REPOSITION", 6.0), None);
+        s.events.insert(0, ack(8.0, "MAV_RESULT_ACCEPTED"));
+        assert_eq!(ack_since(&s, "MAV_CMD_DO_REPOSITION", 6.0), Some(true));
+        assert_eq!(ack_since(&s, "MAV_CMD_NAV_TAKEOFF", 6.0), None);
     }
 
     #[test]

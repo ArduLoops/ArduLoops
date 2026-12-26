@@ -1,0 +1,55 @@
+@layer components {
+  .float-win.osd-win { width: min(1080px, calc(100vw - 16px)); height: min(760px, calc(100dvh - max(var(--status-top, 0px), 16px) - 24px)); left: max(8px, calc(50% - 540px)); top: max(var(--status-top, 0px), 40px); }
+  .osd { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px; container-type: inline-size; }
+  .osd-dim { color: var(--dim); font-size: 11px; line-height: 1.4; }
+  .osd-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .osd-bar select, .osd-list input, .osd-pick input { height: 28px; padding: 0 8px; border-radius: 7px; background: var(--card-dim); border: 1px solid var(--line); color: var(--ink); font-size: 12px; }
+  .osd-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .osd-tabs i { margin-left: 5px; color: var(--dim); font-style: normal; font-size: 11px; }
+  .osd-on { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+
+  .osd-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; }
+  .osd-list { min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+  .osd-list ul { flex: 1; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; border-radius: 10px; background: var(--card); border: 1px solid var(--line-soft); }
+  .osd-list li { display: flex; align-items: center; gap: 8px; padding-right: 8px; }
+  .osd-list li.sel { background: var(--cyan-bg); }
+  .osd-list li .pas-switch { flex: none; }
+  .osd-list li.inert { opacity: 0.5; }
+  .osd-item { flex: 1; min-width: 0; margin: 0; padding: 6px 4px 6px 10px; display: flex; flex-direction: column; align-items: flex-start; background: transparent; border-radius: 0; color: var(--dim); font-weight: 400; text-align: left; box-shadow: none; }
+  button:where(.osd-item):hover { background: transparent; }
+  .osd-item b { font-size: 12px; }
+  .osd-list li.on .osd-item b { color: var(--ink); }
+  .osd-item span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+
+  .osd-stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+  .osd-screen { flex: none; display: block; margin: 0 auto; border-radius: 8px; background: linear-gradient(#3c5870, #55707a 48%, #3d4a37 52%, #2a3327); user-select: none; -webkit-user-select: none; }
+  .osd-grid { fill: none; stroke: rgba(255, 255, 255, 0.09); stroke-width: 0.5; }
+  .osd-ntsc { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 6 5; }
+  .osd-el { cursor: grab; touch-action: none; outline: none; }
+  .osd-el:active { cursor: grabbing; }
+  .osd-el rect { fill: transparent; stroke: transparent; stroke-width: 1; }
+  .osd-el text { fill: #fff; stroke: #000; stroke-width: 2; paint-order: stroke; font: 700 14px "Cascadia Mono", Consolas, ui-monospace, monospace; text-anchor: middle; pointer-events: none; }
+  .osd-el:hover rect { stroke: rgba(255, 255, 255, 0.5); }
+  .osd-el.raw rect { stroke: rgba(255, 255, 255, 0.5); stroke-dasharray: 3 2; }
+  .osd-el.bad rect { fill: rgba(255, 183, 77, 0.22); stroke: var(--amber); }
+  .osd-el.sel rect, .osd-el:focus-visible rect { fill: rgba(79, 195, 247, 0.22); stroke: var(--cyan); stroke-width: 1.5; }
+  .osd-under { display: flex; flex-direction: column; gap: 8px; }
+  .osd-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; }
+  .osd-pick label { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); }
+  .osd-pick input { width: 62px; text-align: right; }
+  .osd-pwm { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 20px; }
+
+  .osd-off { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--ink-2); font-size: 13px; text-align: center; }
+  .osd-off b { color: var(--ink); font-size: 15px; }
+  .osd-review { flex: none; max-height: 30%; overflow: auto; padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-size: 12px; }
+  .osd-review ul { margin: 6px 0 0; padding: 0; list-style: none; columns: 240px; column-gap: 24px; }
+  .osd-review li { display: flex; justify-content: space-between; gap: 8px; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 11px; }
+  .frs-foot.osd-foot { margin-top: 0; }
+
+  @container (max-width: 700px) {
+    .osd-main { display: flex; flex-direction: column; overflow: auto; }
+    .osd-stage { order: -1; flex: none; overflow: visible; }
+    .osd-list { flex: none; }
+    .osd-list ul { flex: none; max-height: 260px; }
+  }
+}

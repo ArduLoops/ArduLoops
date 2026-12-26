@@ -2,18 +2,22 @@ import "./MissionView.css";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type KeyboardEvent as ReactKeyboardEvent, type CSSProperties } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
-import { noteUi, readMission, send, uploadMission } from "../mav/cmd";
-import { getSnapshot, subscribe } from "../mav/store";
+import { noteUi, readMission, send, sendGuided, uploadMission, type GuidedAsk } from "../mav/cmd";
+import { getLatest, getSnapshot, subscribe } from "../mav/store";
 import type { Sample } from "../mav/types";
-import { usePicked, useVehicle } from "../mav/view";
+import { frameLive, usePicked, useVehicle } from "../mav/view";
 import { setScreenView, type MissionDetail } from "../lib/setupView";
 import { WorkspaceTabs, type WorkspaceId } from "./WorkspaceTabs";
 import { usePhone } from "../lib/phone";
+import { copyText } from "../lib/clipboard";
+import { setVideoWindow } from "../lib/video";
+import { MapMenu, type MenuGroup, type MenuItem } from "./MapMenu";
 import { MissionEditor, actBadge, actText, type ActState } from "./MissionEditor";
 import { ACT_ICON, actGroup } from "./actIcons";
 import {
   ACTS,
   MAX_POINTS,
+  POINT_KINDS,
   boardToPlan,
   buildMission,
   cleanAct,
@@ -22,13 +26,17 @@ import {
   flownLegs,
   flownPath,
   onAgentMissionUpload,
+  pointKindsFor,
   sameMission,
+  withPoint,
+  withoutPoint,
   type BoardItem,
   type Act,
   type Built,
   type Finish,
   type LatLon,
   type Plan,
+  type PointKind,
   type Pt,
   type SeqRole,
   type Vehicle,
@@ -43,9 +51,16 @@ const M_PER_DEG = 111_320;
 const TRAIL_CAP = 700;
 
 type View = { lat: number; lon: number; mpp: number };
+function placeText(p: LatLon): string {
+  return `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`;
+}
+
 type Pose = {
   ok: boolean;
   mode: string;
+  armed: boolean;
+  /** Null until the vehicle says whether it is off the ground. */
+  flying: boolean | null;
   lat: number | null;
   lon: number | null;
   gpsLat: number | null;
@@ -63,6 +78,19 @@ type Pose = {
 };
 
 const KNOWN = new Set([
+  "The vehicle is on the ground.",
+  "The vehicle is already flying.",
+  "Arm the vehicle first.",
+  "Only a copter takes off this way.",
+  "The vehicle has no home yet.",
+  "The vehicle refused AUTO.",
+  "The vehicle did not enter AUTO.",
+  "Bad altitude",
+  "Bad speed",
+  "The vehicle refused GUIDED.",
+  "The vehicle did not enter GUIDED.",
+  "The vehicle refused the command.",
+  "The vehicle did not confirm the command.",
   "Mission uploaded",
   "Mission cleared",
   "Mission upload timed out",
@@ -561,7 +589,16 @@ function pair(lat: number | null | undefined, lon: number | null | undefined): L
   return { lat, lon };
 }
 
+/** Where GUIDED was last sent from this map. Kept outside the view, so leaving the screen does not lose it. */
+type GuidedTarget = LatLon & { alt: number; at: number };
+let guidedTarget: GuidedTarget | null = null;
+/** The place the nose or the gimbal was told to hold, in the mode it was told in: a new mode drops it. */
+let lookTarget: (LatLon & { mode: string }) | null = null;
+
 function noteSample(s: Sample): void {
+  // The heartbeat brings the new mode up to a second after the command.
+  if (lookTarget && s.mode !== lookTarget.mode) lookTarget = null;
+  if (guidedTarget && s.mode !== "GUIDED" && Date.now() - guidedTarget.at > 3000) guidedTarget = null;
   const board = pair(s.lat, s.lon);
   if (!s.ok || !board) return;
   if (s.frame && trailFrame && s.frame !== trailFrame) trail.length = 0;
@@ -593,6 +630,8 @@ function pickPose(s: Sample): Pose {
   return {
     ok: s.ok,
     mode: s.mode,
+    armed: !!s.armed,
+    flying: s.flying ?? null,
     lat: s.lat ?? null,
     lon: s.lon ?? null,
     gpsLat: s.gps_lat ?? null,
@@ -619,6 +658,8 @@ function poseEq(a: Pose, b: Pose): boolean {
   return (
     a.ok === b.ok &&
     a.mode === b.mode &&
+    a.armed === b.armed &&
+    a.flying === b.flying &&
     a.sats === b.sats &&
     a.wpSeq === b.wpSeq &&
     near(a.lat, b.lat) &&
@@ -934,6 +975,20 @@ export function MissionView({
   const sizeRef = useRef(size);
   const opened = useRef(false);
   const drag = useRef<{ x: number; y: number; moved: boolean; point: number | null } | null>(null);
+  // The context menu at a place on the map, or at a waypoint; a finger opens it by holding.
+  const [menu, setMenu] = useState<(LatLon & { point: number | null }) | null>(null);
+  // The ruler: its second end follows the pointer until a click fixes it, and the next click removes it.
+  const [ruler, setRuler] = useState<{ a: LatLon; b: LatLon; done: boolean } | null>(null);
+  useEffect(() => {
+    if (!ruler) return;
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setRuler(null);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [ruler]);
+  const holdTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(holdTimer.current), []);
   // Whether ArduPlane flies the current AUTO leg without cross-track.
   const legStart = useRef<{ mode: string | null; seq: number | null; at: number; direct: boolean; prevTarget: LatLon | null }>({
     mode: null,
@@ -1139,11 +1194,41 @@ export function MissionView({
     if (on) window.getSelection()?.removeAllRanges();
   }
 
+  function openMenu(at: { x: number; y: number }) {
+    window.clearTimeout(holdTimer.current);
+    drag.current = null;
+    lockSelect(false);
+    const current = viewRef.current;
+    const box = sizeRef.current;
+    if (!current || box.w < 40) return;
+    if (current.mpp > EDIT_MPP) {
+      say(t("Zoom in to open the map menu."), true);
+      return;
+    }
+    const place = onEarth(unproject(at.x, at.y, current, box.w, box.h));
+    const point = hitPoint(at.x, at.y);
+    const pt = point == null ? null : plan.points[point];
+    if (place) setMenu({ lat: pt?.lat ?? place.lat, lon: pt?.lon ?? place.lon, point });
+  }
+
   function onPointerDown(ev: ReactPointerEvent<SVGSVGElement>) {
-    if (!viewRef.current) return;
+    window.clearTimeout(holdTimer.current);
+    if (!viewRef.current || ev.button !== 0) return;
     const at = localXY(ev);
     if (!at) return;
     ev.preventDefault();
+    if (menu) {
+      // A click beside the open menu closes it and does not add a waypoint.
+      setMenu(null);
+      return;
+    }
+    if (ruler) {
+      const box = sizeRef.current;
+      const b = ruler.done ? null : onEarth(unproject(at.x, at.y, viewRef.current, box.w, box.h));
+      setRuler(b ? { ...ruler, b, done: true } : null);
+      return;
+    }
+    if (ev.pointerType === "touch") holdTimer.current = window.setTimeout(() => openMenu(at), 550);
     drag.current = { x: ev.clientX, y: ev.clientY, moved: false, point: hitPoint(at.x, at.y) };
     lockSelect(true);
     ev.currentTarget.setPointerCapture(ev.pointerId);
@@ -1153,11 +1238,18 @@ export function MissionView({
     const d = drag.current;
     const current = viewRef.current;
     const box = sizeRef.current;
+    if (!d && ruler && !ruler.done && !menu && current) {
+      const at = localXY(ev);
+      const b = at ? onEarth(unproject(at.x, at.y, current, box.w, box.h)) : null;
+      if (b) setRuler({ ...ruler, b });
+      return;
+    }
     if (!d || !current || box.w < 40) return;
     const dx = ev.clientX - d.x;
     const dy = ev.clientY - d.y;
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
     d.moved = true;
+    window.clearTimeout(holdTimer.current);
     d.x = ev.clientX;
     d.y = ev.clientY;
     if (d.point != null) {
@@ -1166,7 +1258,7 @@ export function MissionView({
       const next = onEarth(unproject(at.x, at.y, current, box.w, box.h));
       if (!next) return;
       const idx = d.point;
-      setPlan((p) => ({ ...p, points: p.points.map((pt, i) => (i === idx ? next : pt)) }));
+      setPlan((p) => ({ ...p, points: p.points.map((pt, i) => (i === idx ? { ...pt, ...next } : pt)) }));
       return;
     }
     const shifted = fromEnu(-dx * current.mpp, dy * current.mpp, current);
@@ -1174,6 +1266,7 @@ export function MissionView({
   }
 
   function onPointerUp(ev: ReactPointerEvent<SVGSVGElement>) {
+    window.clearTimeout(holdTimer.current);
     lockSelect(false);
     const d = drag.current;
     drag.current = null;
@@ -1342,6 +1435,299 @@ export function MissionView({
     addLog(t("Mode {mode}", { mode }), "cmd");
   }
 
+  const metres = (m: number) => (m >= 1000 ? t("{v} km", { v: (m / 1000).toFixed(2) }) : t("{v} m", { v: Math.round(m) }));
+  /** Distance and heading from one place to another. */
+  const span = (a: LatLon, b: LatLon) => `${metres(dist(a, b))} · ${Math.round((courseTo(a, b) + 360) % 360) % 360}°`;
+  const target = guidedTarget;
+
+  /** One order to the vehicle: logged, sent, and its refusal returned in words. */
+  async function order(ask: GuidedAsk, said: string, then?: () => void): Promise<string | null> {
+    if (!frameLive(vehicle, getLatest())) return t("No link");
+    addLog(said, "cmd");
+    const error = await sendGuided(ask);
+    if (error) {
+      const text = [KNOWN.has(error.message) ? t(error.message) : error.message, error.text].filter(Boolean).join(" ");
+      addLog(text, "bad");
+      return text;
+    }
+    then?.();
+    addLog(t("The vehicle accepted it."), "ok");
+    return null;
+  }
+
+  function goTo(place: LatLon, alt: number): Promise<string | null> {
+    const from = pose.mode;
+    return order({ action: "goto", lat: place.lat, lon: place.lon, alt }, t("GUIDED: fly to {p}, {v} m", { p: placeText(place), v: alt }), () => {
+      noteUi([{ kind: "mode", from, mode: "GUIDED" }]);
+      guidedTarget = { lat: place.lat, lon: place.lon, alt, at: Date.now() };
+      // A new target turns the nose along the way again.
+      lookTarget = null;
+    });
+  }
+
+  function menuGroups(place: LatLon & { point: number | null }): MenuGroup[] {
+    const { point } = place;
+    const here = { lat: place.lat, lon: place.lon };
+    const params = getSnapshot().params;
+    const top = altMax(vehicle);
+    const fit = (alt: number) => Math.min(top, Math.max(2, Math.round(alt)));
+    const altField = (start: number) => ({ label: t("Altitude above home, m"), start: fit(start), min: 2, max: top });
+    const grounded = pose.flying === false;
+    const ground = grounded ? t("The vehicle is on the ground.") : null;
+    const holding = pose.mode === "GUIDED" && target ? target : null;
+    const nowAlt = holding?.alt ?? pose.alt ?? plan.alt;
+    const autoNote = pose.mode === "AUTO" ? t("The mission stops. AUTO returns to it.") : undefined;
+    const done = (fn: () => void) => () => {
+      fn();
+      return null;
+    };
+
+    const fly: MenuItem[] = [];
+    if (grounded && vehicle === "copter") {
+      fly.push({
+        id: "takeoff",
+        label: t("Take off…"),
+        off: pose.armed ? null : t("Arm the vehicle first."),
+        form: {
+          field: altField(plan.alt),
+          go: t("Take off"),
+          submit: (alt) => {
+            const from = pose.mode;
+            return order({ action: "takeoff", alt }, t("GUIDED: take off to {v} m", { v: alt }), () => noteUi([{ kind: "mode", from, mode: "GUIDED" }]));
+          },
+        },
+      });
+    }
+    const ownAlt = point == null ? undefined : plan.points[point];
+    fly.push({
+      id: "goto",
+      label: t("Fly here…"),
+      off: ground,
+      form: { text: autoNote, field: altField(ownAlt && !ownAlt.frame ? (ownAlt.alt ?? plan.alt) : nowAlt), go: t("Fly here"), submit: (alt) => goTo(here, alt) },
+    });
+    fly.push({
+      id: "hold",
+      label: t("Stay where it is now"),
+      off: ground ?? (board ? null : t("No position yet.")),
+      form: { text: autoNote ?? t("GUIDED holds the present place and height."), go: t("Stay here"), submit: () => (board ? goTo(board, Math.max(1, Math.round((pose.alt ?? plan.alt) * 10) / 10)) : null) },
+    });
+    fly.push({
+      id: "alt",
+      label: t("Change altitude…"),
+      off: ground ?? (board ? null : t("No position yet.")),
+      form: {
+        text: holding ? t("The target stays, the height changes.") : t("The vehicle stays over this place in GUIDED."),
+        field: altField(nowAlt),
+        go: t("Change altitude"),
+        submit: (alt) => (board ? goTo(holding ?? board, alt) : null),
+      },
+    });
+    const air = vehicle === "plane";
+    const slow = air ? (params.AIRSPEED_MIN ?? params.ARSPD_FBW_MIN ?? 9) : 0.5;
+    const fast = air ? (params.AIRSPEED_MAX ?? params.ARSPD_FBW_MAX ?? 40) : 20;
+    const cruise = air ? tune.cruise : (params.WP_SPD ?? (params.WPNAV_SPEED != null ? params.WPNAV_SPEED / 100 : 5));
+    fly.push({
+      id: "speed",
+      label: t("Change speed…"),
+      off: ground ?? (pose.mode === "GUIDED" || pose.mode === "AUTO" ? null : t("Works in GUIDED and AUTO.")),
+      form: {
+        text: t("Until the mode changes. The parameter stays."),
+        field: { label: air ? t("Airspeed, m/s") : t("Speed, m/s"), start: Math.min(fast, Math.max(slow, Math.round(cruise * 10) / 10)), min: slow, max: fast },
+        go: t("Change speed"),
+        submit: (ms) => order({ action: "speed", ms }, t("Speed {v} m/s", { v: ms })),
+      },
+    });
+    // A copter turns its nose, in the modes that steer it; a gimbal follows in any mode.
+    const gimbal = (params.MNT1_TYPE ?? 0) > 0;
+    if (gimbal || vehicle === "copter") {
+      const looks = gimbal || pose.mode === "GUIDED" || pose.mode === "AUTO";
+      fly.push({
+        id: "look",
+        label: gimbal ? t("Point the camera here") : t("Turn the nose here"),
+        off: gimbal ? null : (ground ?? (looks ? null : t("Works in GUIDED and AUTO."))),
+        run: () => {
+          const mode = pose.mode;
+          return order({ action: "look", ...here }, t("Look at {p}", { p: placeText(here) }), () => {
+            lookTarget = { ...here, mode };
+          });
+        },
+      });
+      if (lookTarget) {
+        fly.push({
+          id: "look_off",
+          label: t("Stop looking there"),
+          run: () =>
+            order({ action: "look_off" }, t("Stop looking there"), () => {
+              lookTarget = null;
+            }),
+        });
+      }
+    }
+    if ((params.CAM1_TYPE ?? 0) > 0) fly.push({ id: "photo", label: t("Take a photo"), run: () => order({ action: "photo" }, t("Take a photo")) });
+    fly.push({
+      id: "home",
+      label: t("Set home here…"),
+      off: home ? null : t("The vehicle has no home yet."),
+      form: {
+        text: t("RTL will return here: {d} from the present home. The home height stays the same.", { d: home ? metres(dist(home, here)) : "—" }),
+        go: t("Set home here"),
+        submit: () => order({ action: "home", ...here }, t("Home: {p}", { p: placeText(here) })),
+      },
+    });
+
+    const full = plan.points.length >= MAX_POINTS ? t("{n} waypoints is the limit.", { n: MAX_POINTS }) : null;
+    const kinds = pointKindsFor(vehicle);
+    const as = (kind: PointKind): Partial<Pt> => (kind === "wp" ? {} : { kind, ...(POINT_KINDS[kind].hold ? { hold: POINT_KINDS[kind].hold.def } : {}) });
+    const insert = (i: number, pt: Pt) => {
+      setPlan((p) => withPoint(p, i, pt));
+      setSel(i);
+    };
+    const mission: MenuItem[] = [];
+    if (point != null) {
+      const now = plan.points[point];
+      mission.push({
+        id: "from",
+        label: t("Fly the mission from here"),
+        off: ground ?? (synced ? null : t("Upload the mission first.")),
+        form: {
+          text: t("AUTO goes to point {n} and on from there.", { n: point + 1 }),
+          go: t("Fly from point {n}", { n: point + 1 }),
+          submit: () => {
+            const seq = built?.pointSeq[point];
+            if (seq == null) return t("Upload the mission first.");
+            const from = pose.mode;
+            return order({ action: "mission_from", seq }, t("AUTO from point {n}", { n: point + 1 }), () => noteUi([{ kind: "mode", from, mode: "AUTO" }]));
+          },
+        },
+      });
+      mission.push({
+        id: "point_alt",
+        label: t("Point altitude…"),
+        note: metres(now?.alt ?? plan.alt),
+        off: now?.frame ? t("This point's altitude is not above home. Change it in the list.") : null,
+        form: {
+          field: { ...altField(now?.alt ?? plan.alt) },
+          go: t("Save"),
+          submit: (alt) => {
+            setPlan((p) => ({ ...p, points: p.points.map((pt, i) => (i === point ? { ...pt, alt } : pt)) }));
+            return null;
+          },
+        },
+      });
+      mission.push({
+        id: "kind",
+        label: t("Point type"),
+        items: kinds.map((kind) => ({
+          id: `kind_${kind}`,
+          label: t(POINT_KINDS[kind].label),
+          note: (now?.kind ?? "wp") === kind ? "✓" : undefined,
+          run: done(() =>
+            setPlan((p) => ({
+              ...p,
+              points: p.points.map((pt, i) => {
+                if (i !== point || (pt.kind ?? "wp") === kind) return pt;
+                // The old command's params mean nothing to another command.
+                const { kind: _k, hold: _h, cmd: _c, p: _p, ...rest } = pt;
+                return { ...rest, ...as(kind) };
+              }),
+            })),
+          ),
+        })),
+      });
+      mission.push({
+        id: "remove",
+        label: t("Remove the point"),
+        danger: true,
+        run: done(() => {
+          setPlan((p) => withoutPoint(p, point));
+          setSel(null);
+        }),
+      });
+    } else {
+      mission.push({
+        id: "add",
+        label: t("Add a point"),
+        off: full,
+        items: kinds.map((kind) => ({ id: `add_${kind}`, label: t(POINT_KINDS[kind].label), run: done(() => insert(plan.points.length, { ...here, ...as(kind) })) })),
+      });
+      if (plan.points.length && origin) {
+        const verts = [origin, ...plan.points];
+        let best = 0;
+        for (let i = 1; i < plan.points.length; i++) if (segmentMiss(verts[i], verts[i + 1], here) < segmentMiss(verts[best], verts[best + 1], here)) best = i;
+        mission.push({ id: "insert", label: t("Insert before point {n}", { n: best + 1 }), off: full, run: done(() => insert(best, here)) });
+      }
+      if (plan.points.length) {
+        mission.push({
+          id: "clear",
+          label: t("Remove all points"),
+          note: String(plan.points.length),
+          danger: true,
+          form: {
+            text: t("The plan here loses its points. The mission on the vehicle stays."),
+            go: t("Remove all points"),
+            submit: () => {
+              setPlan((p) => ({ ...p, points: [] }));
+              setSel(null);
+              return null;
+            },
+          },
+        });
+      }
+    }
+
+    const map: MenuItem[] = [
+      { id: "ruler", label: t("Measure from here"), run: done(() => setRuler({ a: here, b: here, done: false })) },
+      {
+        id: "copy",
+        label: t("Copy the coordinates"),
+        run: async () => ((await copyText(placeText(here))) ? null : t("Could not copy: {p}", { p: placeText(here) })),
+      },
+      {
+        id: "coords",
+        label: t("Go to coordinates…"),
+        form: {
+          line: { label: t("Latitude, longitude"), hint: placeText(here) },
+          go: t("Show"),
+          submit: (_, line) => {
+            const n = (line.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+            const p = n.length === 2 ? onEarth({ lat: n[0], lon: n[1] }) : null;
+            const v = viewRef.current;
+            if (!p || Math.abs(n[1]) > 180 || !v) return t("Two numbers in degrees, for example 50.4501, 30.5234.");
+            setView(settle({ ...p, mpp: v.mpp }, sizeRef.current.w, sizeRef.current.h));
+            // The menu opens there next, so the place can be flown to or added.
+            window.setTimeout(() => setMenu({ ...p, point: null }), 0);
+            return null;
+          },
+        },
+      },
+    ];
+    if (board) {
+      map.push({ id: "follow", label: t("Centre on the vehicle"), run: done(() => view && setView(settle({ ...view, ...board }, size.w, size.h))) });
+    }
+    if (trail.length > 1) {
+      map.push({
+        id: "trail",
+        label: t("Clear the track"),
+        run: done(() => {
+          trail.length = 0;
+          setTick((n) => n + 1);
+        }),
+      });
+    }
+
+    return [
+      { id: "fly", label: t("Vehicle"), text: pose.ok ? ground : t("No link"), items: pose.ok ? fly : [] },
+      { id: "mission", label: t("Mission"), items: mission },
+      { id: "map", label: t("Map"), items: map },
+    ];
+  }
+
+  const menuAt = (() => {
+    const r = svgRef.current?.getBoundingClientRect();
+    if (!menu || !view || !r) return null;
+    const p = project(menu.lat, menu.lon, view, size.w, size.h);
+    return { x: r.x + p.x, y: r.y + p.y };
+  })();
   const truthM = board && truth ? dist(board, truth) : null;
   const gpsM = board && gps ? dist(board, gps) : null;
   const offM = truthM ?? gpsM;
@@ -1512,7 +1898,12 @@ export function MissionView({
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
-            onPointerCancel={() => { drag.current = null; lockSelect(false); }}
+            onPointerCancel={() => { window.clearTimeout(holdTimer.current); drag.current = null; lockSelect(false); }}
+            onContextMenu={(ev) => {
+              ev.preventDefault();
+              const at = localXY(ev);
+              if (at) openMenu(at);
+            }}
             onLostPointerCapture={() => lockSelect(false)}
           >
             {view && size.w > 40 && layer !== "grid" ? <Tiles layer={layer} view={view} w={size.w} h={size.h} /> : null}
@@ -1554,7 +1945,38 @@ export function MissionView({
                 l1={l1}
               />
             ) : null}
+            {view && size.w > 40 && target ? (
+              <GuidedMark
+                at={project(target.lat, target.lon, view, size.w, size.h)}
+                from={board ? project(board.lat, board.lon, view, size.w, size.h) : null}
+                radius={vehicle === "plane" ? loiterRadius(loiterOf(0, tune).r, tune, e2t) / view.mpp : 0}
+                label={t("{v} m", { v: target.alt })}
+              />
+            ) : null}
+            {view && size.w > 40 && lookTarget ? (
+              <LookMark
+                at={project(lookTarget.lat, lookTarget.lon, view, size.w, size.h)}
+                from={board ? project(board.lat, board.lon, view, size.w, size.h) : null}
+              />
+            ) : null}
+            {view && size.w > 40 && ruler ? (
+              <Ruler
+                a={project(ruler.a.lat, ruler.a.lon, view, size.w, size.h)}
+                b={project(ruler.b.lat, ruler.b.lon, view, size.w, size.h)}
+                label={span(ruler.a, ruler.b)}
+              />
+            ) : null}
+            {view && size.w > 40 && menu ? <GuidedCross at={project(menu.lat, menu.lon, view, size.w, size.h)} /> : null}
           </svg>
+          {view && menu && menuAt ? (
+            <MapMenu
+              key={`${menu.lat},${menu.lon},${menu.point}`}
+              at={menuAt}
+              title={menu.point != null ? t("Point {n}", { n: menu.point + 1 }) : board ? t("{d} from the vehicle", { d: span(board, menu) }) : placeText(menu)}
+              groups={menuGroups(menu)}
+              onClose={() => setMenu(null)}
+            />
+          ) : null}
           <div className="mission-tools">
             <select
               className="mission-layer"
@@ -1570,6 +1992,12 @@ export function MissionView({
             </select>
             <button type="button" className="mission-fit" onClick={() => fitTo([origin, board, truth, gps, ...plan.points].filter(isLat))}>
               {t("Fit map")}
+            </button>
+            <button type="button" className="mission-fit" aria-label={t("Open the video")} title={t("Open the video")} onClick={() => setVideoWindow(true)}>
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                <rect x="1.8" y="4" width="8.4" height="8" rx="1.5" />
+                <path d="M10.2 7.2l4-2.2v6l-4-2.2" />
+              </svg>
             </button>
           </div>
           {layer !== "grid" ? <span className="mission-credit">{LAYERS[layer].credit}</span> : null}
@@ -1727,6 +2155,11 @@ export function MissionView({
               : view && view.mpp > EDIT_MPP
                 ? t("Zoom in to add waypoints.")
                 : t("Click the map to add a waypoint.")}
+          </p>
+          <p className="mission-hint">
+            {phone
+              ? t("Hold a finger on the map or on a waypoint for the menu: flight, mission, map.")
+              : t("Right-click the map or a waypoint for the menu: flight, mission, map.")}
           </p>
           <ul className="mission-legend">
             <li><i className="swatch board" />{t("board")}</li>
@@ -2136,6 +2569,49 @@ function MissionMarks({
         }
         return <g key={i}>{out}</g>;
       })}
+    </g>
+  );
+}
+
+/** The place GUIDED flies to, the way there, and on a plane the circle it will hold. */
+function GuidedMark({ at, from, radius, label }: { at: { x: number; y: number }; from: { x: number; y: number } | null; radius: number; label: string }) {
+  return (
+    <g className="map-mark" pointerEvents="none">
+      {from ? <line x1={from.x} y1={from.y} x2={at.x} y2={at.y} strokeDasharray="6 4" /> : null}
+      {radius >= 4 ? <circle cx={at.x} cy={at.y} r={radius} strokeDasharray="4 4" /> : null}
+      <circle cx={at.x} cy={at.y} r="8" />
+      <circle className="dot" cx={at.x} cy={at.y} r="2.5" />
+      <text x={at.x + 12} y={at.y + 4} fontSize="11">{label}</text>
+    </g>
+  );
+}
+
+function GuidedCross({ at }: { at: { x: number; y: number } }) {
+  return (
+    <g className="map-mark" pointerEvents="none">
+      <path d={`M ${at.x - 7} ${at.y} H ${at.x + 7} M ${at.x} ${at.y - 7} V ${at.y + 7}`} />
+    </g>
+  );
+}
+
+/** Where the nose or the gimbal looks. */
+function LookMark({ at, from }: { at: { x: number; y: number }; from: { x: number; y: number } | null }) {
+  return (
+    <g className="map-mark look" pointerEvents="none">
+      {from ? <line x1={from.x} y1={from.y} x2={at.x} y2={at.y} strokeDasharray="1 5" /> : null}
+      <path d={`M ${at.x - 10} ${at.y} Q ${at.x} ${at.y - 10} ${at.x + 10} ${at.y} Q ${at.x} ${at.y + 10} ${at.x - 10} ${at.y} Z`} />
+      <circle cx={at.x} cy={at.y} r="3" />
+    </g>
+  );
+}
+
+function Ruler({ a, b, label }: { a: { x: number; y: number }; b: { x: number; y: number }; label: string }) {
+  return (
+    <g className="map-mark measure" pointerEvents="none">
+      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+      <circle cx={a.x} cy={a.y} r="3.5" />
+      <circle cx={b.x} cy={b.y} r="3.5" />
+      <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2 - 8} textAnchor="middle" fontSize="12">{label}</text>
     </g>
   );
 }

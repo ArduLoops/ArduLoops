@@ -90,6 +90,92 @@ mod diagnostics_tests {
         assert_eq!(mode_number(&s, "LOITER"), Some(5));
     }
 
+    fn mode_msg(at: u8, total: u8, n: u32, pick: bool) -> MavMessage {
+        MavMessage::AVAILABLE_MODES(mavlink::dialects::ardupilotmega::AVAILABLE_MODES_DATA {
+            custom_mode: n,
+            properties: if pick { MavModeProperty::empty() } else { MavModeProperty::MAV_MODE_PROPERTY_NOT_USER_SELECTABLE },
+            number_modes: total,
+            mode_index: at,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_mode_refresh_keeps_the_rows_until_new_answers_come() {
+        let mut st = LinkState::new();
+        st.sample.frame = "copter".into();
+        let hdr = MavHeader { system_id: 1, component_id: st.target_component, sequence: 0 };
+        for (at, n) in [(1, 0), (2, 5), (3, 23)] {
+            handle_msg(&mut st, &hdr, mode_msg(at, 3, n, n != 23));
+        }
+        assert_eq!(next_mode_index(&st), None);
+        assert!(!st.sample.modes[2].pick);
+        // The first monitor message already means a change: the firmware does not send it before one.
+        handle_msg(&mut st, &hdr, MavMessage::AVAILABLE_MODES_MONITOR(mavlink::dialects::ardupilotmega::AVAILABLE_MODES_MONITOR_DATA { seq: 1 }));
+        assert_eq!(st.sample.modes.len(), 3);
+        st.modes_cursor = 0;
+        assert_eq!(next_mode_index(&st), Some(1));
+        for (at, n) in [(1, 0), (2, 5), (3, 23)] {
+            handle_msg(&mut st, &hdr, mode_msg(at, 3, n, true));
+        }
+        assert_eq!(next_mode_index(&st), None);
+        assert!(st.sample.modes[2].pick);
+        // The same sequence repeats every few seconds and asks nothing.
+        handle_msg(&mut st, &hdr, MavMessage::AVAILABLE_MODES_MONITOR(mavlink::dialects::ardupilotmega::AVAILABLE_MODES_MONITOR_DATA { seq: 1 }));
+        assert_eq!(next_mode_index(&st), None);
+        // A shorter list drops the rows past its end.
+        refresh_modes(&mut st);
+        handle_msg(&mut st, &hdr, mode_msg(1, 2, 0, true));
+        assert_eq!(st.sample.modes.len(), 2);
+        assert_eq!(st.modes_stale, vec![2]);
+    }
+
+    #[test]
+    fn a_refresh_without_a_list_tries_twice_more() {
+        let mut st = LinkState::new();
+        st.modes_asks = MODES_FIRST_TRIES;
+        refresh_modes(&mut st);
+        assert_eq!(st.modes_asks, MODES_FIRST_TRIES - 2);
+    }
+
+    #[test]
+    fn a_guided_target_keeps_centimetres() {
+        let go = guided_command(1, 1, GuidedOrder::Goto { lat: -35.3632621, lon: 149.1652374, alt: 25.0 });
+        assert_eq!(go.command, MavCmd::MAV_CMD_DO_REPOSITION);
+        assert_eq!((go.x, go.y, go.z), (-353632621, 1491652374, 25.0));
+        assert_eq!(go.param2, 1.0);
+        // Home is above sea level: a relative altitude here would move the height of the ground.
+        let home = guided_command(1, 1, GuidedOrder::Home { lat: 1.0, lon: 2.0, amsl: 584.0 });
+        assert_eq!((home.frame, home.z, home.param1), (MavFrame::MAV_FRAME_GLOBAL, 584.0, 0.0));
+        assert_eq!(guided_command(1, 1, GuidedOrder::Speed { ms: 7.0, air: false }).param1, 1.0);
+        let up = guided_command(1, 1, GuidedOrder::Takeoff { alt: 10.0 });
+        assert_eq!((up.command, up.x, up.y, up.z), (MavCmd::MAV_CMD_NAV_TAKEOFF, 0, 0, 10.0));
+        assert_eq!(up.frame, MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT);
+    }
+
+    #[test]
+    fn flying_comes_from_the_heartbeat_and_survives_a_failsafe() {
+        let mut st = LinkState::new();
+        let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+        let mut beat = |status| {
+            handle_msg(
+                &mut st,
+                &hdr,
+                MavMessage::HEARTBEAT(HEARTBEAT_DATA {
+                    mavtype: MavType::MAV_TYPE_QUADROTOR,
+                    autopilot: MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                    system_status: status,
+                    ..Default::default()
+                }),
+            );
+            st.sample.flying
+        };
+        assert_eq!(beat(MavState::MAV_STATE_CRITICAL), None);
+        assert_eq!(beat(MavState::MAV_STATE_STANDBY), Some(false));
+        assert_eq!(beat(MavState::MAV_STATE_ACTIVE), Some(true));
+        assert_eq!(beat(MavState::MAV_STATE_CRITICAL), Some(true));
+    }
+
     #[test]
     fn diagnostics_keep_ack_and_live_flow_but_ignore_other_vehicles() {
         let mut st = LinkState::new();

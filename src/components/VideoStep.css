@@ -1,0 +1,4 @@
+@layer components {
+  .vs-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+  .vs-preview { display: flex; width: 100%; max-width: 720px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; }
+}

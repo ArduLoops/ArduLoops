@@ -25,7 +25,8 @@ The start page itself is [`docs/start.md`](docs/start.md) (English) and [`docs/s
 
 - [Loops](docs/loops.md) — the map, the scheme for the card you picked, and the traces
 - [SITL](docs/sitl.md) — start official firmware from the left rail
-- [Setup](docs/setup.md) — frame, motors, radio, sensors, modes, failsafe
+- [Setup](docs/setup.md) — frame, motors, radio, sensors, modes, failsafe, OSD
+- [Video](docs/video.md) — a USB receiver, WebRTC, RTSP, or OpenIPC in a window
 - [Parameters](docs/parameters.md) — the live set, a `.parm` file, lab Init
 - [Logs](docs/logs.md) — DataFlash on the board, and a live `.tlog`
 - [Missions](docs/missions.md) — draw a route and upload it

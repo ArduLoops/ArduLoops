@@ -20,6 +20,7 @@ import {
   type PointKind,
   type Pt,
   type Vehicle,
+  withoutPoint,
 } from "../lib/missionPlan";
 import { ActIcon } from "./actIcons";
 import { cmdByKind, paramIndex, storedOn, type CmdField, type CmdSpec, type ParamKey, type Params } from "../lib/missionCommands";
@@ -206,14 +207,7 @@ export function MissionEditor({
   }
 
   function removePoint(i: number) {
-    // Point references in jumps and ROIs shift with the list.
-    const shift = (acts: Act[]) =>
-      acts.filter((a) => !(ACTS[a.kind].a?.point && a.a === i)).map((a) => (ACTS[a.kind].a?.point && a.a > i ? { ...a, a: a.a - 1 } : a));
-    setPlan((p) => ({
-      ...p,
-      ...(p.pre ? { pre: shift(p.pre) } : {}),
-      points: p.points.filter((_, j) => j !== i).map((pt) => (pt.acts ? { ...pt, acts: shift(pt.acts) } : pt)),
-    }));
+    setPlan((p) => withoutPoint(p, i));
     if (sel === i) onSelect(null);
     else if (sel != null && sel > i) onSelect(sel - 1);
   }

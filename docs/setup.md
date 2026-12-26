@@ -22,6 +22,19 @@
 4. **Airspeed.** If there is no airspeed sensor, say so here. The usual default expects a sensor that may not be fitted.
 5. **Battery.** The same step as on a copter.
 
+## OSD
+
+**Extras → OSD** sets what the goggles or the monitor draw over the video, on a copter and on a plane. ArduPilot draws this text; ArduLoops only places it.
+
+1. **Display.** Pick the OSD type. For MSP and DisplayPort goggles, also pick the port they are wired to. These settings need a reboot, and the step says so.
+2. **Screens.** There are up to four. ArduPilot lists the elements of a screen only while the screen is on, so the editor offers to turn it on and read them.
+3. **Editor.** Drag an element, or select it and use the arrow keys. The list shows the elements that this board has, with a switch and a search. The editor names the elements that overlap and those that leave the screen. **Copy this screen to…** repeats the layout on another screen.
+4. **Write.** Nothing goes to the board until **Review and write** lists the changes and you confirm them. The app then reads every value back and names the ones the board did not confirm. The vehicle must be disarmed.
+
+The editor draws example values in its own characters. The goggles show their own font. On an analog OSD, an NTSC camera shows nothing below the dashed line.
+
+**General** and **Warnings** hold the shared settings, such as the units and the battery voltage that starts to blink. ArduPilot: [OSD overview](https://ardupilot.org/copter/docs/common-osd-overview.html).
+
 Copter: [First Time Setup](https://ardupilot.org/copter/docs/initial-setup.html). Plane: [First Time Setup](https://ardupilot.org/plane/docs/first-time-setup.html).
 
 **Options → Init**, while the link is up and the vehicle is disarmed, writes the lab stand dump so a blank board can arm. That dump is for the stand. It is the wrong file to take outdoors.

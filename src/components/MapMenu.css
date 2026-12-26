@@ -1,0 +1,42 @@
+@layer components {
+  .map-menu {
+    position: fixed; z-index: var(--z-window); width: 236px; max-height: calc(100dvh - 16px); overflow: auto; box-sizing: border-box; padding: 6px;
+    display: flex; flex-direction: column; gap: 1px; border-radius: 8px;
+    background: var(--panel); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong), 0 6px 18px rgb(0 0 0 / 0.45);
+    font-size: 12px; line-height: 1.35;
+  }
+  .map-menu p { margin: 0; padding: 2px 8px; color: var(--dim); }
+  .map-menu p.warn { color: var(--amber); }
+  .map-menu p.bad { color: var(--hot); overflow-wrap: anywhere; }
+  .map-menu .map-menu-group {
+    margin-top: 5px; padding: 5px 8px 2px; border-top: 1px solid var(--line-strong);
+    color: var(--dim); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
+  }
+  .map-menu .map-menu-item {
+    margin: 0; padding: 5px 8px; min-height: 26px; border-radius: 5px; background: transparent; color: var(--ink);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; text-align: left; flex: none;
+  }
+  .map-menu .map-menu-item:hover:not(:disabled), .map-menu .map-menu-item:focus-visible { background: var(--btn); }
+  .map-menu .map-menu-item:disabled { background: transparent; color: var(--faint); }
+  .map-menu .map-menu-item.danger:not(:disabled) { color: var(--hot); }
+  .map-menu .map-menu-item > small { color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .map-menu form { display: flex; flex-direction: column; gap: 8px; padding: 4px 2px 2px; }
+  .map-menu label { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; }
+  .map-menu label.wide { flex-direction: column; align-items: stretch; gap: 4px; }
+  .map-menu input {
+    width: 68px; flex: none; box-sizing: border-box; background: var(--sunk); color: var(--ink); border: 0; border-radius: 6px; padding: 4px 6px;
+  }
+  .map-menu label.wide input { width: 100%; }
+  .map-menu .map-menu-go { margin: 0; padding: 6px 8px; font-size: 12px; }
+  .map-mark line, .map-mark circle, .map-mark path { fill: none; stroke: var(--violet); stroke-width: 1.8; }
+  .map-mark circle.dot { fill: var(--violet); stroke: none; }
+  .map-mark text { fill: var(--violet); }
+  .map-mark.look line, .map-mark.look circle, .map-mark.look path { stroke: #80cbc4; }
+  .map-mark.measure line, .map-mark.measure circle { stroke: var(--amber); }
+  .map-mark.measure text { fill: var(--amber); font-weight: 600; }
+  @media (max-width: 768px) {
+    .map-menu .map-menu-item { min-height: 38px; font-size: 13px; }
+    .map-menu .map-menu-go { min-height: 40px; font-size: 13px; }
+    .map-menu input { min-height: 32px; font-size: 16px; }
+  }
+}

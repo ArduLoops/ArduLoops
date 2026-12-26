@@ -1,6 +1,6 @@
 [package]
 name = "arduloops"
-version = "2.20.0"
+version = "2.21.0"
 description = "ArduLoops"
 authors = ["IAMPM"]
 edition = "2021"
@@ -39,6 +39,9 @@ base64 = "0.22"
 tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 flate2 = "1.0"
 sha2 = "0.10"
+# RTSP digest login.
+md-5 = "0.10"
+socket2 = "0.6"
 tar = "0.4"
 uuid = { version = "1.11", features = ["v4"] }
 zip = { version = "0.6.6", default-features = false, features = ["deflate"] }

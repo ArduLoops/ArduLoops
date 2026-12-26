@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard";
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import type { Components } from "react-markdown";
 import Markdown, { defaultUrlTransform } from "react-markdown";
@@ -178,6 +179,7 @@ function wizardTitle(tr: typeof import("../i18n/i18n").t, name: string): string 
   if (name === "failsafe_test") return tr("Radio failsafe test");
   if (name === "servos") return tr("Servo outputs");
   if (name === "airspeed") return tr("Airspeed");
+  if (name === "osd") return tr("OSD screens");
   if (name === "flow_check") return tr("Optical flow check");
   return name;
 }
@@ -2467,24 +2469,6 @@ function lastUserAsk(messages: Msg[]): { text: string; images: string[] } | null
     return { text: messages[i].body, images };
   }
   return null;
-}
-
-/** The clipboard API needs a focused, permitted page; the older copy command covers the rest. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  }
 }
 
 /** Whether this block is a reply whose copy row shows the buttons. */

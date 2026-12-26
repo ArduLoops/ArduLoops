@@ -8,14 +8,14 @@
  * Pause and plot span follow the main window over a BroadcastChannel.
  */
 
-export type DetachKind = "live" | "chart" | "doc" | "board" | "assistant" | "findings" | "studio";
+export type DetachKind = "live" | "chart" | "doc" | "board" | "assistant" | "findings" | "studio" | "video";
 
 export type Detached = { kind: DetachKind; label: string; payload: unknown };
 
 const PAYLOAD_KEY = "arduloops.detach.";
 const CHANNEL = "arduloops.windows";
 /** Kinds with one window: opening again updates and raises it. The others get a new window per item. */
-const SINGLE: Record<DetachKind, boolean> = { live: true, board: true, assistant: true, chart: false, doc: false, findings: false, studio: false };
+const SINGLE: Record<DetachKind, boolean> = { live: true, board: true, assistant: true, chart: false, doc: false, findings: false, studio: false, video: true };
 const SIZE: Record<DetachKind, { width: number; height: number }> = {
   live: { width: 520, height: 860 },
   chart: { width: 900, height: 560 },
@@ -24,6 +24,7 @@ const SIZE: Record<DetachKind, { width: number; height: number }> = {
   assistant: { width: 480, height: 780 },
   findings: { width: 760, height: 640 },
   studio: { width: 820, height: 560 },
+  video: { width: 960, height: 580 },
 };
 
 /** The label `detachWindow` gives a single-window kind. */

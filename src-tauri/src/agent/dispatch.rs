@@ -1675,14 +1675,23 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
         let ids: Vec<&str> = steps.iter().filter_map(|step| step["id"].as_str()).collect();
         return json!({ "ok": false, "error": format!("No step `{section}`."), "steps": ids });
     };
-    let names: Vec<String> = step["params"].as_array().map(|list| list.iter().filter_map(|name| name.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let mut names: Vec<String> = step["params"].as_array().map(|list| list.iter().filter_map(|name| name.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // Three parameters an element on four screens is too many to list: the screens are given as a layout.
+    let screens = (section == "osd").then(|| osd_screens(&sample.params));
+    if screens.is_some() {
+        names = sample.params.keys().filter(|name| name.starts_with("OSD_")).cloned().collect();
+        names.sort();
+    }
     let params: serde_json::Map<String, Value> = names.iter().map(|name| (name.clone(), sample.params.get(name).map(|v| json!(v)).unwrap_or(Value::Null))).collect();
     let downloaded = sample.param_count > 0 && sample.param_indices.len() >= sample.param_count as usize;
     let mut note = String::from("`params` are the names this step reads, with the value on the link now; null means it has not arrived. At most 160 names are listed; `list_params` finds the rest. `wizard` is the wizard_widget id for this step, when it has one.");
     if !downloaded {
         note.push_str(" `params_complete: false`: the parameter download is still running, so a step can list fewer names than it reads.");
     }
-    json!({
+    if screens.is_some() {
+        note.push_str(" `params` here are the shared `OSD_*` settings. `screens` is each display screen: `shown` maps an element to its [X, Y] character cell from the top left, `not_shown` lists the elements this board has but does not draw. The parameters of element E on screen n are `OSDn_E_EN`, `OSDn_E_X` and `OSDn_E_Y`. ArduPilot hides the elements of a screen that is off (`OSDn_ENABLE` 0), and every other OSD parameter while `OSD_TYPE` is 0, so their absence then does not mean the firmware lacks them. `ARMING`, `BATTBAR`, `CELLVOLT`, `CRSSHAIR`, `HOMEDIR`, `HOMEDIST` and `POWER` are drawn only by `OSD_TYPE` 3 (MSP), whatever `_EN` says.");
+    }
+    let mut out = json!({
         "id": step["id"],
         "title": step["title"],
         "group": step["group"],
@@ -1695,7 +1704,35 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
         "params_complete": downloaded,
         "age_s": age_s,
         "note": note,
-    })
+    });
+    if let Some(screens) = screens {
+        out["screens"] = screens;
+    }
+    out
+}
+
+/// The display screens (1 to 4; 5 and 6 edit parameters) as the board's parameters describe them.
+/// Any `OSDn_<NAME>_EN` with `_X` and `_Y` is an element, as in `src/lib/osd.ts`.
+pub(crate) fn osd_screens(params: &std::collections::HashMap<String, f64>) -> Value {
+    let mut out = Vec::new();
+    for n in 1..=4 {
+        let head = format!("OSD{n}_");
+        let Some(on) = params.get(&format!("{head}ENABLE")) else { continue };
+        let mut names: Vec<&str> = params.keys().filter_map(|name| name.strip_prefix(&head)?.strip_suffix("_EN")).collect();
+        names.sort_unstable();
+        let mut shown = serde_json::Map::new();
+        let mut not_shown = Vec::new();
+        for name in names {
+            let (Some(x), Some(y)) = (params.get(&format!("{head}{name}_X")), params.get(&format!("{head}{name}_Y"))) else { continue };
+            if params.get(&format!("{head}{name}_EN")).is_some_and(|v| *v != 0.0) {
+                shown.insert(name.to_string(), json!([*x as i64, *y as i64]));
+            } else {
+                not_shown.push(name);
+            }
+        }
+        out.push(json!({ "screen": n, "on": *on != 0.0, "text_resolution": params.get(&format!("{head}TXT_RES")), "shown": shown, "not_shown": not_shown }));
+    }
+    json!(out)
 }
 
 fn arg_strings(args: &Value, plural: &str, single: &str, limit: usize) -> Vec<String> {

@@ -18,6 +18,7 @@
   body.mission-drag, body.mission-drag * { user-select: none; -webkit-user-select: none; }
   .mission-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; align-items: center; }
   .mission-fit { margin: 0; padding: 2px 8px; font-size: 12px; line-height: 16px; }
+  .mission-fit svg { display: block; }
   .mission-layer {
     margin: 0; padding: 2px 6px; font-size: 12px; line-height: 16px; height: 20px;
     background: var(--btn); color: var(--ink); border: 0; border-radius: 6px; cursor: pointer;

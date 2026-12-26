@@ -1,0 +1,4 @@
+@layer components {
+  .pf-port { display: flex; flex-direction: column; gap: 8px; }
+  .frs-note.pf-unread { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+}

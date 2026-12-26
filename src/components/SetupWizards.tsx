@@ -190,7 +190,7 @@ export function MotorWizard() {
 }
 
 export function stepGlance(
-  kind: "frame" | "motors" | "radio" | "level" | "compass" | "modes" | "failsafe" | "battery" | "servos" | "airspeed" | "airframe",
+  kind: "frame" | "motors" | "radio" | "level" | "compass" | "modes" | "failsafe" | "battery" | "servos" | "airspeed" | "airframe" | "osd" | "video",
   vehicle: "copter" | "plane",
   params: Record<string, number>,
   rc: number[],
@@ -303,6 +303,11 @@ export function stepGlance(
     if (layout == null) return { text: "No surfaces yet", live: false };
     const q = whole(param(params, "Q_ENABLE"));
     return { text: q ? `${LAYOUT_NAMES[layout]} · QuadPlane` : LAYOUT_NAMES[layout], live: true };
+  }
+  if (kind === "osd") {
+    const type = whole(param(params, "OSD_TYPE"));
+    if (type == null) return { text: "", live: false };
+    return type === 0 ? { text: "No OSD", live: false, off: true } : { text: "OSD is on", live: true };
   }
   if (kind === "compass") return compassGlance(params);
   return { text: "", live: false };

@@ -17,6 +17,9 @@ import { gainEcho } from "./GainPresets";
 
 const COPTER_MODES = ["STABILIZE", "ALT_HOLD", "LOITER", "POSHOLD", "ACRO", "LAND", "RTL"];
 
+/** Modes nobody chooses: the plane's start-up state. */
+const NOT_A_CHOICE = new Set(["INITIALISING", "INITIALIZING"]);
+
 export type LogRow = { t: string; msg: string; kind: string };
 
 const STATUS_KIND: Record<string, "ok" | "bad" | "dim"> = {
@@ -369,9 +372,18 @@ function FlightBar({
     (s) => (s.modes ?? []).filter((m) => m.pick).map((m) => m.name),
     (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
   );
+  // Modes the vehicle has but its own settings switch off: listed, so a missing one is not a riddle.
+  const off = usePicked(
+    (s) => (s.modes ?? []).filter((m) => !m.pick && !NOT_A_CHOICE.has(m.name)).map((m) => m.name),
+    (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
+  );
   const first = board.length ? modes.filter((m) => board.includes(m)) : modes;
   const rest = board.filter((m) => !first.includes(m));
   const known = [...first, ...rest];
+  // Which modes may be chosen follows the parameters, so opening the menu asks the vehicle again.
+  const refresh = () => {
+    if (frameLive(vehicle, getLatest())) send({ op: "modes_refresh" });
+  };
   const modeOptions = known.includes(face.mode) || face.mode === "?" ? first : [...first, face.mode];
   return (
     <div className="flight">
@@ -379,6 +391,10 @@ function FlightBar({
         title={t("Flight mode")}
         aria-label={t("Mode")}
         disabled={!face.ok}
+        onPointerDown={refresh}
+        onKeyDown={(ev) => {
+          if (ev.key === " " || ev.key === "Enter" || ev.key === "F4" || ev.key.startsWith("Arrow")) refresh();
+        }}
         value={modeOptions.includes(face.mode) || rest.includes(face.mode) ? face.mode : modeOptions[0] ?? face.mode}
         onChange={(ev) => {
           const before = getLatest();
@@ -395,6 +411,13 @@ function FlightBar({
           <optgroup label={t("Other modes")}>
             {rest.map((m) => (
               <option key={m} value={m}>{m}</option>
+            ))}
+          </optgroup>
+        ) : null}
+        {off.filter((m) => !modeOptions.includes(m)).length ? (
+          <optgroup label={t("Off in the vehicle's settings")}>
+            {off.filter((m) => !modeOptions.includes(m)).map((m) => (
+              <option key={m} value={m} disabled>{m}</option>
             ))}
           </optgroup>
         ) : null}

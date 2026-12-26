@@ -867,6 +867,9 @@ fn request_available_mode(conn: &dyn MavConnection<MavMessage>, st: &LinkState, 
     );
 }
 
+/// Asks for index 1 before the app takes it that the firmware has no AVAILABLE_MODES.
+const MODES_FIRST_TRIES: u16 = 5;
+
 /// The next mode index to ask for: none while the list is whole, index 1 until the count is known.
 fn next_mode_index(st: &LinkState) -> Option<u8> {
     if st.modes_total == 0 {
@@ -875,7 +878,18 @@ fn next_mode_index(st: &LinkState) -> Option<u8> {
     let total = st.modes_total.min(u8::MAX as usize) as u8;
     (1..=total)
         .map(|k| ((st.modes_cursor as usize + k as usize - 1) % total as usize) as u8 + 1)
-        .find(|&k| !st.sample.modes.iter().any(|row| row.at == k))
+        .find(|&k| st.modes_stale.contains(&k) || !st.sample.modes.iter().any(|row| row.at == k))
+}
+
+/// Ask for the whole mode list again. The rows stay until their answers come, so the menu does not blink.
+fn refresh_modes(st: &mut LinkState) {
+    if st.modes_total == 0 {
+        // No list yet: two more tries. Firmware before 4.6 does not answer.
+        st.modes_asks = st.modes_asks.min(MODES_FIRST_TRIES - 2);
+        return;
+    }
+    st.modes_stale = st.sample.modes.iter().map(|row| row.at).collect();
+    st.modes_asks = 0;
 }
 
 /// AUTOPILOT_VERSION names the board (board id, uid, firmware); the header and the controller library need it.

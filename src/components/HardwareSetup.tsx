@@ -13,6 +13,8 @@ import { FailsafeStep } from "./FailsafeStep";
 import { ModesStep } from "./ModesStep";
 import { RadioStep } from "./RadioStep";
 import { MotorsStep } from "./MotorsStep";
+import { OsdStep } from "./OsdStep";
+import { VideoStep } from "./VideoStep";
 import { PlaneOutputsStep } from "./PlaneOutputsStep";
 import { PreArmHead } from "./ArmingChecks";
 import { BoardDoc } from "./BoardDoc";
@@ -42,13 +44,13 @@ function liveNum(sample: Sample, key: string): number | null {
 const COPTER_GUIDE = "https://ardupilot.org/copter/docs/configuring-hardware.html";
 const PLANE_GUIDE = "https://ardupilot.org/plane/docs/plane-configuration-landing-page.html";
 
-type Group = "Airframe" | "Sensors" | "Outputs" | "Control" | "Safety";
+type Group = "Airframe" | "Sensors" | "Outputs" | "Control" | "Safety" | "Extras";
 
 type Step = {
   id: string;
   title: string;
   body: string;
-  kind: "frame" | "motors" | "radio" | "level" | "compass" | "modes" | "failsafe" | "battery" | "servos" | "airspeed" | "airframe";
+  kind: "frame" | "motors" | "radio" | "level" | "compass" | "modes" | "failsafe" | "battery" | "servos" | "airspeed" | "airframe" | "osd" | "video";
   group: Group;
   /** Not needed to fly: hidden by the Required filter and not counted. */
   optional?: boolean;
@@ -113,8 +115,31 @@ const MODES: Step = {
   wizard: "modes",
 };
 
+const OSD: Step = {
+  id: "osd",
+  title: "OSD",
+  body: "Flight data over the video: which display it is, and where each value sits on every screen.",
+  kind: "osd",
+  group: "Extras",
+  optional: true,
+  params: ["OSD*"],
+  wizard: "osd",
+  needs: "OSD_TYPE",
+};
+
+// A setting of this app: no parameters, so setup_status does not know it, and it shows without a vehicle.
+const VIDEO: Step = {
+  id: "video",
+  title: "Video",
+  body: "The picture from the vehicle, in a window over the app or on another screen.",
+  kind: "video",
+  group: "Extras",
+  optional: true,
+  params: [],
+};
+
 // The frame first; outputs after the sensors, since motor tests and ESC setup run on a pack the battery step has calibrated.
-const GROUPS: Group[] = ["Airframe", "Sensors", "Outputs", "Control", "Safety"];
+const GROUPS: Group[] = ["Airframe", "Sensors", "Outputs", "Control", "Safety", "Extras"];
 
 const COPTER_FS = ["FS_THR_ENABLE", "FS_THR_VALUE", "FS_GCS_ENABLE", "FS_EKF_ACTION", "FS_EKF_THRESH", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
 const PLANE_FS = ["THR_FAILSAFE", "THR_FS_VALUE", "FS_SHORT_ACTN", "FS_SHORT_TIMEOUT", "FS_LONG_ACTN", "FS_LONG_TIMEOUT", "FS_GCS_ENABL", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
@@ -129,6 +154,8 @@ const COPTER: Step[] = [
   RADIO,
   MODES,
   { id: "failsafe", title: "Failsafes", body: "Choose what the vehicle does when the radio or the battery is lost, before the first flight.", kind: "failsafe", group: "Safety", params: COPTER_FS, wizard: "failsafe" },
+  OSD,
+  VIDEO,
 ];
 
 const PLANE: Step[] = [
@@ -141,6 +168,8 @@ const PLANE: Step[] = [
   RADIO,
   MODES,
   { id: "failsafe", title: "Failsafes", body: "Choose what the plane does when the radio or the battery is lost. The EKF threshold stays in the wiki.", kind: "failsafe", group: "Safety", params: PLANE_FS, wizard: "failsafe" },
+  OSD,
+  VIDEO,
 ];
 
 const STATE_LABEL: Record<StepState, string> = { done: "Done", warn: "Needs attention", fail: "Blocks arming", todo: "To do", opt: "Optional", off: "Off" };
@@ -185,6 +214,12 @@ function StepIcon({ kind }: { kind: Step["kind"] }) {
   }
   if (kind === "airspeed") {
     return <svg {...p}><path d="M2 9h8l4-3v5H2z" /></svg>;
+  }
+  if (kind === "osd") {
+    return <svg {...p}><rect x="1.8" y="3" width="12.4" height="10" rx="1.5" /><path d="M4 6h2.5M9.5 6H12M4 10.5h2.5M9.5 10.5H12M6.5 8.2h3" /></svg>;
+  }
+  if (kind === "video") {
+    return <svg {...p}><rect x="1.8" y="4" width="8.4" height="8" rx="1.5" /><path d="M10.2 7.2l4-2.2v6l-4-2.2" /></svg>;
   }
   if (kind === "airframe") {
     return <svg {...p}><path d="M8 1.5v13M1.5 7h13M5.5 13h5" /></svg>;
@@ -769,6 +804,8 @@ export const HardwareSetup = memo(function HardwareSetup() {
               {step.kind === "servos" ? <PlaneOutputsStep /> : null}
               {step.kind === "airspeed" ? <AirspeedWizard /> : null}
               {step.kind === "airframe" ? <PlaneAirframeStep /> : null}
+              {step.kind === "osd" ? <OsdStep /> : null}
+              {step.kind === "video" ? <VideoStep /> : null}
             </div>
           )}
           {overview ? (

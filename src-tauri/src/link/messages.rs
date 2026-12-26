@@ -278,6 +278,60 @@ fn read_mission(
     Err("Mission download timed out".into())
 }
 
+/// The order as ArduPilot takes it. ArduCopter accepts NAV_TAKEOFF only in the relative-altitude frame.
+pub(crate) fn guided_command(target_system: u8, target_component: u8, order: GuidedOrder) -> COMMAND_INT_DATA {
+    let mut cmd = COMMAND_INT_DATA {
+        frame: MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT,
+        target_system,
+        target_component,
+        ..Default::default()
+    };
+    let place = |cmd: &mut COMMAND_INT_DATA, lat: f64, lon: f64| {
+        cmd.x = (lat * 1e7).round() as i32;
+        cmd.y = (lon * 1e7).round() as i32;
+    };
+    match order {
+        GuidedOrder::Goto { lat, lon, alt } => {
+            cmd.command = MavCmd::MAV_CMD_DO_REPOSITION;
+            cmd.param1 = -1.0; // the vehicle's own speed
+            cmd.param2 = 1.0; // MAV_DO_REPOSITION_FLAGS_CHANGE_MODE
+            cmd.param4 = f32::NAN; // no yaw; on a plane, a clockwise circle
+            place(&mut cmd, lat, lon);
+            cmd.z = alt;
+        }
+        GuidedOrder::Takeoff { alt } => {
+            cmd.command = MavCmd::MAV_CMD_NAV_TAKEOFF;
+            cmd.z = alt;
+        }
+        GuidedOrder::Speed { ms, air } => {
+            cmd.command = MavCmd::MAV_CMD_DO_CHANGE_SPEED;
+            cmd.param1 = if air { 0.0 } else { 1.0 };
+            cmd.param2 = ms;
+            cmd.param3 = -1.0; // throttle unchanged
+        }
+        GuidedOrder::Look { lat, lon } => {
+            cmd.command = MavCmd::MAV_CMD_DO_SET_ROI_LOCATION;
+            place(&mut cmd, lat, lon);
+        }
+        GuidedOrder::LookOff => cmd.command = MavCmd::MAV_CMD_DO_SET_ROI_NONE,
+        GuidedOrder::Home { lat, lon, amsl } => {
+            cmd.command = MavCmd::MAV_CMD_DO_SET_HOME;
+            cmd.frame = MavFrame::MAV_FRAME_GLOBAL;
+            place(&mut cmd, lat, lon);
+            cmd.z = amsl;
+        }
+        GuidedOrder::Photo => {
+            cmd.command = MavCmd::MAV_CMD_DO_DIGICAM_CONTROL;
+            cmd.x = 1; // shoot
+        }
+        GuidedOrder::MissionItem { seq } => {
+            cmd.command = MavCmd::MAV_CMD_DO_SET_MISSION_CURRENT;
+            cmd.param1 = seq as f32;
+        }
+    }
+    cmd
+}
+
 fn apply_cmd(
     conn: &dyn MavConnection<MavMessage>,
     st: &mut LinkState,
@@ -597,6 +651,10 @@ fn apply_cmd(
                     custom as f32,
                 );
             }
+        }
+        Cmd::ModesRefresh => refresh_modes(st),
+        Cmd::Guided(order) => {
+            send_msg(conn, &MavMessage::COMMAND_INT(guided_command(st.target_system, st.target_component, order)));
         }
         Cmd::CommandLong {
             command,
@@ -1207,6 +1265,7 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             mavtype,
             autopilot,
             base_mode,
+            system_status,
             ..
         }) => {
             if mavtype == MavType::MAV_TYPE_GCS {
@@ -1235,6 +1294,11 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
                 None => copter_mode(custom_mode),
             };
             st.sample.armed = base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
+            match system_status {
+                MavState::MAV_STATE_ACTIVE => st.sample.flying = Some(true),
+                MavState::MAV_STATE_STANDBY => st.sample.flying = Some(false),
+                _ => {}
+            }
         }
         MavMessage::ATTITUDE(ATTITUDE_DATA {
             time_boot_ms,
@@ -1539,15 +1603,15 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
                 pick: !v.properties.contains(MavModeProperty::MAV_MODE_PROPERTY_NOT_USER_SELECTABLE),
             };
             st.modes_total = v.number_modes as usize;
-            st.sample.modes.retain(|old| old.n != row.n && old.at != row.at);
+            st.modes_stale.retain(|at| *at != row.at && *at <= v.number_modes);
+            st.sample.modes.retain(|old| old.n != row.n && old.at != row.at && old.at <= v.number_modes);
             st.sample.modes.push(row);
             st.sample.modes.sort_by_key(|row| row.at);
         }
         MavMessage::AVAILABLE_MODES_MONITOR(v) if header.component_id == st.target_component => {
-            if st.modes_seq.is_some_and(|seq| seq != v.seq) {
-                st.sample.modes.clear();
-                st.modes_total = 0;
-                st.modes_asks = 0;
+            // ArduPilot starts this message only after a change, so the first one is news too.
+            if st.modes_seq != Some(v.seq) {
+                refresh_modes(st);
             }
             st.modes_seq = Some(v.seq);
         }
@@ -1598,7 +1662,9 @@ fn note_boot_time(st: &mut LinkState, time_boot_ms: u32) {
         // Another boot may be other firmware: its modes are asked again.
         st.sample.modes.clear();
         st.modes_total = 0;
+        st.modes_stale.clear();
         st.modes_seq = None;
+        st.sample.flying = None;
         st.modes_asks = 0;
     }
     st.boot_ms = time_boot_ms;

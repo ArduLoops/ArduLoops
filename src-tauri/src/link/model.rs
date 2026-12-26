@@ -274,6 +274,9 @@ pub struct Sample {
     /// The vehicle's flight modes from AVAILABLE_MODES (ArduPilot 4.6 and later), in its order; empty
     /// until they arrive, and on firmware that does not send them.
     pub modes: Vec<ModeRow>,
+    /// Off the ground by the vehicle's own account (HEARTBEAT.system_status): STANDBY is landed, ACTIVE
+    /// is flying. A failsafe replaces both states, so the last known answer stays; `None` before any.
+    pub flying: Option<bool>,
     /// Folder under logs/ that downloads from this board go into: the boot uid, or system-{id} without one.
     pub log_dir: String,
     pub params: HashMap<String, f64>,
@@ -446,6 +449,7 @@ impl Sample {
             board_name: String::new(),
             boot_uid: String::new(),
             modes: Vec::new(),
+            flying: None,
             log_dir: String::new(),
             params: HashMap::new(),
             rc: Vec::new(),
@@ -617,6 +621,13 @@ pub enum Cmd {
     Hover,
     #[serde(rename = "land")]
     Land,
+    /// Ask for every flight mode again: which ones may be chosen follows the parameters.
+    #[serde(rename = "modes_refresh")]
+    ModesRefresh,
+    /// A command from the map, as COMMAND_INT: COMMAND_LONG carries degrees in an f32, metres off.
+    /// Only `/guided` makes it, after its checks.
+    #[serde(skip)]
+    Guided(GuidedOrder),
     #[serde(rename = "stick")]
     Stick {
         roll: f64,
@@ -753,6 +764,22 @@ pub fn normalize_link(raw: &str) -> String {
     format!("tcpout:{s}")
 }
 
+/// What the map's menu asks of the vehicle. `alt` is metres above home, `amsl` metres above sea level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GuidedOrder {
+    Goto { lat: f64, lon: f64, alt: f32 },
+    Takeoff { alt: f32 },
+    /// `air`: a plane's airspeed; else ground speed.
+    Speed { ms: f32, air: bool },
+    /// Keep the nose or the gimbal on a place.
+    Look { lat: f64, lon: f64 },
+    LookOff,
+    Home { lat: f64, lon: f64, amsl: f32 },
+    Photo,
+    /// The mission goes on from this item.
+    MissionItem { seq: u16 },
+}
+
 struct RcState {
     roll: i32,
     pitch: i32,
@@ -815,6 +842,8 @@ struct LinkState {
     modes_asked: Option<Instant>,
     /// The last mode index asked for, so the asks go round the missing ones.
     modes_cursor: u8,
+    /// Mode indexes whose row is kept on screen while it is asked for again.
+    modes_stale: Vec<u8>,
 }
 
 impl LinkState {
@@ -868,6 +897,7 @@ impl LinkState {
             modes_asks: 0,
             modes_asked: None,
             modes_cursor: 0,
+            modes_stale: Vec::new(),
         }
     }
 }

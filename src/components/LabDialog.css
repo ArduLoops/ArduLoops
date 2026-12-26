@@ -4,11 +4,11 @@
   .modal-x { margin: 0; padding: 0 8px; font-size: 18px; line-height: 1.2; background: transparent; color: var(--dim); }
   .modal-x:hover { color: var(--ink); background: var(--btn); }
   .opt-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .opt {
+  :where(li).opt {
     display: flex; align-items: center; gap: 12px;
     padding: 10px 0; border-top: 1px solid var(--line);
   }
-  .opt:first-child { border-top: 0; padding-top: 2px; }
+  :where(li).opt:first-child { border-top: 0; padding-top: 2px; }
   .opt-body { flex: 1; min-width: 0; }
   .opt-body b { display: block; font-size: 13px; font-weight: 650; }
   .opt-body span { display: block; margin-top: 2px; font-size: 12px; color: var(--dim); line-height: 1.35; }

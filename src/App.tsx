@@ -7,6 +7,7 @@ import { Assistant } from "./components/Assistant";
 import { SetupStatusFeed } from "./components/HardwareSetup";
 import { BoardWindow } from "./components/BoardDoc";
 import { ImageViewerHost } from "./components/ImageViewer";
+import { VideoWindowHost } from "./components/VideoView";
 import { WhatsNew } from "./components/WhatsNew";
 import { LogAutoDownload } from "./components/VehicleLogs";
 import { LinkChip } from "./components/LinkChip";
@@ -652,6 +653,7 @@ export function App() {
       </VehicleView>
       <ImageViewerHost />
       <WhatsNew />
+      <VideoWindowHost />
       <Assistant home={shell === "home" && !(boardOpen && boardScreen)} onOpenOptions={() => setLabOpen(true)} onOpenHome={() => onShell("home")} />
       {import.meta.env.DEV && <StudioRecorder />}
     </div>

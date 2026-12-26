@@ -1,10 +1,10 @@
-### What's new in 2.20.0
+### What's new in 2.21.0
 
-See how your loops really work in flight: the schemes now follow the ArduPilot firmware step by step, with live values.
+See what your vehicle sees and send it where you want, right from the map.
 
-- **Inside the motor mixer** — see how throttle, roll, pitch and yaw add up on each motor, how much yaw room is left, and what gives way when thrust runs out.
-- **What your stick becomes** — the "Pilot stick" block draws the angle the copter will follow after a full stick step, with your own settings.
-- **How far you can lean** — the "lean angle" block shows how much throttle a lean costs and the angle where the copter can no longer hold height.
-- **The angle loop, live** — watch the error move along the firmware's own curve, and see whether the EKF trusts its sensors.
-- **More for planes** — turn rate, the bank limit before a stall, and how airspeed scales the surfaces.
-- **A clearer filter chart** — frequencies from 0 to 300 Hz on an even scale, as in FilterReview.
+- **Live video** — a window with the picture from a USB receiver, goggles over HDMI, a network camera or OpenIPC. It stays open on every page. The phone app plays the network sources.
+- **Fly from the map** — right-click the map, or hold a finger on it: fly here, take off, change the altitude or the speed, move home, or fly the mission from any waypoint.
+- **OSD editor** — drag the elements to their places and see at once what overlaps or leaves the screen. The app checks every value it writes.
+- **L1 live** — see the point ahead on the route, the angle to it and the bank it asks for, while the plane flies.
+- **TECS live** — see how the plane trades height for speed, and what throttle and pitch do about it.
+- **Fresh mode list** — the app asks the vehicle for its flight modes each time you open the list.

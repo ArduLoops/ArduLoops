@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "arduloops"
-version = "2.20.0"
+version = "2.21.0"
 dependencies = [
  "addr2line",
  "base64 0.22.1",
@@ -113,6 +113,7 @@ dependencies = [
  "jni 0.21.1",
  "log",
  "mavlink",
+ "md-5",
  "num-traits",
  "reqwest",
  "rusqlite",
@@ -121,6 +122,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2",
+ "socket2",
  "tar",
  "tauri",
  "tauri-build",
@@ -2534,6 +2536,16 @@ dependencies = [
  "memchr",
  "serde",
  "serialport",
+]
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
 ]
 
 [[package]]
