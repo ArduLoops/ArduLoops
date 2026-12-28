@@ -514,7 +514,7 @@ pub fn boards(linked: &str) -> Result<Value, String> {
             )
             .unwrap_or_default();
         let chats: i64 = conn
-            .query_row("SELECT count(*) FROM ai_chat WHERE vehicle_key=?1", [&key], |row| row.get(0))
+            .query_row("SELECT count(*) FROM ai_chat WHERE vehicle_key=?1 AND archived=0", [&key], |row| row.get(0))
             .unwrap_or(0);
         let logs = fs::read_dir(logs_root.join(&key))
             .map(|dir| dir.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "bin")).count())
@@ -540,11 +540,11 @@ pub fn boards(linked: &str) -> Result<Value, String> {
     Ok(json!({ "boards": out }))
 }
 
-/// The assistant chats kept for one board, newest first.
+/// The assistant chats kept for one board, newest first, without the archived ones.
 pub fn board_chats(key: &str) -> Result<Value, String> {
     let conn = open()?;
     let mut stmt = conn
-        .prepare("SELECT id, title, updated_at FROM ai_chat WHERE vehicle_key=?1 ORDER BY updated_at DESC LIMIT 200")
+        .prepare("SELECT id, title, updated_at FROM ai_chat WHERE vehicle_key=?1 AND archived=0 ORDER BY updated_at DESC LIMIT 200")
         .map_err(|e| e.to_string())?;
     let chats: Vec<Value> = stmt
         .query_map([key], |row| Ok(json!({ "id": row.get::<_, String>(0)?, "title": row.get::<_, String>(1)?, "updated_at": row.get::<_, i64>(2)? })))

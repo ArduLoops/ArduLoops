@@ -32,7 +32,7 @@ export type AiStatus = {
   account?: AiAccount;
 };
 
-export type Chat = { id: string; title: string; updated_at: number; vehicle_key?: string };
+export type Chat = { id: string; title: string; updated_at: number; vehicle_key?: string; archived?: boolean };
 export type Msg = { role: string; body: string; at: number };
 export type SavedDocItem = { id?: string; title: string; format: string; url: string };
 export type CloudDoc = { id?: string; title: string; format: string; body: string; shared?: boolean; views?: number; url?: string; updatedAt?: number };
@@ -42,6 +42,8 @@ export type LiveTurn = {
   input?: string;
   thought?: string;
   reply?: string;
+  /** Rows this turn saved to the chat so far. */
+  rows?: number;
   note?: string;
   holds?: number;
   docs?: SavedDocItem[];
@@ -96,6 +98,11 @@ export const ai = {
   create: (vehicle_key = "") => json<Chat>("/ai/chats", { method: "POST", body: JSON.stringify({ vehicle_key }) }),
   rename: (id: string, title: string) =>
     json("/ai/chats/rename", { method: "POST", body: JSON.stringify({ id, title }) }),
+  /** `busy`: chats left as they were, because their turn still runs. */
+  archive: (ids: string[], archived: boolean) =>
+    json<{ done: string[]; busy: string[] }>("/ai/chats/archive", { method: "POST", body: JSON.stringify({ ids, archived }) }),
+  deleteChats: (ids: string[]) =>
+    json<{ done: string[]; busy: string[] }>("/ai/chats/delete", { method: "POST", body: JSON.stringify({ ids }) }),
   thread: (chat: string) => json<{ messages: Msg[]; proposals: Proposal[] }>(`/ai/messages?chat=${encodeURIComponent(chat)}`),
   /** Rate a turn. With `chat` and `turn_at` the bridge sends the whole chat along, with no account attached. */
   feedback: (body: { id: string; rating: "up" | "down"; chat?: string; turn_at?: number; model?: string; }) =>

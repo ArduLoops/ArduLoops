@@ -1742,8 +1742,10 @@ fn flash_reply(
             ),
         };
     }
+    // A first flash over DFU has no vehicle on the link: the plan checked the board itself.
+    let dfu = args["plan_id"].as_str().is_some_and(crate::fc::plan::is_dfu);
     let at = now();
-    {
+    if !dfu {
         let sample = latest.lock().map_err(|_| std::io::Error::other("lock"))?;
         if !bootloader_allowed(&sample, at) {
             let body = serde_json::json!({"error": "A fresh disarmed vehicle heartbeat is required before entering bootloader"});
@@ -1763,6 +1765,10 @@ fn flash_reply(
             )
         }
     };
+    if dfu {
+        let body = serde_json::json!({ "state": "started", "worker": worker, "next_step": "The board restarts into DFU mode; read status." });
+        return reply(socket, 200, "application/json", &serde_json::to_vec(&body)?);
+    }
     tx.send(Cmd::RebootBootloader)
         .map_err(|_| std::io::Error::other("link stopped"))?;
     let body = serde_json::json!({

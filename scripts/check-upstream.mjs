@@ -30,6 +30,7 @@ export const PINNED_UPSTREAMS = {
     regenerate: [
       'node scripts/gen-motor-frames.mjs ../ardupilot  # src/lib/motorFrameData.ts from AP_MotorsMatrix.cpp',
       'node scripts/gen-sitl-catalog.mjs ../ardupilot  # src/lib/sitlCatalog.json from SIM_Frame, SIM_Plane and SIM_QuadPlane',
+      'node scripts/gen-board-catalog.mjs ../ardupilot  # src-tauri/resources/board-catalog.json from the hwdef files',
     ],
     // Checked by hand in the diff between the pin and the new commit.
     review: [

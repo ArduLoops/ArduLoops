@@ -17,27 +17,45 @@ const API: &str = "https://custom.ardupilot.org/api/v1";
 const BRIDGE: &str = "http://127.0.0.1:8767";
 const MAX: usize = 64 * 1024 * 1024;
 const IMAGE: usize = 16 * 1024 * 1024;
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
-fn need(ok: bool, msg: impl Into<String>) -> Result<(), String> {
+pub(crate) fn need(ok: bool, msg: impl Into<String>) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
         Err(msg.into())
     }
 }
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+fn lock_file() -> PathBuf {
+    root().join("flash.lock")
+}
+/// Whether an uploader works now. It holds a system lock on `flash.lock`, which ends with the process in every way it
+/// can end, so a file nobody holds is what an interrupted upload left. A new file has a moment to be taken.
 pub fn flash_in_progress() -> bool {
-    root().join("flash.lock").exists()
+    lock_held(&lock_file())
+}
+fn lock_held(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    if matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
+        return true;
+    }
+    file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(15))
+}
+#[cfg(not(target_os = "android"))]
+fn hold_lock() -> Option<fs::File> {
+    let file = fs::File::open(lock_file()).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     if let Some(p) = std::env::var_os("ARDULOOPS_FIRMWARE_DIR") {
         PathBuf::from(p)
     } else if let Some(p) = std::env::var_os("LOCALAPPDATA") {
@@ -49,7 +67,7 @@ fn root() -> PathBuf {
             .join(".local/share/ArduLoops/firmware")
     }
 }
-fn local(kind: &str, id: &str) -> Result<PathBuf, String> {
+pub(crate) fn local(kind: &str, id: &str) -> Result<PathBuf, String> {
     need(
         id.len() >= 32 && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid local identifier",
@@ -58,10 +76,10 @@ fn local(kind: &str, id: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(&p).map_err(|e| e.to_string())?;
     Ok(p)
 }
-fn load(path: &Path) -> Result<Value, String> {
+pub(crate) fn load(path: &Path) -> Result<Value, String> {
     serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
-fn save(path: &Path, value: &Value) -> Result<(), String> {
+pub(crate) fn save(path: &Path, value: &Value) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid storage path")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = parent.join(format!(".{}.tmp", Uuid::new_v4()));
@@ -72,7 +90,7 @@ fn save(path: &Path, value: &Value) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     fs::rename(tmp, path).map_err(|e| e.to_string())
 }
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     s.bytes()
         .flat_map(|b| {
             if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -83,7 +101,7 @@ fn quote(s: &str) -> String {
         })
         .collect()
 }
-fn request(url: &str, body: Option<&Value>, binary: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn request(url: &str, body: Option<&Value>, binary: bool) -> Result<Vec<u8>, String> {
     let r = match body {
         Some(v) => ureq::post(url)
             .set("Content-Type", "application/json")
@@ -114,7 +132,7 @@ fn bridge(path: &str) -> Result<Value, String> {
     serde_json::from_slice(&request(&format!("{BRIDGE}{path}"), None, false)?)
         .map_err(|e| e.to_string())
 }
-fn field<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
+pub(crate) fn field<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
     args[name]
         .as_str()
         .ok_or_else(|| format!("{name} is required"))
@@ -133,6 +151,12 @@ pub fn call(operation: &str, args: &Value) -> Result<Value, String> {
         "catalog" => catalog(args),
         "build" => build(args),
         "flash" => flash(args),
+        "boards" => match field(args, "action")? {
+            "list" => crate::fc::boards::list(args),
+            "detail" => crate::fc::boards::detail(args),
+            _ => Err("Unknown board action".into()),
+        },
+        "migrate" => crate::fc::plan::migrate(args),
         _ => Err("Unknown firmware operation".into()),
     }?;
     if operation == "build" && args["action"].as_str() == Some("download") {
@@ -376,7 +400,14 @@ fn unpack(bytes: &[u8]) -> Result<(String, Vec<u8>), String> {
 /// The firmware ELF in a build archive: waf writes it to `bin/` as the vehicle name without an extension
 /// (`arducopter`), next to the `.apj`. It is found by its ELF header. None when the archive has none.
 fn unpack_elf(bytes: &[u8]) -> Option<Vec<u8>> {
-    let is_elf = |b: &[u8]| b.len() > 4 && b[..4] == [0x7f, b'E', b'L', b'F'];
+    unpack_where(bytes, |_, b| b.len() > 4 && b[..4] == [0x7f, b'E', b'L', b'F'])
+}
+
+fn unpack_member(bytes: &[u8], suffix: &str) -> Option<Vec<u8>> {
+    unpack_where(bytes, |name, _| name.to_ascii_lowercase().ends_with(suffix))
+}
+
+fn unpack_where(bytes: &[u8], wanted: impl Fn(&str, &[u8]) -> bool) -> Option<Vec<u8>> {
     if let Ok(mut z) = zip::ZipArchive::new(Cursor::new(bytes)) {
         for i in 0..z.len().min(4096) {
             let mut e = z.by_index(i).ok()?;
@@ -384,8 +415,9 @@ fn unpack_elf(bytes: &[u8]) -> Option<Vec<u8>> {
                 continue;
             }
             let mut b = Vec::new();
+            let name = e.name().to_string();
             e.read_to_end(&mut b).ok()?;
-            if is_elf(&b) {
+            if wanted(&name, &b) {
                 return Some(b);
             }
         }
@@ -403,15 +435,15 @@ fn unpack_elf(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         let mut b = Vec::new();
         e.read_to_end(&mut b).ok()?;
-        if is_elf(&b) {
+        if wanted(&name, &b) {
             return Some(b);
         }
     }
     None
 }
 #[derive(Clone)]
-struct Image {
-    board: u32,
+pub(crate) struct Image {
+    pub(crate) board: u32,
     size: usize,
     bytes: Vec<u8>,
     git: Option<String>,
@@ -527,7 +559,7 @@ pub fn import_local(bytes: &[u8], vehicle: &str) -> Result<Value, String> {
     crate::db::record_firmware(&manifest)?;
     Ok(manifest)
 }
-fn artifact(id: &str) -> Result<(Value, Image, PathBuf), String> {
+pub(crate) fn artifact(id: &str) -> Result<(Value, Image, PathBuf), String> {
     let d = local("artifacts", id)?;
     let m = load(&d.join("manifest.json"))?;
     let p = d.join("firmware.apj");
@@ -588,6 +620,10 @@ fn download(a: &Value) -> Result<Value, String> {
     let d = local("artifacts", &aid)?;
     fs::write(d.join("firmware.apj"), &raw).map_err(|e| e.to_string())?;
     // The ELF names functions and source lines in a crash dump of this build.
+    if let Some(hex) = unpack_member(&archive, "_with_bl.hex") {
+        // For a board without an ArduPilot bootloader (`prepare_dfu`).
+        fs::write(d.join("firmware_with_bl.hex"), hex).map_err(|e| e.to_string())?;
+    }
     let elf = unpack_elf(&archive).and_then(|b| fs::write(d.join("firmware.elf"), b).ok()).map(|_| d.join("firmware.elf").display().to_string());
     let m = json!({"elf": elf,"artifact_id":aid,"sha256":aid,"board_id":img.board,"image_size":img.size,"git_identity":img.git,"description":img.description,"archive_name":name,"build_id":id,"request":wanted,"path":d.join("firmware.apj").display().to_string(),"built_at":status["time_created"].as_f64().unwrap_or_else(now),"downloaded_at":now()});
     save(&d.join("manifest.json"), &m)?;
@@ -596,15 +632,15 @@ fn download(a: &Value) -> Result<Value, String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct Port {
-    port: String,
-    description: Option<String>,
-    serial_number: String,
-    vid: u16,
-    pid: u16,
+pub(crate) struct Port {
+    pub(crate) port: String,
+    pub(crate) description: Option<String>,
+    pub(crate) serial_number: String,
+    pub(crate) vid: u16,
+    pub(crate) pid: u16,
 }
 #[cfg(not(target_os = "android"))]
-fn ports() -> Vec<Port> {
+pub(crate) fn ports() -> Vec<Port> {
     serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
@@ -623,10 +659,10 @@ fn ports() -> Vec<Port> {
         .collect()
 }
 #[cfg(target_os = "android")]
-fn ports() -> Vec<Port> {
+pub(crate) fn ports() -> Vec<Port> {
     Vec::new()
 }
-fn port(name: &str) -> Result<Port, String> {
+pub(crate) fn port(name: &str) -> Result<Port, String> {
     ports()
         .into_iter()
         .find(|x| x.port == name)
@@ -681,6 +717,17 @@ fn flash(a: &Value) -> Result<Value, String> {
         "status" => {
             let d = local("flash-plans", field(a, "plan_id")?)?;
             let mut s = load(&d.join("status.json"))?;
+            let working = |s: &Value| matches!(s["state"].as_str(), Some("waiting_for_bootloader" | "programming"));
+            if working(&s) && !flash_in_progress() {
+                // The uploader writes its result before it lets go of the lock, so the second read has it.
+                s = load(&d.join("status.json"))?;
+                if working(&s) {
+                    let safe = s["state"] != "programming" || s["stage"] == "backing_up";
+                    s = json!({"state":"failed","plan_id":s["plan_id"],"method":s["method"],"programming_started":!safe,
+                        "error":"The flash was cut off: the program that wrote it is no longer running. A new plan can start it again."});
+                    let _ = save(&d.join("status.json"), &s);
+                }
+            }
             // What the card names: the image and the USB port from the plan.
             if let Ok(plan) = load(&d.join("plan.json")) {
                 s["firmware"] = json!({
@@ -688,7 +735,10 @@ fn flash(a: &Value) -> Result<Value, String> {
                     "git_identity": plan.pointer("/firmware/git_identity"),
                     "image_size": plan.pointer("/firmware/image_size"),
                 });
-                s["port"] = plan.pointer("/port/port").cloned().unwrap_or(Value::Null);
+                // A finished DFU flash names the port the board came back on.
+                if s.get("port").is_none() {
+                    s["port"] = plan.pointer("/port/port").cloned().unwrap_or(Value::Null);
+                }
             }
             if let Ok(b) = fs::read(d.join("upload.log")) {
                 s["log_tail"] = json!(String::from_utf8_lossy(&b[b.len().saturating_sub(12000)..]));
@@ -696,6 +746,7 @@ fn flash(a: &Value) -> Result<Value, String> {
             Ok(s)
         }
         "prepare" => prepare(a),
+        "prepare_dfu" => crate::fc::plan::prepare(a),
         "start" => start(a),
         _ => Err("Unknown flash action".into()),
     }
@@ -763,11 +814,58 @@ fn start(a: &Value) -> Result<Value, String> {
         now() < p["expires_at"].as_f64().unwrap_or(0.),
         "Flash plan expired; prepare again",
     )?;
+    need(!flash_in_progress(), "Another flash is running; wait until it ends")?;
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(d.join("started"))
         .map_err(|_| "This flash plan has already been used".to_string())?;
+    if p["method"] != "dfu" {
+        check_linked(&p)?;
+    }
+    let lock = lock_file();
+    // Left by an upload that was cut off: nothing holds it.
+    let _ = fs::remove_file(&lock);
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .map_err(|_| "Another flash is running; wait until it ends")?;
+    let started = spawn_worker(id, &d, &p);
+    if started.is_err() {
+        let _ = fs::remove_file(&lock);
+    }
+    started
+}
+
+fn spawn_worker(id: &str, d: &Path, p: &Value) -> Result<Value, String> {
+    save(
+        &d.join("status.json"),
+        &json!({"state":"waiting_for_bootloader","plan_id":id,"method":p["method"]}),
+    )?;
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(d.join("upload.log"))
+        .map_err(|e| e.to_string())?;
+    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    c.args(["--firmware-worker", id])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+        .stderr(Stdio::from(log));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
+    let child = c.spawn().map_err(|e| e.to_string())?;
+    Ok(
+        json!({"state":"started","plan_id":id,"pid":child.id(),"next_step":p["next_step"],"status_action":"status"}),
+    )
+}
+
+/// The linked vehicle and the USB device are still those of a serial-bootloader plan.
+fn check_linked(p: &Value) -> Result<(), String> {
     let (m, _, _) = artifact(p["artifact_id"].as_str().ok_or("Plan artifact")?)?;
     let current = port(
         p.pointer("/port/port")
@@ -787,40 +885,7 @@ fn start(a: &Value) -> Result<Value, String> {
         )? == p["identity"],
         "Connected vehicle changed",
     )?;
-    let lock = root().join("flash.lock");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
-        .map_err(|_| {
-            "Another firmware operation is active or an interrupted upload requires recovery"
-        })?;
-    save(
-        &d.join("status.json"),
-        &json!({"state":"waiting_for_bootloader","plan_id":id}),
-    )?;
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(d.join("upload.log"))
-        .map_err(|e| e.to_string())?;
-    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    c.args(["--firmware-worker", id])
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
-        .stderr(Stdio::from(log));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
-    }
-    let child = c.spawn().map_err(|e| {
-        let _ = fs::remove_file(&lock);
-        e.to_string()
-    })?;
-    Ok(
-        json!({"state":"started","plan_id":id,"pid":child.id(),"next_step":p["next_step"],"status_action":"status"}),
-    )
+    Ok(())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -986,13 +1051,20 @@ pub fn run_worker(id: &str) -> Result<(), String> {
         &dir.join("status.json"),
         &json!({"state":"failed","plan_id":id,"error":message,"programming_started":false}),
     );
-    let _ = fs::remove_file(root().join("flash.lock"));
+    let _ = fs::remove_file(lock_file());
     Ok(())
 }
 
 #[cfg(not(target_os = "android"))]
 pub fn run_worker(id: &str) -> Result<(), String> {
     let dir = local("flash-plans", id)?;
+    let held = hold_lock();
+    if let Some(plan) = load(&dir.join("plan.json")).ok().filter(|p| p["method"] == "dfu") {
+        let done = crate::fc::plan::work(id, &dir, &plan);
+        drop(held);
+        let _ = fs::remove_file(lock_file());
+        return done;
+    }
     let mut programming = false;
     let result = (|| -> Result<(), String> {
         let plan = load(&dir.join("plan.json"))?;
@@ -1065,7 +1137,8 @@ pub fn run_worker(id: &str) -> Result<(), String> {
             &json!({"state":"failed","plan_id":id,"error":e,"programming_started":programming}),
         );
     }
-    let _ = fs::remove_file(root().join("flash.lock"));
+    drop(held);
+    let _ = fs::remove_file(lock_file());
     Ok(())
 }
 #[allow(dead_code)] // The stable MCP schemas are exposed from firmware.rs.
@@ -1105,6 +1178,7 @@ mod tests {
         add("copter-X-1/bin/arducopter.apj", br#"{"board_id":1}"#);
         add("copter-X-1/bin/arducopter", b"ELF elf body");
         add("copter-X-1/bin/arducopter.bin", b"bin");
+        add("copter-X-1/bin/arducopter_with_bl.hex", b":00");
         let plain = tar.into_inner().unwrap();
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut gz, &plain).unwrap();
@@ -1114,6 +1188,20 @@ mod tests {
         assert_eq!(apj, br#"{"board_id":1}"#);
         assert_eq!(unpack_elf(&archive).unwrap(), b"ELF elf body");
         assert_eq!(gunzip(plain.clone()).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_lock_nobody_holds_does_not_block_the_next_flash() {
+        let path = std::env::temp_dir().join(format!("arduloops-lock-{}", Uuid::new_v4()));
+        assert!(!lock_held(&path));
+        let file = fs::File::create(&path).unwrap();
+        assert!(lock_held(&path), "a new file waits for its uploader");
+        file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+        file.lock().unwrap();
+        assert!(lock_held(&path), "a long upload keeps it");
+        drop(file);
+        assert!(!lock_held(&path), "the uploader is gone");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

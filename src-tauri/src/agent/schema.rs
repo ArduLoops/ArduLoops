@@ -466,6 +466,40 @@ fn tool_schema_static() -> Value {
             }
         },
         {
+            "name": "work_plan",
+            "description": doc!(
+                "Show the user the plan of a long task, and keep it current while the work goes on.",
+                "It is for work in several stages that the user follows or approves, such as moving a board to ArduPilot, the first setup of a vehicle, or a log review that ends in changes. A question, one change, or a few reads need no plan.",
+                "Pass `steps`, the whole list in order; it replaces the previous one. A plan usually has 3 to 7 steps, and each is a result the user would recognise, not a tool call.",
+                "The plan covers this turn: the work up to the reply, with the cards the user approves on the way. What the task still needs after the reply is said in the reply. Writing the reply is not a step.",
+                "The plan follows what the work finds. A step that turned out to be needed, such as an open question a later step depends on, is added where it belongs, a step that is not needed becomes `dropped`, and `change` says why in a few words.",
+                "A step is `done` when a result in this conversation shows it. A step that waits for the user's card stays `active`.",
+                "The call goes in the same response as the first calls of the step it opens, so it takes no step of its own. An unchanged plan is not sent again.",
+                "The plan ends with the reply. The next user message starts without one.",
+                "The last update of a turn goes in the same response as the reply text, with `with_reply` true, alone or next to `suggest_next`. That response ends the turn.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "with_reply": { "type": "boolean", "description": "True when the text of this response is the reply to the user." },
+                    "steps": {
+                        "type": "array",
+                        "description": "Every step of the plan, in order.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string", "description": "A few words, in the reply language." },
+                                "status": { "type": "string", "enum": ["pending", "active", "done", "dropped"], "description": "At most one step is `active`." }
+                            },
+                            "required": ["text", "status"]
+                        }
+                    },
+                    "change": { "type": "string", "description": "Why steps were added, dropped or reworded, in the reply language. Left out when only a status changed." }
+                },
+                "required": ["steps"]
+            }
+        },
+        {
             "name": "suggest_next",
             "description": doc!(
                 "Show buttons under the reply for what the user may do next.",
@@ -906,6 +940,59 @@ fn tool_schema_static() -> Value {
             }
         },
         {
+            "name": "board_catalog",
+            "description": doc!(
+                "The flight controllers ArduPilot supports.",
+                "`list` gives a short row per board: processor, flash, gyros, barometers, outputs, serial ports, OSD, and the newest stable, beta and dev version for copter and plane. It filters by the words of `query`, `mcu`, `sensor`, `vehicle`, `min_uarts` and `min_outputs`.",
+                "`detail` reads one board at one `version`: pins, serial order, sensors with their rotation, outputs that read RPM over DShot, features the board leaves out, and the versions that have an image.",
+                "No device is touched.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "detail"], "description": "`list` or `detail`." },
+                    "query": { "type": "string", "description": "For `list`: words of the board's name, maker or processor, such as `speedybee f405`." },
+                    "mcu": { "type": "string", "description": "For `list`: part of the processor name, such as `H743`." },
+                    "sensor": { "type": "string", "description": "For `list`: a gyro or barometer, such as `ICM42688`." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "For `list`: only boards with an image for it. For `detail`: whose versions to read. Defaults to `copter`." },
+                    "min_uarts": { "type": "integer", "description": "For `list`: at least this many serial ports besides USB." },
+                    "min_outputs": { "type": "integer", "description": "For `list`: at least this many motor and servo outputs." },
+                    "limit": { "type": "integer", "description": "For `list`: rows to return, 1 to 100. Defaults to 12." },
+                    "offset": { "type": "integer", "description": "For `list`: rows to skip." },
+                    "board": { "type": "string", "description": "For `detail`: the `board` of a `list` row." },
+                    "version": { "type": "string", "description": "For `detail`: `stable`, `beta`, `dev`, a release such as `4.6.3`, or a source branch such as `Copter-4.7`. Defaults to `stable`." }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "board_migration",
+            "description": doc!(
+                "Reads a USB board that runs Betaflight or iNav, and works out its move to ArduPilot. It never writes to the board.",
+                "`devices` lists the USB ports with the firmware that answers on each, boards that wait in DFU mode, and the saved read of each board by its `controller_key`.",
+                "`read` saves the identity and the whole `dump all` of the board on `port` and returns a `read_id`; `import` does the same from pasted dump text.",
+                "`compare` sets the wiring of a read against ArduPilot boards: the closest ones, or one `board` at one `version`.",
+                "`settings` gives the old settings as ArduPilot parameters, grouped by how far the value can be trusted; with the vehicle linked, only those that would change, with the present value as `now`. `board_readme` is what the ArduPilot page of the board says about the same ports and parameters.",
+                "`hwdef_draft` writes a first board definition for a board ArduPilot does not have.",
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["devices", "read", "import", "compare", "settings", "hwdef_draft"], "description": "What to do." },
+                    "port": { "type": "string", "description": "For `read`: a port from `devices`, such as `COM16`." },
+                    "text": { "type": "string", "description": "For `import`: the whole text of `dump all`. A `diff all` works for `settings` and holds no pins." },
+                    "read_id": { "type": "string", "description": "From `read` or `import`. Required for `compare`, `settings` and `hwdef_draft`." },
+                    "board": { "type": "string", "description": "For `compare` and `settings`: an ArduPilot board name. `settings` needs it to name the serial ports." },
+                    "version": { "type": "string", "description": "For `compare` with `board`: as in `board_catalog`." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "Defaults to `copter`." },
+                    "cells": { "type": "integer", "description": "For `settings`: battery cells in series, for the voltage limits." },
+                    "prop_in": { "type": "number", "description": "For `settings`: propeller diameter in inches, for the gyro filter and the gains that go with it." },
+                    "limit": { "type": "integer", "description": "For `compare` without `board`: candidates to return, 1 to 10. Defaults to 4." }
+                },
+                "required": ["action"]
+            }
+        },
+        {
             "name": "firmware_library",
             "description": doc!(
                 "Local downloaded firmware images.",
@@ -1005,21 +1092,29 @@ fn tool_schema_static() -> Value {
         {
             "name": "firmware_flash",
             "description": doc!(
-                "USB flash of a downloaded artifact.",
-                "`action` is `ports`, `prepare`, `start_bootloader`, or `status`.",
-                "`prepare`, `ports`, and `status` always run.",
-                "`start_bootloader` writes the image only when `confirmation` is the exact phrase from `prepare`, the vehicle is linked, and it is disarmed.",
+                "USB flash of an ArduPilot image.",
+                "`action` is `ports`, `prepare`, `prepare_dfu`, `start_bootloader`, or `status`.",
+                "`prepare` plans a downloaded artifact for the linked, disarmed vehicle, through its ArduPilot bootloader.",
+                "`prepare_dfu` plans the first flash of a board that has no ArduPilot bootloader, or writes the saved old firmware back. It compares the wiring of `read_id` with `board` and refuses a critical difference; its `warnings` are for the user.",
+                "The prepare actions, `ports`, and `status` always run and write nothing to the board.",
+                "`start_bootloader` carries out a plan only when `confirmation` is the exact phrase that came with it. A DFU plan always waits for the user's card, copies the whole old flash to this computer, and then erases it.",
                 "`start_bootloader` can wait for the user's card; then this turn stops and nothing is sent until the user approves it.",
                 "`start_bootloader` returns, directly or through the card, only after the upload ends: `state` is `written_verified` or `failed`, with `error` on failure.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "`ports`, `prepare`, `start_bootloader`, or `status`." },
-                    "artifact_id": { "type": "string", "description": "An image id from `firmware_library`." },
+                    "action": { "type": "string", "description": "`ports`, `prepare`, `prepare_dfu`, `start_bootloader`, or `status`." },
+                    "artifact_id": { "type": "string", "description": "An image id from `firmware_library`. With `prepare_dfu`: a custom build to use in place of the official image." },
+                    "read_id": { "type": "string", "description": "For `prepare_dfu`: the board as `board_migration` read it. Without it nothing checks that the image fits, and the plan says so." },
+                    "board": { "type": "string", "description": "For `prepare_dfu`: the ArduPilot board name. Required except with `restore_plan_id`." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "For `prepare_dfu`. Defaults to `copter`." },
+                    "version": { "type": "string", "description": "For `prepare_dfu`: `stable`, `beta`, `dev`, or a release such as `4.6.3`. Defaults to `stable`." },
+                    "image_path": { "type": "string", "description": "For `prepare_dfu`: a `_with_bl.hex` file on this computer that the user built and named." },
+                    "restore_plan_id": { "type": "string", "description": "For `prepare_dfu`: the `restore_plan_id` of a copy in `saved_firmware` of `board_migration` `devices`, to put that firmware back." },
                     "port": { "type": "string", "description": "A USB port name from `ports`, such as `COM11`." },
-                    "plan_id": { "type": "string", "description": "The `plan_id` from `prepare`. Required for `start_bootloader`." },
-                    "confirmation": { "type": "string", "description": "The exact `confirmation` phrase returned by `prepare`." }
+                    "plan_id": { "type": "string", "description": "The `plan_id` from a prepare action. Required for `start_bootloader` and `status`." },
+                    "confirmation": { "type": "string", "description": "The exact `confirmation` phrase of the plan." }
                 },
                 "required": ["action"]
             }
@@ -1146,7 +1241,7 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "changes": {
                         "type": "array",
-                        "description": "Each write in this call, at most 16. Each item needs `name`, `value`, and `reason`.",
+                        "description": "Each write in this call; one call is one card for the user. Each item needs `name`, `value`, and `reason`.",
                         "items": {
                             "type": "object",
                             "properties": {

@@ -97,7 +97,8 @@ fn decide(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Re
         return finish_and_continue(c, body, sample, tx, &chat, lang, log_id, link_status);
     }
     if kind == "flash" {
-        if !sample.ok {
+        // A first flash over DFU goes to a board that is not on the link.
+        if !sample.ok && !dfu_plan(&payload) {
             mark_failed(c, id, &payload, "Disconnected");
             audit_detail(c, &format!("{kind} {param}"), &reason, "failed", "agent", &payload);
             return finish_and_continue(c, body, sample, tx, &chat, lang, log_id, "failed");
@@ -206,6 +207,24 @@ fn drain_steers(c: &Connection, chat: &str, after: &mut i64) -> Option<String> {
         ).ok();
     }
     Some(bodies.join("\n"))
+}
+
+/// A note that came while the reply was being written: no step was left to take it. It moves after that reply as the
+/// next message, with what was attached to it. Returns whether there was one.
+fn late_steers_to_turn(c: &Connection, chat: &str) -> bool {
+    let first: Option<i64> = c.query_row("SELECT MIN(id) FROM ai_message WHERE chat_id=?1 AND role='steer'", [chat], |row| row.get(0)).unwrap_or(None);
+    let (Some(first), Ok(tx)) = (first, c.unchecked_transaction()) else { return false };
+    let last = latest_message_id(&tx, chat);
+    let moved = tx.execute(
+        "INSERT INTO ai_message (chat_id, role, body, created_at)
+         SELECT chat_id, CASE role WHEN 'steer' THEN 'user' ELSE role END, body, ?3 FROM ai_message
+         WHERE chat_id=?1 AND id>=?2 AND role IN ('steer', 'quote', 'view') ORDER BY id",
+        params![chat, first, now()],
+    ).and_then(|_| tx.execute(
+        "DELETE FROM ai_message WHERE chat_id=?1 AND id>=?2 AND id<=?3 AND role IN ('steer', 'quote', 'view')",
+        params![chat, first, last],
+    ));
+    moved.is_ok() && tx.commit().is_ok()
 }
 
 fn append_steer(messages: &mut Vec<genai::chat::ChatMessage>, text: &str) {
@@ -513,9 +532,6 @@ fn revert_audit(c: &Connection, body: &Value, sample: &Sample) -> Result<Value, 
     if list.is_empty() {
         return Err((400, "changes is empty".into()));
     }
-    if list.len() > 16 {
-        return Err((400, "at most 16 changes".into()));
-    }
     if !sample.ok {
         return Err((409, "Disconnected".into()));
     }
@@ -670,7 +686,7 @@ pub fn propose_script(chat_id: &str, op: &str, name: &str, body: &str, reason: &
     let chat = if chat_id.is_empty() {
         script_chat(&c)?
     } else {
-        c.execute("UPDATE ai_chat SET updated_at=?1 WHERE id=?2", params![now(), chat_id]).ok();
+        c.execute("UPDATE ai_chat SET updated_at=?1, archived=0 WHERE id=?2", params![now(), chat_id]).ok();
         chat_id.to_string()
     };
     let payload = json!({ "op": op, "name": title, "body": stored }).to_string();
@@ -687,7 +703,7 @@ pub fn propose_script(chat_id: &str, op: &str, name: &str, body: &str, reason: &
 
 fn script_chat(c: &Connection) -> Result<String, String> {
     let existing: Result<String, _> = c.query_row(
-        "SELECT id FROM ai_chat ORDER BY updated_at DESC LIMIT 1",
+        "SELECT id FROM ai_chat WHERE archived=0 ORDER BY updated_at DESC LIMIT 1",
         [],
         |row| row.get(0),
     );

@@ -11,6 +11,7 @@ mod cloud;
 mod crashdump;
 mod db;
 mod dflog;
+mod fc;
 mod firmware;
 mod firmware_native;
 mod http;
@@ -58,6 +59,13 @@ pub fn run_cli(args: &[String]) -> i32 {
                     })
             })
             .unwrap_or(2);
+    }
+    if args.first().map(String::as_str) == Some("--gen-board-catalog") {
+        let arg = |n: usize| args.get(n).map(String::as_str).unwrap_or("");
+        return fc::boards::generate(arg(1), arg(2)).map(|_| 0).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            1
+        });
     }
     cli::run(args)
 }

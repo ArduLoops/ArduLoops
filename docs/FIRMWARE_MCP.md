@@ -61,9 +61,9 @@ Query the catalog again when choosing another release; version IDs are service-s
 
 ## USB flashing workflow
 
-This implementation uses a native Rust client for the **ArduPilot serial bootloader** protocol.
-It does not support DFU, UDP flashing, external-flash images, anonymous USB devices or automatic COM-port changes.
-A BOOT button on many boards enters STM32 DFU; that is a different protocol.
+A board that runs ArduPilot is flashed by a native Rust client for the **ArduPilot serial bootloader** protocol.
+It does not support UDP flashing, external-flash images, anonymous USB devices or automatic COM-port changes.
+The first flash of a board without that bootloader goes through STM32 DFU; see the end of this page.
 
 1. Connect telemetry by UDP and connect the target board by USB. Release that USB serial port in all other applications.
    Remove propellers, disarm and obtain a fresh heartbeat, firmware identity and complete parameter download.
@@ -97,3 +97,12 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
 Tests cover feature dependency resolution, bounded APJ decoding, archive traversal/ambiguity, submission uncertainty,
 stale/armed/wrong-board preflight rejection, image tampering and mocked uploader behavior before/after programming failures.
 Hardware flashing must be validated separately on the selected board; automated tests never erase a device.
+
+## First flash of a Betaflight or iNav board (DFU)
+
+1. `ardupilot_board_migration` with `action: "devices"` lists the ports and what answers on them. `read` with a `port` saves the dump and returns a `read_id`.
+2. `compare` with the `read_id` returns the closest ArduPilot boards. `settings` returns the old settings as parameters. `ardupilot_board_catalog` describes the boards.
+3. `ardupilot_firmware_flash` with `action: "prepare_dfu"`, the `read_id`, and a `board` checks the wiring against the source revision of the image and returns a plan. `artifact_id` takes a custom build in place of the official image, `image_path` a local `_with_bl.hex`, and `restore_plan_id` the old firmware saved by an earlier plan; `devices` lists those as `saved_firmware`.
+4. After the user's approval, `start_bootloader` with the `plan_id` and its `confirmation` restarts the board in DFU mode, saves its whole flash, erases it, writes, and reads back. `status` reports the stage.
+
+The erase starts only after the old flash is saved. A failure after that leaves the board in DFU mode, where it can be flashed again. The copy such a second flash takes is of the interrupted write, so it is not offered for a restore; the first copy stays.

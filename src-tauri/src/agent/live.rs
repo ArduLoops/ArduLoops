@@ -18,10 +18,11 @@ struct LiveTurn {
     chat: String,
     tool: String,
     input: String,
+    /// Reasoning of the model step in progress. Earlier steps are `thought` rows of the chat (`save_thought`).
     thought: String,
-    /// Reasoning of the provider step that is still streaming. Sealed into `thought` when the next step starts.
-    step: String,
     reply: String,
+    /// Rows this turn saved to the chat. The app reads the chat again when it grows.
+    rows: u64,
     note: String,
     docs: Vec<Value>,
     /// Unix ms when the turn began, and when the current tool or thinking step began.
@@ -51,8 +52,8 @@ fn begin_live(chat: &str) -> u64 {
             tool: String::new(),
             input: String::new(),
             thought: String::new(),
-            step: String::new(),
             reply: String::new(),
+            rows: 0,
             note: String::new(),
             docs: Vec::new(),
             started_ms: now_ms(),
@@ -125,7 +126,7 @@ fn live_mut(f: impl FnOnce(&mut LiveTurn)) {
 
 fn live_thinking() {
     live_mut(|live| {
-        seal_step(live);
+        live.thought.clear();
         if !live.tool.is_empty() {
             live.step_ms = now_ms();
         }
@@ -143,43 +144,13 @@ fn live_reply(text: &str) {
     live_mut(|live| live.reply = text);
 }
 
-fn live_clear_reply() {
-    live_mut(|live| live.reply.clear());
-}
-
 fn live_thought(text: &str) {
     if text.is_empty() {
         return;
     }
     let count = text.chars().count();
     let text: String = if count <= 4_000 { text.to_string() } else { text.chars().skip(count - 4_000).collect() };
-    live_mut(|live| live.step = text);
-}
-
-fn seal_step(live: &mut LiveTurn) {
-    if live.step.is_empty() {
-        return;
-    }
-    if !live.thought.is_empty() {
-        live.thought.push_str("\n\n");
-    }
-    live.thought.push_str(&live.step);
-    live.step.clear();
-    let cap = 12_000usize;
-    let count = live.thought.chars().count();
-    if count > cap {
-        live.thought = live.thought.chars().skip(count - cap).collect();
-    }
-}
-
-fn thought_text(live: &LiveTurn) -> String {
-    if live.step.is_empty() {
-        live.thought.clone()
-    } else if live.thought.is_empty() {
-        live.step.clone()
-    } else {
-        format!("{}\n\n{}", live.thought, live.step)
-    }
+    live_mut(|live| live.thought = text);
 }
 
 fn live_note(text: &str) {
@@ -289,5 +260,5 @@ fn live_status(chat: &str) -> Value {
     let Some(live) = guard.as_ref().and_then(|guard| guard.iter().find(|live| live.chat == chat)) else {
         return json!({ "active": false });
     };
-    json!({ "active": true, "tool": live.tool, "input": live.input, "thought": thought_text(live), "reply": live.reply, "note": live.note, "docs": live.docs, "holds": HOLD_SEQ.load(Ordering::Relaxed), "started_ms": live.started_ms, "step_ms": live.step_ms, "now_ms": now_ms(), "cost": live.cost, "tokens": live.tokens, "step_cost": live.step_cost })
+    json!({ "active": true, "tool": live.tool, "input": live.input, "thought": live.thought, "reply": live.reply, "rows": live.rows, "note": live.note, "docs": live.docs, "holds": HOLD_SEQ.load(Ordering::Relaxed), "started_ms": live.started_ms, "step_ms": live.step_ms, "now_ms": now_ms(), "cost": live.cost, "tokens": live.tokens, "step_cost": live.step_cost })
 }

@@ -85,6 +85,10 @@ fn converse_steps(
         apply_leaked_tools(&mut turn);
         *total_cost += turn.cost;
         *total_tokens += turn.tokens;
+        // Words sent with tool calls are not the reply: they say what the step is for, and stay in its list of steps.
+        let ends = turn.calls.is_empty() || only_closing(turn.calls.iter().map(|call| (call.fn_name.as_str(), &call.fn_arguments)));
+        let said = if ends { "" } else { turn.text.as_str() };
+        let step_row = save_thought(c, chat, &turn.thought, said);
         if turn.calls.is_empty() {
             if turn.text.trim().is_empty() {
                 return Err("empty provider response".into());
@@ -118,7 +122,8 @@ fn converse_steps(
         }
         used += added;
         let responses: Vec<genai::chat::ToolResponse> = turn.calls.iter().zip(batch.results.iter()).map(|(call, result)| {
-            genai::chat::ToolResponse::from_tool_call(call, &tool_text(result))
+            let text = if call.fn_name == "work_plan" { work_plan_brief(result, call.fn_arguments["with_reply"] == json!(true)).to_string() } else { tool_text(result) };
+            genai::chat::ToolResponse::from_tool_call(call, &text)
         }).collect();
         messages.push(genai::chat::ChatMessage::tool(responses));
         if batch.all_repeat {
@@ -145,6 +150,10 @@ fn converse_steps(
             repeat_streak = 0;
         }
         if batch.waiting {
+            // The words above a card are shown as the reply.
+            if let Some(id) = step_row {
+                unsay(c, id, &turn.thought);
+            }
             save_assistant(c, chat, &turn.text);
             return Err("awaiting_confirmation".into());
         }
@@ -156,9 +165,23 @@ fn converse_steps(
     Err("paused_limit".into())
 }
 
-/// A response whose only calls are `suggest_next` and which carries the reply text.
+/// Calls that only close a reply: its buttons, or the last update of the plan. A plan update also opens work, so it
+/// closes a reply only next to buttons or when it says so itself.
+fn only_closing<'a>(calls: impl Iterator<Item = (&'a str, &'a Value)>) -> bool {
+    let mut closes = false;
+    for (name, args) in calls {
+        match name {
+            "suggest_next" => closes = true,
+            "work_plan" => closes |= args["with_reply"] == json!(true),
+            _ => return false,
+        }
+    }
+    closes
+}
+
+/// A response that carries the reply text and only the calls that close it.
 pub(crate) fn ends_with_buttons(text: &str, calls: &[(String, Value)]) -> bool {
-    !text.trim().is_empty() && !calls.is_empty() && calls.iter().all(|(name, _)| name == "suggest_next")
+    !text.trim().is_empty() && only_closing(calls.iter().map(|(name, args)| (name.as_str(), args)))
 }
 
 /// The server stops one request at its tool count or its cost limit. Continue opens a new request.
@@ -411,6 +434,7 @@ fn safe_mode_clause(on: bool) -> &'static str {
 
 struct ProviderTurn {
     text: String,
+    thought: String,
     calls: Vec<genai::chat::ToolCall>,
     assistant: Option<genai::chat::ChatMessage>,
     cost: f64,
@@ -730,7 +754,7 @@ fn apply_leaked_tools(turn: &mut ProviderTurn) {
     turn.text = clean;
     turn.calls.extend(leaked);
     turn.assistant = Some(assistant_from_calls(turn.calls.clone()));
-    live_clear_reply();
+    live_mut(|live| live.reply = shown_reply(&turn.text));
 }
 
 /// Streams carry tool arguments as JSON text, and a cut stream leaves that text
@@ -872,7 +896,6 @@ async fn stream_turn(
             genai::chat::ChatStreamEvent::ThoughtSignatureChunk(_) => {}
             genai::chat::ChatStreamEvent::ToolCallChunk(chunk) => {
                 keep_call_chunk(&mut calls, chunk.tool_call);
-                live_clear_reply();
             }
             genai::chat::ChatStreamEvent::End(end) => {
                 if let Some(captured) = end.captured_texts() {
@@ -892,13 +915,7 @@ async fn stream_turn(
                         calls = captured.into_iter().cloned().collect();
                     }
                 }
-                if calls.is_empty() {
-                    if !text.is_empty() {
-                        live_reply(&shown_reply(&text));
-                    }
-                } else {
-                    live_clear_reply();
-                }
+                live_reply(&shown_reply(&text));
                 if let Some(usage) = end.captured_usage.as_ref() {
                     // genai counts every prompt token in `prompt_tokens` (cache reads and writes included)
                     // and thinking in `completion_tokens`, for every provider.
@@ -929,7 +946,7 @@ async fn stream_turn(
     if assistant.is_none() && !calls.is_empty() {
         assistant = Some(assistant_from_calls(calls.clone()));
     }
-    Ok(ProviderTurn { text, calls, assistant, cost: step_cost, tokens: step_tokens })
+    Ok(ProviderTurn { text, thought, calls, assistant, cost: step_cost, tokens: step_tokens })
 }
 
 fn call_provider(provider: &str, model: &str, key: &str, prompt: &str, _tools: &[()]) -> Result<String, String> {

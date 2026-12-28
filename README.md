@@ -31,7 +31,7 @@ The start page itself is [`docs/start.md`](docs/start.md) (English) and [`docs/s
 - [Logs](docs/logs.md) — DataFlash on the board, and a live `.tlog`
 - [Missions](docs/missions.md) — draw a route and upload it
 - [Lua](docs/lua.md) — scripts stored on the vehicle
-- [Firmware](docs/firmware.md) — local images, and flashing one over USB
+- [Firmware](docs/firmware.md) — local images, flashing one over USB, and a move from Betaflight or iNav
 - [Audit](docs/audit.md) — what this app wrote
 - [Assistant](docs/assistant.md) — questions against this link, with real sessions
 - [CLI and Cursor](docs/cli.md) — the same MAVLink from the terminal or from MCP

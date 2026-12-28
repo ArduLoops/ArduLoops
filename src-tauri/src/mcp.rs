@@ -335,6 +335,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "ardupilot_firmware_catalog" => crate::firmware::call("catalog", args),
         "ardupilot_firmware_build" => crate::firmware::call("build", args),
+        "ardupilot_board_catalog" => crate::firmware::call("boards", args),
+        "ardupilot_board_migration" => crate::firmware::call("migrate", args),
         "ardupilot_firmware_flash"
             if args.get("action").and_then(Value::as_str) == Some("start_bootloader") =>
         {

@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod link_wait_tests {
-        use super::{arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, Texts, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, osd_screens, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, SKILL_ROOT, setup_view_body};
+        use super::{archive_chats, delete_chats, list_chats, late_steers_to_turn, open_work_plan, work_plan, work_plan_brief, arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, Texts, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, osd_screens, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, PAUSED_TURN, SKILL_ROOT, setup_view_body};
     use crate::link::Sample;
     use rusqlite::Connection;
     use serde_json::{json, Value};
@@ -99,6 +99,46 @@ mod link_wait_tests {
         let mixed = vec![("suggest_next".to_string(), json!({})), ("get_param".to_string(), json!({}))];
         assert!(!ends_with_buttons("Reading it.", &mixed), "another call needs its result read");
         assert!(!ends_with_buttons("Done.", &[]));
+        let closing = vec![("work_plan".to_string(), json!({})), ("suggest_next".to_string(), json!({}))];
+        assert!(ends_with_buttons("Done.", &closing));
+        assert!(!ends_with_buttons("Starting.", &closing[..1]), "a plan alone also opens the work");
+        assert!(ends_with_buttons("Done.", &[("work_plan".to_string(), json!({"with_reply": true}))]));
+    }
+
+    #[test]
+    fn a_work_plan_is_replaced_whole_and_ends_with_its_turn() {
+        let row = |id: i64, role: &str, body: String| MsgRow { id, role: role.into(), body };
+        let call = |id: i64, args: Value| row(id, "tool", json!({"name": "work_plan", "input": args, "output": work_plan(&args)}).to_string());
+        let first = json!({"steps": [{"text": "Read the board", "status": "active"}, {"text": "Flash", "status": "active"}, {"text": " ", "status": "done"}]});
+        let clean = work_plan(&first);
+        assert_eq!(clean["steps"], json!([{"text": "Read the board", "status": "active"}, {"text": "Flash", "status": "pending"}]), "one step is open, an empty one is left out");
+        assert_eq!(work_plan_brief(&clean, true), json!({"ok": true, "steps_left": 2}));
+
+        let mut rows = vec![row(1, "user", "move it".into()), call(2, first)];
+        rows.push(call(3, json!({"change": "no bootloader", "steps": [
+            {"text": "Read the board", "status": "done"}, {"text": "Backup", "status": "active"}, {"text": "Flash", "status": "dropped"}]})));
+        // A rejected call leaves the plan as it was.
+        rows.push(call(4, json!({})));
+        // A note taken by the running turn is stored as a user message, and a card ends the run but not the turn.
+        rows.push(row(5, "user", "the note".into()));
+        rows.push(row(6, "work", json!({"ms": 1, "waits": true}).to_string()));
+        let block = open_work_plan(&rows);
+        assert_eq!(block, "<work_plan>\n1. [done] Read the board\n2. [active] Backup\n3. [dropped] Flash\n</work_plan>\n");
+        assert!(!render_context(&plan_context(&rows[..4])).contains("Backup"), "the history does not repeat the plan");
+
+        rows.push(call(40, json!({"steps": [{"text": "Backup", "status": "done"}]})));
+        assert_eq!(open_work_plan(&rows), "", "a finished plan is not sent");
+
+        rows.push(call(41, json!({"steps": [{"text": "Flash", "status": "active"}]})));
+        assert!(!open_work_plan(&rows).is_empty());
+        rows.push(row(42, "work", json!({"ms": 1}).to_string()));
+        rows.push(row(43, "assistant", PAUSED_TURN.into()));
+        rows.push(row(44, "user", "go on".into()));
+        assert!(!open_work_plan(&rows).is_empty(), "a pause at the tool limit keeps the plan");
+        rows.push(row(45, "work", json!({"ms": 1}).to_string()));
+        rows.push(row(46, "assistant", "Done.".into()));
+        rows.push(row(47, "user", "another question".into()));
+        assert_eq!(open_work_plan(&rows), "", "the next turn starts without a plan");
     }
 
     #[test]
@@ -618,6 +658,64 @@ print(default_api.recent_status(limit=10))
     }
 
     #[test]
+    fn an_archived_chat_keeps_its_content_and_a_deleted_one_leaves_nothing() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::migrate::apply(&c).unwrap();
+        for id in ["keep", "gone"] {
+            c.execute("INSERT INTO ai_chat (id, title, created_at, updated_at) VALUES (?1, 't', 1, 1)", [id]).unwrap();
+            c.execute("INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'user', 'hi', 1)", [id]).unwrap();
+            c.execute("INSERT INTO ai_proposal (id, chat_id, status, param, new_value, reason, created_at) VALUES (?1, ?1, 'pending', 'X', 0, '', 1)", [id]).unwrap();
+        }
+        let count = |table: &str, id: &str| -> i64 {
+            c.query_row(&format!("SELECT count(*) FROM {table} WHERE chat_id=?1"), [id], |row| row.get(0)).unwrap()
+        };
+        archive_chats(&c, &json!({"ids": ["keep"]})).unwrap();
+        let listed = list_chats(&c);
+        let archived: Vec<_> = listed["chats"].as_array().unwrap().iter().map(|chat| (chat["id"].as_str().unwrap(), chat["archived"].as_bool().unwrap())).collect();
+        assert_eq!(archived, [("gone", false), ("keep", true)], "archived chats come last");
+        assert_eq!((count("ai_message", "keep"), count("ai_proposal", "keep")), (1, 1));
+
+        delete_chats(&c, &json!({"ids": ["gone"]})).unwrap();
+        assert_eq!((count("ai_message", "gone"), count("ai_proposal", "gone")), (0, 0));
+        assert_eq!((count("ai_message", "keep"), count("ai_proposal", "keep")), (1, 1), "another chat is not touched");
+        assert_eq!(list_chats(&c)["chats"].as_array().unwrap().len(), 1);
+
+        archive_chats(&c, &json!({"ids": ["keep"], "archived": false})).unwrap();
+        assert_eq!(list_chats(&c)["chats"][0]["archived"], json!(false));
+        assert!(delete_chats(&c, &json!({"ids": []})).is_err());
+    }
+
+    #[test]
+    fn a_chat_with_a_running_turn_is_not_deleted() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::migrate::apply(&c).unwrap();
+        c.execute("INSERT INTO ai_chat (id, title, created_at, updated_at) VALUES ('busy-chat', 't', 1, 1)", []).unwrap();
+        let gen = begin_live("busy-chat");
+        let answer = delete_chats(&c, &json!({"ids": ["busy-chat"]})).unwrap();
+        end_live(gen);
+        assert_eq!(answer["busy"], json!(["busy-chat"]));
+        // An approved flash runs without a turn of its own.
+        c.execute("INSERT INTO ai_proposal (id, chat_id, status, param, new_value, reason, created_at, kind) VALUES ('f', 'busy-chat', 'waiting', 'Flash firmware', 0, '', 1, 'flash')", []).unwrap();
+        assert_eq!(archive_chats(&c, &json!({"ids": ["busy-chat"]})).unwrap()["busy"], json!(["busy-chat"]));
+        assert_eq!(list_chats(&c)["chats"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_note_sent_during_the_reply_becomes_the_next_message() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::migrate::apply(&c).unwrap();
+        for (role, body) in [("user", "first"), ("quote", "its quote"), ("steer", "note"), ("view", "its view"), ("assistant", "reply")] {
+            c.execute("INSERT INTO ai_message (chat_id, role, body, created_at) VALUES ('late', ?1, ?2, 1)", [role, body]).unwrap();
+        }
+        assert!(late_steers_to_turn(&c, "late"));
+        let mut st = c.prepare("SELECT role, body FROM ai_message WHERE chat_id='late' ORDER BY id").unwrap();
+        let rows: Vec<(String, String)> = st.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().flatten().collect();
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(role, body)| (role.as_str(), body.as_str())).collect();
+        assert_eq!(rows, [("user", "first"), ("quote", "its quote"), ("assistant", "reply"), ("user", "note"), ("view", "its view")]);
+        assert!(!late_steers_to_turn(&c, "late"), "nothing is left to answer");
+    }
+
+    #[test]
     fn a_steer_becomes_a_user_message_when_the_turn_takes_it() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -1088,23 +1186,37 @@ print(default_api.recent_status(limit=10))
     }
 
     #[test]
-    fn thoughts_stay_until_the_next_one_and_the_reply_replaces_them() {
-        let gen = begin_live("thought-accumulate");
+    fn a_step_shows_its_own_thoughts_and_the_words_before_its_tools() {
+        let gen = begin_live("thought-step");
         live_thought("Stabilize, then AltHold");
         live_thought("Stabilize, then AltHold. FlowHold is next.");
-        let growing = live_status("thought-accumulate")["thought"].as_str().unwrap().to_string();
-        assert_eq!(growing, "Stabilize, then AltHold. FlowHold is next.");
+        live_reply("Reading the modes.");
+        let shown = live_status("thought-step");
+        assert_eq!(shown["thought"], "Stabilize, then AltHold. FlowHold is next.");
+        assert_eq!(shown["reply"], "Reading the modes.");
         live_thinking();
-        assert_eq!(live_status("thought-accumulate")["thought"], "Stabilize, then AltHold. FlowHold is next.");
-        live_thought("track the rate loop");
-        let both = live_status("thought-accumulate")["thought"].as_str().unwrap().to_string();
-        assert!(both.starts_with("Stabilize, then AltHold. FlowHold is next."));
-        assert!(both.ends_with("track the rate loop"));
-        live_reply("the report");
-        let shown = live_status("thought-accumulate");
-        assert_eq!(shown["reply"], "the report");
-        assert!(shown["thought"].as_str().unwrap().contains("track the rate loop"));
+        let next = live_status("thought-step");
+        assert_eq!(next["thought"], "");
+        assert_eq!(next["reply"], "");
         end_live(gen);
+    }
+
+    #[test]
+    fn a_steps_thoughts_stay_in_the_chat_and_out_of_the_models_context() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE ai_message (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);").unwrap();
+        assert_eq!(super::save_thought(&c, "c", " ", ""), None);
+        let row = super::save_thought(&c, "c", "**Checking the board**", "Reading the board.").unwrap();
+        let body = |id: i64| c.query_row("SELECT body FROM ai_message WHERE id=?1", [id], |r| r.get::<_, String>(0)).ok()
+            .map(|text| serde_json::from_str::<Value>(&text).unwrap());
+        assert_eq!(body(row), Some(json!({ "thought": "**Checking the board**", "said": "Reading the board." })));
+        super::unsay(&c, row, "**Checking the board**");
+        assert_eq!(body(row), Some(json!({ "thought": "**Checking the board**" })));
+        super::unsay(&c, row, "");
+        assert_eq!(body(row), None);
+        let rows: Vec<MsgRow> = [(1, "user", "first"), (2, "thought", "{\"thought\":\"secret\"}"), (3, "assistant", "done"), (4, "user", "second")]
+            .into_iter().map(|(id, role, body)| MsgRow { id, role: role.into(), body: body.into() }).collect();
+        assert!(plan_context(&rows).recent.iter().all(|(role, body)| role != "thought" && !body.contains("secret")));
     }
 
     #[test]
@@ -1294,7 +1406,7 @@ mod eval_dump {
     /// Tools that only read a local log or the bundled docs. Everything else answers as if no vehicle is linked.
     fn eval_reads(name: &str) -> bool {
         name == "list_logs" || name.starts_with("log_") || name == "param_doc" || name == "ardupilot_doc" || name == "frame_layout"
-            || name == "show_chart" || name == "show_spectrum" || name == "show_spectrogram" || name == "show_pid_response" || name == "suggest_next"
+            || name == "show_chart" || name == "show_spectrum" || name == "show_spectrogram" || name == "show_pid_response" || name == "suggest_next" || name == "work_plan"
     }
 
     /// Local log tools over stdin, for driving them from another process. Run with LOCALAPPDATA set to a scratch dir.

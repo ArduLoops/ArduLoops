@@ -23,7 +23,7 @@ function newId(): string {
  * Like and dislike for one turn. A vote sends the rating with the whole chat and no account; the same turn keeps
  * one record, so a changed vote updates it. The vote is remembered on this device.
  */
-export function TurnRate({ t, chat, turnAt, model, children }: { t: T; chat: string; turnAt: number; model?: string; children?: ReactNode }) {
+export function TurnRate({ t, chat, turnAt, model, lead, children }: { t: T; chat: string; turnAt: number; model?: string; lead?: ReactNode; children?: ReactNode }) {
   const [saved, setSaved] = useState<Saved | null>(() => load(chat, turnAt));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -46,7 +46,7 @@ export function TurnRate({ t, chat, turnAt, model, children }: { t: T; chat: str
 
   return (
     <div className="tr">
-      {children}
+      {lead}
       <button type="button" className={`tr-vote${saved?.rating === "up" ? " on" : ""}`} disabled={busy} aria-pressed={saved?.rating === "up"}
         title={t("Report feedback: good answer")} aria-label={t("Report feedback: good answer")} onClick={() => void vote("up")}>
         <svg viewBox="0 0 16 16" aria-hidden><path d="M5 7v7H2.5V7H5Zm1.5 7h5.2c.7 0 1.2-.4 1.4-1l1.3-4.3c.3-.9-.4-1.7-1.3-1.7H10l.5-2.6c.1-.8-.5-1.4-1.2-1.4L6.5 6.7V14Z" /></svg>
@@ -57,6 +57,7 @@ export function TurnRate({ t, chat, turnAt, model, children }: { t: T; chat: str
       </button>
       {saved && !error ? <span className="tr-thanks">{t("Feedback sent. Thank you.")}</span> : null}
       {error ? <span className="tr-error">{error}</span> : null}
+      {children}
     </div>
   );
 }

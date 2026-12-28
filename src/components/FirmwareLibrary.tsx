@@ -1,6 +1,9 @@
 import "./FirmwareLibrary.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { APP_HTTP } from "../mav/link";
+import { askAssistant } from "../lib/assistantAsk";
+import { MIGRATE } from "../i18n/starters";
+import { IS_ANDROID } from "../config";
 import { t, useT } from "../i18n/i18n";
 
 type Controller = {
@@ -232,6 +235,11 @@ export function FirmwareLibrary() {
           <button type="button" className="firmware-refresh" onClick={() => fileRef.current?.click()} disabled={importing}>
             {importing ? tr("Adding…") : tr("Add firmware")}
           </button>
+          {IS_ANDROID ? null : (
+            <button type="button" className="firmware-refresh" title={tr("A controller with Betaflight or iNav, connected over USB")} onClick={() => askAssistant(tr(MIGRATE.text), MIGRATE.label)}>
+              {tr(MIGRATE.label)}
+            </button>
+          )}
           <input
             ref={fileRef}
             className="sr-only"

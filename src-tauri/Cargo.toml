@@ -1,10 +1,10 @@
 [package]
 name = "arduloops"
-version = "2.21.0"
+version = "2.22.0"
 description = "ArduLoops"
 authors = ["IAMPM"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 default-run = "arduloops"
 
 [lib]
@@ -59,6 +59,8 @@ addr2line = { version = "0.24", features = ["loader"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 mavlink = { version = "0.21.0", default-features = false, features = ["transport-direct-serial"] }
 serialport = "4.7.2"
+# Control transfers to the STM32 ROM bootloader (DFU). Pure Rust: WinUSB on Windows, no libusb.
+nusb = "0.2.10"
 # Self-update from signed GitHub release artifacts. Android updates go through the APK.
 tauri-plugin-updater = { version = "2", optional = true }
 # Remembers each window's size, position and monitor (main and detached panels) across restarts.

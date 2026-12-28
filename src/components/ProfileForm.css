@@ -9,7 +9,7 @@
   .pf-err { color: var(--hot-ink); font-size: 11px; flex: 1; }
   .pf-frame { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
   .pf-frame svg { width: 12px; height: 12px; fill: none; stroke: var(--ok); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .pf-pills { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .pf-pills { display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px; }
   .pf-pills button, .pf-seg button, .pf-step button { margin: 0; padding: 3px 9px; border-radius: 999px; background: transparent; border: 1px solid #2f3a48; color: #c5d0db; font-size: 12px; font-weight: 600; box-shadow: none; }
   /* Base button states (styles/buttons.css) are in a lower layer now; these keep the ones that used to win here. */
   button:where(.pf-pills button, .pf-seg button, .pf-step button):disabled:hover { background: var(--btn); }
@@ -30,7 +30,7 @@
   .pf-text:focus { outline: none; border-color: var(--cyan); }
   .pf-foot { display: flex; align-items: center; gap: 6px; padding-top: 4px; border-top: 1px solid #1d232c; }
   .pf-foot .pf-h { flex: 1; }
-  .pf-need { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: #2a2147; color: var(--violet); font-size: 9px; font-style: normal; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; vertical-align: 1px; }
+  .pf-need { display: block; width: max-content; margin: 2px 0 0; padding: 0 5px; border-radius: 4px; background: #2a2147; color: var(--violet); font-size: 9px; font-style: normal; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; vertical-align: 1px; }
   .pf-sub { color: var(--dim); font-size: 11px; min-width: 42px; }
   .pf-seg button.on { background: #2a2147; color: #e4d8ff; }
   .pf-row .pf-l { line-height: 1.3; }

@@ -90,6 +90,8 @@ pub fn route(
         ("GET", "/ai/chats") => Ok(list_chats(&c)),
         ("POST", "/ai/chats") => Ok(create_chat(&c, body)),
         ("POST", "/ai/chats/rename") => rename_chat(&c, body),
+        ("POST", "/ai/chats/archive") => archive_chats(&c, body),
+        ("POST", "/ai/chats/delete") => delete_chats(&c, body),
         ("GET", "/ai/messages") => messages(&c, query.get("chat").map(String::as_str).unwrap_or("")),
         ("GET", "/ai/live/chats") => Ok(live_chats()),
         ("GET", "/ai/live") => Ok(live_status(query.get("chat").map(String::as_str).unwrap_or(""))),
@@ -133,6 +135,11 @@ fn turn_model(provider: String, model: String, hosted: bool, named: bool) -> (St
 }
 
 fn arm_default_hosted(c: &Connection) {
+    // A row from before "cloud" still names the old model, and a development build would send it as a choice.
+    c.execute(
+        "UPDATE ai_provider SET model=?1 WHERE provider=?2 AND storage='hosted' AND model<>?1",
+        params![CLOUD, HOSTED_ROW],
+    ).ok();
     let hosted_active: i64 = c
         .query_row("SELECT COUNT(*) FROM ai_provider WHERE active=1 AND storage='hosted'", [], |row| row.get(0))
         .unwrap_or(0);
@@ -215,7 +222,7 @@ fn provider_op(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
             return Err((401, "Sign in required.".into()));
         }
         set_hosted_assistant(true);
-        let model = default_model(provider);
+        let model = if provider == HOSTED_ROW { CLOUD } else { default_model(provider) };
         c.execute("UPDATE ai_provider SET active=0", []).ok();
         c.execute(
             "INSERT INTO ai_provider (provider, active, model, status, storage, updated_at) VALUES (?1, 1, ?2, 'ready', 'hosted', ?3)
@@ -376,9 +383,11 @@ fn failure_body(err: &str, kind: &str) -> String {
 }
 
 const STOPPED_TURN: &str = "This turn stopped before a reply.";
+const PAUSED_TURN: &str = "Paused at the tool limit. Continue to give a new budget.";
 
 pub(crate) fn note_stopped_turns() {
     let Ok(c) = conn() else { return };
+    settle_waits(&c);
     note_stopped_turns_on(&c);
 }
 
@@ -393,7 +402,7 @@ fn note_stopped_turns_on(c: &Connection) {
     }
     for chat in chats {
         let last: Option<String> = c.query_row(
-            "SELECT role FROM ai_message WHERE chat_id=?1 AND role NOT IN ('held', 'compact', 'context', 'work', 'attach', 'image', 'quote', 'view', 'doc', 'skill') ORDER BY id DESC LIMIT 1",
+            "SELECT role FROM ai_message WHERE chat_id=?1 AND role NOT IN ('held', 'compact', 'context', 'work', 'attach', 'image', 'quote', 'view', 'doc', 'skill', 'thought') ORDER BY id DESC LIMIT 1",
             [&chat],
             |row| row.get(0),
         ).ok();
@@ -433,9 +442,14 @@ fn classify(err: &str) -> String {
 fn list_chats(c: &Connection) -> Value {
     backfill_chat_vehicles(c);
     let mut out = Vec::new();
-    if let Ok(mut st) = c.prepare("SELECT id, title, updated_at, vehicle_key FROM ai_chat ORDER BY updated_at DESC LIMIT 40") {
+    if let Ok(mut st) = c.prepare(
+        // The archive has its own share, so a long history does not push it out. The archived ones come last.
+        "SELECT * FROM (SELECT id, title, updated_at, vehicle_key, archived FROM ai_chat WHERE archived=0 ORDER BY updated_at DESC LIMIT 1000)
+         UNION ALL
+         SELECT * FROM (SELECT id, title, updated_at, vehicle_key, archived FROM ai_chat WHERE archived=1 ORDER BY updated_at DESC LIMIT 1000)",
+    ) {
         let _ = st.query_map([], |row| {
-            Ok(json!({"id": row.get::<_, String>(0)?, "title": row.get::<_, String>(1)?, "updated_at": row.get::<_, i64>(2)?, "vehicle_key": row.get::<_, String>(3)?}))
+            Ok(json!({"id": row.get::<_, String>(0)?, "title": row.get::<_, String>(1)?, "updated_at": row.get::<_, i64>(2)?, "vehicle_key": row.get::<_, String>(3)?, "archived": row.get::<_, bool>(4)?}))
         }).map(|iter| { for item in iter.flatten() { out.push(item); } });
     }
     json!({"chats": out})
@@ -462,9 +476,54 @@ fn rename_chat(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
     if id.is_empty() || title.is_empty() {
         return Err((400, "Chat title required".into()));
     }
-    c.execute("UPDATE ai_chat SET title=?1, updated_at=?2 WHERE id=?3", params![title, now(), id])
+    c.execute("UPDATE ai_chat SET title=?1 WHERE id=?2", params![title, id])
         .map_err(|e| (500, e.to_string()))?;
     Ok(json!({"ok": true}))
+}
+
+/// The chats a request names, apart from those with a turn or an approved step still running: their work would lose
+/// its place.
+fn idle_chats(c: &Connection, body: &Value) -> Result<(Vec<String>, Vec<String>), (u16, String)> {
+    let ids: Vec<String> = body["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string).collect();
+    if ids.is_empty() {
+        return Err((400, "Missing chat".into()));
+    }
+    let waits = |id: &str| c.query_row("SELECT EXISTS(SELECT 1 FROM ai_proposal WHERE chat_id=?1 AND status='waiting')", [id], |row| row.get::<_, bool>(0)).unwrap_or(false);
+    Ok(ids.into_iter().partition(|id| !turn_is_live(id) && !waits(id)))
+}
+
+fn archive_chats(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
+    let archived = body["archived"].as_bool().unwrap_or(true);
+    let (ids, busy) = idle_chats(c, body)?;
+    for id in &ids {
+        c.execute("UPDATE ai_chat SET archived=?1 WHERE id=?2", params![archived, id]).map_err(|e| (500, e.to_string()))?;
+    }
+    Ok(json!({"ok": true, "done": ids, "busy": busy}))
+}
+
+/// Deletes chats with their messages, cards and pictures. The audit, the logs and the saved documents are not
+/// part of a chat and stay.
+fn delete_chats(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
+    let fail = |e: rusqlite::Error| (500, e.to_string());
+    let (ids, busy) = idle_chats(c, body)?;
+    let mut pictures: Vec<String> = Vec::new();
+    let tx = c.unchecked_transaction().map_err(fail)?;
+    for id in &ids {
+        let mut st = tx.prepare("SELECT body FROM ai_message WHERE chat_id=?1 AND role='image'").map_err(fail)?;
+        pictures.extend(st.query_map([id], |row| row.get::<_, String>(0)).map_err(fail)?.flatten());
+        for sql in ["DELETE FROM ai_message WHERE chat_id=?1", "DELETE FROM ai_proposal WHERE chat_id=?1", "DELETE FROM ai_chat WHERE id=?1"] {
+            tx.execute(sql, [id]).map_err(fail)?;
+        }
+    }
+    // An image is stored once by its content, so another chat can show the same one.
+    pictures.retain(|id| {
+        !tx.query_row("SELECT EXISTS(SELECT 1 FROM ai_message WHERE role='image' AND body=?1)", [id], |row| row.get::<_, bool>(0)).unwrap_or(true)
+    });
+    tx.commit().map_err(fail)?;
+    for path in pictures.iter().filter_map(|id| image_path(id)) {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(json!({"ok": true, "done": ids, "busy": busy}))
 }
 
 fn chat_vehicle(sample: &Sample) -> String {
@@ -508,10 +567,14 @@ fn vehicle_key_from_messages(c: &Connection, chat: &str) -> Option<String> {
     None
 }
 
+/// Gives a chat without a board the one its messages name. The first call reads every such chat; a later one
+/// only those used since, with an hour's room for a turn that still adds messages.
 fn backfill_chat_vehicles(c: &Connection) {
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let since = SEEN.swap(now().max(0) as u64, Ordering::Relaxed).saturating_sub(3600) as i64;
     let mut ids = Vec::new();
-    if let Ok(mut st) = c.prepare("SELECT id FROM ai_chat WHERE vehicle_key=''") {
-        let _ = st.query_map([], |row| row.get::<_, String>(0)).map(|iter| {
+    if let Ok(mut st) = c.prepare("SELECT id FROM ai_chat WHERE vehicle_key='' AND updated_at>=?1") {
+        let _ = st.query_map([since], |row| row.get::<_, String>(0)).map(|iter| {
             for id in iter.flatten() {
                 ids.push(id);
             }
@@ -619,6 +682,10 @@ fn send(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Resu
     if chat.is_empty() || text.is_empty() {
         return Err((400, "Message required".into()));
     }
+    // Another window can still show a chat that was deleted here.
+    if !c.query_row("SELECT EXISTS(SELECT 1 FROM ai_chat WHERE id=?1)", [chat], |row| row.get::<_, bool>(0)).unwrap_or(true) {
+        return Err((404, "This chat was deleted.".into()));
+    }
     active_key(c, body["model"].as_str())?;
     let t = now();
     // An open card, or a turn that is still running, must not start a second
@@ -630,7 +697,12 @@ fn send(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Resu
         ).map_err(|e| (500, e.to_string()))?;
         store_script_quote(c, chat, body, t)?;
         store_setup_view(c, chat, body, t)?;
-        c.execute("UPDATE ai_chat SET updated_at=?1 WHERE id=?2", params![t, chat]).ok();
+        c.execute("UPDATE ai_chat SET updated_at=?1, archived=0 WHERE id=?2", params![t, chat]).ok();
+        // The turn can have ended while the note was being stored. Then no turn takes it, and it starts its own.
+        if pending_count(c, chat) == 0 && !turn_is_live(chat) && late_steers_to_turn(c, chat) {
+            start_turn(body, sample, tx, chat, body["lang"].as_str().unwrap_or("en"), "");
+            return Ok(json!({"ok": true, "status": "started", "message": text}));
+        }
         return Ok(json!({"ok": true, "status": "steer", "message": text}));
     }
     c.execute("INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'user', ?2, ?3)", params![chat, text, t])
@@ -653,9 +725,9 @@ fn send(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Resu
     remember_chat_vehicle(c, chat, sample, &turn_board(c, chat, body));
     if title_is_new(c, chat) {
         let title: String = text.chars().take(48).collect();
-        c.execute("UPDATE ai_chat SET title=?1, updated_at=?2 WHERE id=?3", params![title, t, chat]).ok();
+        c.execute("UPDATE ai_chat SET title=?1, updated_at=?2, archived=0 WHERE id=?3", params![title, t, chat]).ok();
     } else {
-        c.execute("UPDATE ai_chat SET updated_at=?1 WHERE id=?2", params![t, chat]).ok();
+        c.execute("UPDATE ai_chat SET updated_at=?1, archived=0 WHERE id=?2", params![t, chat]).ok();
     }
     let lang = body["lang"].as_str().unwrap_or("en");
     start_turn(body, sample, tx, chat, lang, log_id);
@@ -675,8 +747,16 @@ fn start_turn(body: &Value, sample: &Sample, tx: &Sender<Cmd>, chat: &str, lang:
             end_live(gen);
             return;
         };
-        if complete_turn(&c, &job, &sample, &tx, &chat, &lang, &log_id, Some(gen)).is_err() {
+        let Ok(done) = complete_turn(&c, &job, &sample, &tx, &chat, &lang, &log_id, Some(gen)) else {
             end_live(gen);
+            return;
+        };
+        if done["next"] == json!(true) {
+            let mut next = job.clone();
+            next["images"] = Value::Null;
+            // The vehicle has moved on while the first turn worked.
+            let sample = crate::http::live_sample().unwrap_or(sample);
+            start_turn(&next, &sample, &tx, &chat, &lang, "");
         }
     });
 }
@@ -718,7 +798,7 @@ fn complete_turn(
     let prompt = conversation_prompt(&history, log_id, earlier.is_some());
     let images = turn_images(&body["images"]);
     let RunOutcome { reply: text, cost, tokens, usage } = converse(&provider, &model, &key, reasoning, &system, lang, &prompt, images, sample, c, tx, chat, log_id, skills);
-    save_work(c, chat, now_ms().saturating_sub(started), cost, tokens, usage, key.is_empty());
+    save_work(c, chat, now_ms().saturating_sub(started), cost, tokens, usage, key.is_empty(), matches!(&text, Err(err) if err == "awaiting_confirmation"));
     schedule_compact(chat, &provider, &model, &key);
     let reply = match text {
         Ok(text) => text,
@@ -736,7 +816,7 @@ fn complete_turn(
                 return Ok(json!({"ok": true, "status": "awaiting_confirmation"}));
             }
             if err == "paused_limit" {
-                let note = "Paused at the tool limit. Continue to give a new budget.";
+                let note = PAUSED_TURN;
                 c.execute(
                     "INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'assistant', ?2, ?3)",
                     params![chat, note, now()],
@@ -761,8 +841,17 @@ fn complete_turn(
         "INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'assistant', ?2, ?3)",
         params![chat, shown, now()],
     ).ok();
-    end_live(gen);
-    Ok(json!({"ok": true, "message": shown, "status": "ready"}))
+    // Only after a reply: a note left by a stopped, failed or paused turn waits for the user's next message, and one
+    // left at a card for the decision. The chat stays live until the next turn takes its place, so the screen does not
+    // see a pause between them.
+    let answers = started_gen.is_some() && !gen_halted(gen);
+    let mut next = answers && late_steers_to_turn(c, chat);
+    if !next {
+        end_live(gen);
+        // A note stored between that look and the end of the turn.
+        next = answers && !turn_is_live(chat) && late_steers_to_turn(c, chat);
+    }
+    Ok(json!({"ok": true, "message": shown, "status": "ready", "next": next}))
 }
 
 /// One tool as the assistant would run it: the same guard (a change on a real vehicle with safe mode off is held as a

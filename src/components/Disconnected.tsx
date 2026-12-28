@@ -208,7 +208,7 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
   }, [ports, links, t]);
 
   const topBoards = boards.slice(0, 3);
-  const topChats = chats.slice(0, 3);
+  const topChats = chats.filter((chat) => !chat.archived).slice(0, 3);
 
   const connectUrl = (url: string) => linkTo(url, t);
   const onSitl = (vehicle: "copter" | "plane") => sitlFrom(vehicle, t);

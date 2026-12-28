@@ -26,7 +26,40 @@ fn prepare_context(c: &Connection, chat: &str) -> String {
         live_note(&note);
         save_context(c, chat, &note);
     }
-    render_context(&plan)
+    format!("{}{}", render_context(&plan), open_work_plan(&rows))
+}
+
+/// The result of a `work_plan` call, or nothing for any other row.
+fn work_plan_row(row: &MsgRow) -> Option<Value> {
+    if row.role != "tool" || !row.body.contains("\"work_plan\"") {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(&row.body).ok()?;
+    (value["name"] == "work_plan").then(|| value["output"].take())
+}
+
+/// The plan of a turn that is going on after a card, as its own block. It ends with the run that gave the reply:
+/// that run's `work` row does not say `waits`. A turn cut off by a restart has only its notice. A pause at the tool
+/// limit is not an end: the work goes on with the next message. A finished plan sends nothing.
+fn open_work_plan(rows: &[MsgRow]) -> String {
+    let mut paused = false;
+    let mut over = |row: &MsgRow| match row.role.as_str() {
+        "work" => !std::mem::take(&mut paused) && serde_json::from_str::<Value>(&row.body).map_or(true, |work| work["waits"] != json!(true)),
+        "assistant" => {
+            paused = row.body == PAUSED_TURN;
+            row.body == STOPPED_TURN
+        }
+        _ => false,
+    };
+    let latest = rows.iter().rev().take_while(|row| !over(row)).filter_map(work_plan_row).find(|plan| plan["ok"] == json!(true));
+    let Some(steps) = latest.as_ref().and_then(|plan| plan["steps"].as_array()) else { return String::new() };
+    if !steps.iter().any(plan_step_open) {
+        return String::new();
+    }
+    let lines: Vec<String> = steps.iter().enumerate().map(|(i, step)| {
+        format!("{}. [{}] {}", i + 1, step["status"].as_str().unwrap_or("pending"), step["text"].as_str().unwrap_or(""))
+    }).collect();
+    xml_block("work_plan", &lines.join("\n"))
 }
 
 fn save_context(c: &Connection, chat: &str, note: &str) {
@@ -131,7 +164,9 @@ struct ChatIndex {
 
 fn chat_index(rows: &[MsgRow]) -> ChatIndex {
     let visible: Vec<usize> = rows.iter().enumerate()
-        .filter(|(_, row)| !matches!(row.role.as_str(), "held" | "work" | "compact" | "context" | "skill"))
+        .filter(|(_, row)| !matches!(row.role.as_str(), "held" | "work" | "compact" | "context" | "skill" | "thought"))
+        // This turn's plan has its own block; an earlier one is over.
+        .filter(|(_, row)| work_plan_row(row).is_none())
         .map(|(i, _)| i)
         .collect();
     let user_at: Vec<usize> = visible.iter().copied().filter(|&i| rows[i].role == "user").collect();

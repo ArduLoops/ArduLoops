@@ -16,6 +16,16 @@ On the loops page the same chat sits in a small window, so the stand stays visib
 
 A write stops on a card. You see the old value and the new one, and nothing is sent until you confirm. [Audit](audit.md) keeps the result. Chats stay on this computer. The next message sends the selected context to the provider you picked in Options.
 
+## While it works
+
+The steps of a turn are listed as they happen: each tool by name, and a short note when a result changed the direction of the work. The list folds when the answer is ready. For a longer task the assistant keeps a plan above the message box, and the plan goes away when the turn ends.
+
+You can write while it works. The message is marked **For the next step**, and the assistant reads it before its next step in the same turn.
+
+## The chat list
+
+The three dots on a chat rename it, move it to the archive, or delete it. An archived chat leaves the list and keeps its messages and cards; a new message in it brings it back. **Select** does the same with several chats at once. Only a delete is final, and it asks first.
+
 ## What it can do
 
 The sessions below all use this same set. A figure in the answer is a figure one of these returned.
@@ -26,7 +36,7 @@ It lists the DataFlash logs still on the board and downloads one. For a file alr
 
 It can draw the live link as well. The chart uses MAVLink fields that have already arrived, including a named value a Lua script is publishing, and it can read about the last minute of those fields.
 
-It reads the wiki and a line range from a pinned release. It can look up a board in the official build catalog, queue a custom image, and see the images already downloaded here. A USB flash waits until you confirm it.
+It reads the wiki and a line range from a pinned release. It can look up a board in the official build catalog, queue a custom image, and see the images already downloaded here. A USB flash waits until you confirm it. It can also move a board from Betaflight or iNav to ArduPilot, with its settings: [Firmware](firmware.md).
 
 It can open a setup wizard and wait while you walk the steps: accelerometer, compass, radio, flight modes, battery, or failsafe. A copter also has motors. A plane also has servos and airspeed. The button only opens the window.
 

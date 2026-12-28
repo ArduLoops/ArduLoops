@@ -35,6 +35,27 @@ pub fn tools() -> Vec<Value> {
                 "features":{"type":"array","items":{"type":"string"}},
                 "enable":{"type":"array","items":{"type":"string"}},"disable":{"type":"array","items":{"type":"string"}},
                 "plan_id":{"type":"string"},"build_id":{"type":"string"},"tail":{"type":"integer","minimum":1,"maximum":1000}}}}),
+        json!({"name":"ardupilot_board_catalog",
+            "description":concat!(
+                "The flight controllers ArduPilot supports. list: short rows filtered by query, mcu, sensor, vehicle, min_uarts, min_outputs. ",
+                "detail: one board at one version (stable, beta, dev, a release or a source branch): pins, serial order, sensors, missing features, versions. ",
+                "No device changes.",
+            ),
+            "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
+                "action":{"type":"string","enum":["list","detail"]},
+                "query":{"type":"string"},"mcu":{"type":"string"},"sensor":{"type":"string"},"vehicle":{"type":"string","enum":["copter","plane"]},
+                "min_uarts":{"type":"integer"},"min_outputs":{"type":"integer"},"limit":{"type":"integer"},"offset":{"type":"integer"},
+                "board":{"type":"string"},"version":{"type":"string"}}}}),
+        json!({"name":"ardupilot_board_migration",
+            "description":concat!(
+                "Read a USB board that runs Betaflight or iNav and work out its move to ArduPilot. Never writes to the board. ",
+                "devices lists ports, boards in DFU mode and the saved read of each board; read saves the whole dump of the board on port and returns read_id; import takes dump text; ",
+                "compare sets its wiring against ArduPilot boards; settings gives its settings as ArduPilot parameters; hwdef_draft writes a first board definition.",
+            ),
+            "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
+                "action":{"type":"string","enum":["devices","read","import","compare","settings","hwdef_draft"]},
+                "port":{"type":"string"},"text":{"type":"string"},"read_id":{"type":"string"},"board":{"type":"string"},"version":{"type":"string"},
+                "vehicle":{"type":"string","enum":["copter","plane"]},"cells":{"type":"integer"},"prop_in":{"type":"number"},"limit":{"type":"integer"}}}}),
         json!({"name":"ardupilot_firmware_flash",
             "description":concat!(
                 "ports lists USB devices. ",
@@ -42,12 +63,15 @@ pub fn tools() -> Vec<Value> {
                 "start_bootloader IRREVERSIBLY WRITES FIRMWARE using the native Rust ArduPilot serial bootloader client. ",
                 "Call only after explicit user authorization for this image/device with the exact confirmation from prepare. ",
                 "It requires separate UDP telemetry and a USB serial identity, but no Python, pyserial, or ArduPilot checkout. ",
-                "No DFU or UDP flashing. ",
+                "prepare_dfu plans the first flash of a board without an ArduPilot bootloader (board, vehicle, version, read_id from ardupilot_board_migration), or puts the saved old firmware back (restore_plan_id, from saved_firmware of ardupilot_board_migration devices); start_bootloader then copies the whole old flash to this computer, erases it and writes. ",
+                "No UDP flashing. ",
                 "status returns worker progress/logs. ",
                 "A verified write still requires reconnecting and checking sensors/modes/pre-arm; it is not proof of flight readiness.",
             ),
             "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
-                "action":{"type":"string","enum":["ports","prepare","start_bootloader","status"]},
+                "action":{"type":"string","enum":["ports","prepare","prepare_dfu","start_bootloader","status"]},
+                "read_id":{"type":"string"},"board":{"type":"string"},"vehicle":{"type":"string","enum":["copter","plane"]},"version":{"type":"string"},
+                "image_path":{"type":"string"},"restore_plan_id":{"type":"string"},
                 "artifact_id":{"type":"string"},"port":{"type":"string"},"plan_id":{"type":"string"},
                 "confirmation":{"type":"string"}}}}),
     ]

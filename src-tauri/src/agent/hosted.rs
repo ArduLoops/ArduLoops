@@ -510,7 +510,6 @@ fn apply_sse(buf: &mut String, text: &mut String, thought: &mut String, calls: &
             }
             "tool" => {
                 calls.push(tool_from_event(&value));
-                live_clear_reply();
             }
             "document" => live_document(&value),
             "usage" => {
@@ -611,7 +610,7 @@ async fn read_hosted(resp: reqwest::Response, gen: u64, turn_slot: &mut Option<S
     }
     apply_sse(&mut buf, &mut text, &mut thought, &mut calls, turn_slot, &mut turn_cost, &mut turn_tokens)?;
     let assistant = if calls.is_empty() { None } else { Some(assistant_from_calls(calls.clone())) };
-    Ok(ProviderTurn { text, calls, assistant, cost: turn_cost, tokens: turn_tokens })
+    Ok(ProviderTurn { text, thought, calls, assistant, cost: turn_cost, tokens: turn_tokens })
 }
 
 fn hosted_turn(provider: &str, model: &str, reasoning: &str, system: &str, lang: &str, messages: &[genai::chat::ChatMessage], tools: &Value, quota: &str, chat_id: &str, turn_slot: &mut Option<String>) -> Result<ProviderTurn, String> {

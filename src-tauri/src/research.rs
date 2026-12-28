@@ -2435,6 +2435,16 @@ fn binary_path(path: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico" | "webp" | "pdf" | "zip" | "gz" | "bin" | "apj" | "hex" | "elf" | "abin" | "so" | "a" | "o" | "dfu" | "ttf" | "woff" | "woff2")
 }
 
+/// One file of the ArduPilot tree at a tag, branch or commit.
+pub(crate) fn tree_file(rev: &str, path: &str) -> Result<String, String> {
+    get_source(&format!("https://raw.githubusercontent.com/ArduPilot/ardupilot/{rev}/{path}"))
+}
+
+/// A text file at a fixed public address this app builds itself.
+pub(crate) fn text_file(url: &str) -> Result<String, String> {
+    get_source(url)
+}
+
 fn get_source(url: &str) -> Result<String, String> {
     if binary_path(url) {
         return Err("a binary file (a picture or an image), not text".into());

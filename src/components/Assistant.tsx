@@ -1,5 +1,6 @@
 import { copyText } from "../lib/clipboard";
-import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { Fragment, isValidElement, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { Components } from "react-markdown";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -18,6 +19,7 @@ import type { WizardClose } from "../wizards/close";
 import { ChartStrip, chartsFromTools } from "./FindingCharts";
 import { FloatWindow, fitToWindow, useFloatDrag, WindowButtons } from "./FloatWindow";
 import { closeSelf, detachWindow } from "../lib/detach";
+import { dollarMath } from "../lib/mathText";
 import { APP_SCHEME, appLinkNav, openAppLink } from "../lib/nav";
 import { openOptionsInMain, useAssistantDetached, useAssistantRemote } from "../lib/assistantBridge";
 import { LiveHost, LiveView, liveSpecFromTools, type LiveSpec } from "./LivePlots";
@@ -25,6 +27,8 @@ import { getLang, useT } from "../i18n/i18n";
 import { ASK_ASSISTANT, takeFocusRequest, type AskDetail } from "../lib/assistantAsk";
 import { useNavParam } from "../lib/nav";
 import { emptyStarters, screenStarters } from "../i18n/starters";
+import { cardError } from "../lib/cardError";
+import { toolFace, type ToolKind } from "../lib/toolLabels";
 import { noteAgentMissionUpload } from "../lib/missionPlan";
 import { getAskStarters, getSetupView, getViewOff, sentView, setAskStarters, setViewOff, setWaitingCards, subscribeSetupView, viewLabel, type SetupView } from "../lib/setupView";
 import { getLuaQuote, quoteLabel, setLuaQuote, subscribeLuaQuote, type LuaQuote } from "../luaQuote";
@@ -87,6 +91,8 @@ function outgoingLanded(list: Msg[], pending: PendingOut): boolean {
   for (let i = list.length - 1; i >= 0; i--) {
     const msg = list[i];
     if (msg.role === pending.role) return msg.body === pending.body;
+    // A note the turn has already taken is a user message; an older message with the same text is not that note.
+    if (msg.role === "user" && msg.body === pending.body && msg.at >= pending.at - 2) return true;
     if (msg.role === "user" || msg.role === "steer") return false;
   }
   return false;
@@ -251,14 +257,14 @@ function proposalTitle(tr: typeof import("../i18n/i18n").t, p: Proposal): string
   }
   if (p.kind === "flash") return tr("Flash firmware");
   if (p.kind === "comment" || p.kind === "profile") return tr(p.param);
-  return p.param;
+  return actionLine(tr, p.param);
 }
 
 function waitTitle(tr: typeof import("../i18n/i18n").t, p: Proposal): string {
   if (p.kind === "connect") return tr("Connecting");
   if (p.kind === "disconnect") return tr("Disconnecting");
   if (p.kind === "reboot") return tr("Rebooting");
-  if (p.kind === "mav_cmd") return tr("Executing {name}", { name: p.param });
+  if (p.kind === "mav_cmd") return tr("Executing {name}", { name: actionLine(tr, p.param) });
   if (p.kind === "stick") return tr("Setting sticks");
   if (p.kind === "wait") return tr("Waiting");
   return proposalTitle(tr, p);
@@ -384,7 +390,7 @@ function changeLine(tr: typeof import("../i18n/i18n").t, item: Proposal): string
   }
   if (!item.kind || item.kind === "param") return `${item.param} = ${fmt(item.new)} (${tr("was {value}", { value: fmt(item.old) })})`;
   if (item.kind === "mav_cmd" || item.kind === "stick" || item.kind === "wait") return actionLine(tr, item.param);
-  if (item.kind === "mode") return item.param;
+  if (item.kind === "mode") return proposalTitle(tr, item);
   const payload = item.payload?.trim() ?? "";
   if (payload && !payload.startsWith("{")) return payload;
   if (payload.startsWith("{")) {
@@ -463,16 +469,54 @@ function ProposalIcon({ kind }: { kind: string }) {
   return <svg {...common}><path d="M3 4.4h10M3 8h10M3 11.6h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /><circle cx="6" cy="4.4" r="1.2" fill="currentColor" /><circle cx="10.2" cy="8" r="1.2" fill="currentColor" /><circle cx="7.2" cy="11.6" r="1.2" fill="currentColor" /></svg>;
 }
 
-/** A finished card that reads as one chip: nothing left to decide and nothing more to show than its line. */
+/** Cards whose approval lasts until the link or the uploader answers; the bridge marks them `waiting` meanwhile. */
+const WAITING_KINDS = new Set(["flash", "connect", "disconnect", "reboot"]);
+
+/** A finished card that reads as one chip. A failed flash keeps its card: why it failed and what state the board is in are there. */
 function chipCard(items: Proposal[]): boolean {
   if (items.some((item) => item.status === "pending" || item.status === "waiting")) return false;
+  return cardKind(items) !== "flash" || !items.some((item) => item.status === "failed");
+}
+
+function notRun(item: Proposal): boolean {
+  return item.status === "rejected_by_user" || item.status === "cancelled";
+}
+
+/** How much a card asks of the user: `hot` cannot be undone, `warn` moves the vehicle or replaces its firmware. */
+function cardTone(items: Proposal[]): "" | "warn" | "hot" {
   const kind = cardKind(items);
-  return kind !== "flash" && kind !== "profile" && kind !== "comment";
+  if (kind === "erase_logs") return "hot";
+  if ((kind === "script" || kind === "file") && items.some((item) => scriptPayload(item).op === "delete")) return "hot";
+  return kind === "flash" || kind === "arm" || kind === "mav_cmd" || kind === "stick" ? "warn" : "";
+}
+
+/** The approve button says what it does. */
+function approveLabel(tr: typeof import("../i18n/i18n").t, items: Proposal[], count: number): string {
+  const kind = cardKind(items);
+  if (kind === "param") return count > 1 ? tr("Write {n}", { n: count }) : tr("Write");
+  if (kind === "flash") return tr("Flash firmware");
+  if (kind === "arm") return tr("Arm now");
+  if (kind === "disarm") return tr("Disarm");
+  if (kind === "reboot") return tr("Reboot now");
+  if (kind === "connect") return tr("Connect");
+  if (kind === "disconnect") return tr("Disconnect");
+  if (kind === "erase_logs") return tr("Erase logs");
+  if (kind === "mode") return tr("Switch mode");
+  if (kind === "mission") return tr("Upload");
+  if (kind === "mav_cmd" || kind === "stick") return tr("Run");
+  if (kind === "comment") return tr("Save comment");
+  if ((kind === "script" || kind === "file") && items.length === 1) {
+    const op = scriptPayload(items[0]).op;
+    return op === "delete" ? tr("Delete it") : op === "restart" ? tr("Reload") : tr("Write");
+  }
+  return tr("Approve");
 }
 
 /** The chip's words: what changed, short. A parameter shows old → new; more changes add "+n". */
 function chipLabel(tr: typeof import("../i18n/i18n").t, items: Proposal[]): string {
-  const shown = uniqueChanges(items);
+  // Changes the user took out of an approval are not part of what was done.
+  const ran = items.filter((item) => !notRun(item));
+  const shown = uniqueChanges(ran.length ? ran : items);
   const first = shown[0];
   if (!first) return "";
   const more = shown.length > 1 ? ` +${shown.length - 1}` : "";
@@ -496,9 +540,9 @@ function ProposalChips({
 }) {
   const [open, setOpen] = useState("");
   const failed = blocks.filter((block) => block.items.some((item) => item.status === "failed")).length;
-  const shut = blocks.filter((block) => block.items.every((item) => item.status === "rejected_by_user" || item.status === "cancelled")).length;
+  const shut = blocks.filter((block) => block.items.every(notRun)).length;
   const done = blocks.length - failed - shut;
-  const head = [
+  const head = blocks.length < 2 ? "" : [
     done ? t(done === 1 ? "{n} step done" : "{n} steps done", { n: done }) : "",
     failed ? t("{n} failed", { n: failed }) : "",
     shut ? t("{n} not run", { n: shut }) : "",
@@ -506,11 +550,11 @@ function ProposalChips({
   const opened = blocks.find((block) => block.key === open);
   return (
     <div className="proposal-chips">
-      <p className={`proposal-chips-head${failed ? " bad" : ""}`}>{head}</p>
+      {head ? <p className="proposal-chips-head">{head}</p> : null}
       <div className="proposal-chips-row">
         {blocks.map((block) => {
           const bad = block.items.some((item) => item.status === "failed");
-          const off = !bad && block.items.every((item) => item.status === "rejected_by_user" || item.status === "cancelled");
+          const off = !bad && block.items.every(notRun);
           const why = bad ? failedReason(block.items) : "";
           const title = cardTitle(t, block.items);
           return (
@@ -518,12 +562,13 @@ function ProposalChips({
               key={block.key}
               type="button"
               className={`proposal-chip${bad ? " bad" : off ? " off" : ""}${open === block.key ? " on" : ""}`}
-              title={why ? `${title}: ${why}` : title}
+              title={why ? `${title}: ${cardError(t, why)}` : title}
               aria-expanded={open === block.key}
               onClick={() => setOpen((cur) => (cur === block.key ? "" : block.key))}
             >
               <ProposalIcon kind={cardKind(block.items)} />
               <span>{chipLabel(t, block.items)}</span>
+              <em>{bad ? t("Failed") : off ? cardOutcome(t, block.items) ?? t("Rejected") : <CheckIcon />}</em>
             </button>
           );
         })}
@@ -549,106 +594,189 @@ function MotorFlow({ t, p }: { t: (k: string, vars?: Record<string, string | num
   );
 }
 
+/** Rows shown before "Show all". */
+const CARD_ROWS = 8;
+
+/** The parameters of a card: name, old and new value, and why. While it waits, a tick takes one out of the write. */
+function ParamRows({ t, items, skipped, onSkip }: {
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  items: Proposal[];
+  skipped: string[];
+  /** Left out when there is nothing to choose. */
+  onSkip?: (id: string) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const reasons = items.map((item) => item.reason.trim());
+  const common = items.length > 1 && reasons.every((reason) => reason && reason === reasons[0]) ? reasons[0] : "";
+  const say = (reason: string) => (reason === "Restore the audited value" ? t(reason) : reason);
+  const mixed = new Set(items.map((item) => item.status)).size > 1;
+  const rows = all || items.length <= CARD_ROWS + 1 ? items : items.slice(0, CARD_ROWS);
+  return (
+    <>
+      {common ? <p className="proposal-note">{say(common)}</p> : null}
+      <ul className="proposal-params">
+        {rows.map((item, i) => {
+          const off = skipped.includes(item.id) || (mixed && notRun(item));
+          const line = (
+            <>
+              <code>{item.param}</code>
+              <span className="proposal-was">{fmt(item.old)}</span>
+              <span className="proposal-to" aria-hidden>→</span>
+              <b>{fmt(item.new)}</b>
+            </>
+          );
+          return (
+            <li key={item.id} className={off ? "off" : undefined}>
+              {onSkip ? (
+                <label><input type="checkbox" checked={!off} onChange={() => onSkip(item.id)} />{line}</label>
+              ) : <p>{line}{mixed ? <em>{cardOutcome(t, [item])}</em> : null}</p>}
+              {!common && reasons[i] ? <p className="proposal-why">{say(reasons[i])}</p> : null}
+            </li>
+          );
+        })}
+      </ul>
+      {rows.length < items.length ? <button type="button" className="proposal-more" onClick={() => setAll(true)}>{t("Show all {n}", { n: items.length })}</button> : null}
+    </>
+  );
+}
+
+/** Every other change: one line each when it says more than the title, then the reason, then a script's code. */
+function ActionRows({ t, items, title }: { t: (k: string, vars?: Record<string, string | number>) => string; items: Proposal[]; title: string }) {
+  const [code, setCode] = useState(false);
+  const body = items.length === 1 && items[0].kind === "script" && scriptPayload(items[0]).op === "write" ? scriptPayload(items[0]).body : "";
+  return (
+    <>
+      {items.map((item) => {
+        const line = body ? t("Lines of code: {n}", { n: body.split("\n").length }) : changeLine(t, item);
+        const reason = item.reason.trim();
+        return (
+          <Fragment key={item.id}>
+            {items.length > 1 || line !== title ? <p className="proposal-line">{line}</p> : null}
+            {reason ? <p className="proposal-note">{reason}</p> : null}
+          </Fragment>
+        );
+      })}
+      {body ? (
+        <>
+          <button type="button" className="proposal-more" aria-expanded={code} onClick={() => setCode((open) => !open)}>{code ? t("Hide the code") : t("Show the code")}</button>
+          {code ? <Suspense fallback={null}><LuaSource value={body} /></Suspense> : null}
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * One request of the assistant. It reads from top to bottom: what, the details and warnings, then the decision, so the
+ * buttons come after what they decide. A card with nothing to read keeps them on the title's line.
+ */
 function ProposalCard({
   t, items, busy, onDecision, onCancelWait, onOpenWizard, wizardOpenId,
 }: {
   t: (k: string, vars?: Record<string, string | number>) => string;
   items: Proposal[];
   busy: boolean;
-  onDecision: (decision: "approve" | "reject", ids?: string[], comment?: string) => void;
+  onDecision: (decision: "approve" | "reject", ids?: string[], comment?: string, drop?: string[]) => void;
   onCancelWait: (id: string) => void;
   onOpenWizard: (id: string, wizard: string) => void;
   wizardOpenId: string;
 }) {
-  const [more, setMore] = useState(false);
   const shown = uniqueChanges(items);
-  const pending = items.filter((item) => item.status === "pending");
+  const pending = uniqueChanges(items.filter((item) => item.status === "pending"));
   const waiting = items.filter((item) => item.status === "waiting");
   const outcome = cardOutcome(t, items);
   const kind = cardKind(items);
-  const wizardNote = kind === "wizard" ? shown[0]?.reason.trim() ?? "" : "";
-  const comment = kind === "comment";
-  const profile = kind === "profile";
   const [draft, setDraft] = useState(() => commentText(shown[0]));
-  const expandable = kind === "script" || (!wizardNote && !comment && !profile && (shown.length > 1 || shown.some((item) => item.reason.trim().length > 0)));
-  const ids = uniqueChanges(pending).map((item) => item.id);
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const ids = pending.map((item) => item.id);
+  const taken = ids.filter((id) => !skipped.includes(id));
   const flash = kind === "flash" && shown.length === 1;
   const flashStatus = useFlashStatus(flash ? shown[0] : undefined);
-  const headLabel = (flash ? flashHeadLabel(t, flashStatus, shown[0]) : null) ?? outcome;
+  const label = (flash ? flashHeadLabel(t, flashStatus, shown[0]) : null) ?? outcome;
   const failure = !flash ? failedReason(shown) : "";
+  const asks = pending.length > 0;
+  const runs = !asks && waiting.length > 0;
+  const tone = asks ? cardTone(items) : "";
+  const title = cardTitle(t, shown);
+
+  let body: ReactNode;
+  if (flash) body = <FlashProgress t={t} item={shown[0]} status={flashStatus} />;
+  else if (kind === "profile") {
+    body = (
+      <ProfileCard
+        payload={shown[0]?.payload ?? ""}
+        pending={asks}
+        busy={busy}
+        onSave={(answer) => onDecision("approve", ids, answer)}
+        onSkip={() => onDecision("reject", ids)}
+      />
+    );
+  } else if (kind === "comment") {
+    body = asks
+      ? <textarea className="proposal-comment" value={draft} maxLength={2000} aria-label={t("Comment")} onChange={(ev) => setDraft(ev.target.value)} />
+      : <p className="proposal-note">{commentText(shown[0])}</p>;
+  } else if (kind === "wizard") {
+    const note = shown[0]?.reason.trim();
+    body = note ? <><p className="proposal-note">{note}</p><MotorFlow t={t} p={shown[0]} /></> : null;
+  } else if (kind === "param") {
+    const choose = asks && pending.length > 1 && !busy;
+    body = (
+      <ParamRows
+        t={t}
+        items={shown}
+        skipped={skipped}
+        onSkip={choose ? (id) => setSkipped((was) => (was.includes(id) ? was.filter((have) => have !== id) : [...was, id])) : undefined}
+      />
+    );
+  } else if (shown.length > 1 || shown[0].reason.trim() || changeLine(t, shown[0]) !== title) {
+    body = <ActionRows t={t} items={shown} title={title} />;
+  }
+  if (asks && kind === "arm") body = <>{body}<p className="proposal-warn">{t("The motors can start. Keep everyone clear of the propellers.")}</p></>;
+
+  let actions: ReactNode = null;
+  if (asks && kind === "wizard") {
+    const open = wizardOpenId === pending[0].id;
+    actions = (
+      <>
+        <button type="button" disabled={busy} onClick={() => onDecision("reject", ids)}>{t("Cancel")}</button>
+        <button type="button" className="cyan" disabled={busy || (wizardOpenId !== "" && !open)} onClick={() => onOpenWizard(pending[0].id, pending[0].param)}>
+          {open ? t("Wizard is open") : t("Open wizard")}
+        </button>
+      </>
+    );
+  } else if (asks && kind !== "profile") {
+    actions = (
+      <>
+        <button type="button" disabled={busy} onClick={() => onDecision("reject", ids)}>{t("Reject")}</button>
+        <button
+          type="button"
+          className={tone || "cyan"}
+          disabled={busy || !taken.length}
+          onClick={() => onDecision("approve", taken, kind === "comment" ? draft : undefined, skipped)}
+        >
+          {approveLabel(t, shown, taken.length)}
+        </button>
+      </>
+    );
+  } else if (runs && !flash) {
+    actions = <button type="button" onClick={() => onCancelWait(waiting[0].id)}>{t("Cancel")}</button>;
+  }
+  const state = asks ? "ask" : runs ? "wait" : "done";
   return (
-    <article className={`proposal${waiting.length && !pending.length ? " wait" : ""}${outcome ? " done" : ""}${profile ? " profile" : ""}`}>
+    <article className={`proposal ${state}${tone ? ` ${tone}` : ""}${body || failure ? "" : " slim"}`}>
       <header className="proposal-head">
         <span className="proposal-icon"><ProposalIcon kind={kind} /></span>
-        <b>{cardTitle(t, shown)}</b>
-        <div className="proposal-actions">
-          {pending.length ? (
-            profile ? null : kind === "wizard" ? (
-              <>
-                <button type="button" disabled={busy} onClick={() => onDecision("reject", ids)}>{t("Cancel")}</button>
-                <button
-                  type="button"
-                  className="cyan"
-                  disabled={busy || (wizardOpenId !== "" && wizardOpenId !== pending[0].id)}
-                  onClick={() => onOpenWizard(pending[0].id, pending[0].param)}
-                >
-                  {wizardOpenId === pending[0].id ? t("Wizard is open") : t("Open wizard")}
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" disabled={busy} onClick={() => onDecision("reject", ids)}>{t("Reject")}</button>
-                <button type="button" className="cyan" disabled={busy} onClick={() => onDecision("approve", ids, comment ? draft : undefined)}>{comment ? t("Save comment") : t("Approve")}</button>
-              </>
-            )
-          ) : waiting.length && !flash ? (
-            <button type="button" onClick={() => onCancelWait(waiting[0].id)}>{t("Reject")}</button>
-          ) : headLabel ? <span className="proposal-status">{headLabel}</span> : null}
-        </div>
+        <b>{title}</b>
+        {runs ? <span className="ai-think-spin" aria-hidden /> : null}
+        {label ? <span className="proposal-status">{label}</span> : null}
       </header>
-      {flash ? (
-        <FlashProgress t={t} item={shown[0]} status={flashStatus} />
-      ) : profile ? (
-        <ProfileCard
-          payload={shown[0]?.payload ?? ""}
-          pending={pending.length > 0}
-          busy={busy}
-          onSave={(answer) => onDecision("approve", ids, answer)}
-          onSkip={() => onDecision("reject", ids)}
-        />
-      ) : comment ? (
-        pending.length ? (
-          <textarea className="proposal-comment" value={draft} maxLength={2000} aria-label={t("Comment")} onChange={(ev) => setDraft(ev.target.value)} />
-        ) : (
-          <p className="proposal-note">{commentText(shown[0])}</p>
-        )
-      ) : wizardNote ? <><p className="proposal-note">{wizardNote}</p>{kind === "wizard" ? <MotorFlow t={t} p={shown[0]} /> : null}</> : more ? (
-        <ul className="proposal-list">
-          {shown.map((item) => (
-            <li key={item.id}>
-              <p className="delta">
-                {!item.kind || item.kind === "param" ? (
-                  <>
-                    <b>{item.param}</b>
-                    {` = ${fmt(item.new)}`}
-                    <span className="was">({t("was {value}", { value: fmt(item.old) })})</span>
-                  </>
-                ) : <b>{changeLine(t, item)}</b>}
-              </p>
-              {item.reason ? <p className="reason">{item.reason === "Restore the audited value" ? t(item.reason) : item.reason}</p> : null}
-              {item.kind === "script" && scriptPayload(item).op === "write" && scriptPayload(item).body ? (
-                <Suspense fallback={null}>
-                  <LuaSource value={scriptPayload(item).body} />
-                </Suspense>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : shown.length > 1 || changeLine(t, shown[0]) !== cardTitle(t, shown) ? (
-        <p className="proposal-fold">{changeLine(t, shown[0])}{shown.length > 1 ? `  +${shown.length - 1}` : ""}</p>
+      {body || failure ? (
+        <div className="proposal-body">
+          {body}
+          {failure ? <p className="proposal-error">{cardError(t, failure)}</p> : null}
+        </div>
       ) : null}
-      {failure ? <p className="proposal-error">{failure}</p> : null}
-      {expandable && !flash ? <button type="button" className="proposal-more" onClick={() => setMore((open) => !open)}>{more ? t("less") : t("more…")}</button> : null}
+      {actions ? <footer className="proposal-actions">{actions}</footer> : null}
     </article>
   );
 }
@@ -715,11 +843,33 @@ export function Assistant({
   remoteRef.current = remote;
   const busyRef = useRef(false);
   busyRef.current = busy;
+  // The chat on screen, known before the next render, and a number that changes with every switch.
+  const chatRef = useRef(initialChatId);
+  const view = useRef(0);
+  /** Chats a request of this window is still under way for. The user can open another chat meanwhile. */
+  const sending = useRef(new Set<string>());
+  /** Puts a chat on screen. The state of the turn belongs to the chat, so none of it goes along. */
+  function showChat(id: string) {
+    if (id === chatRef.current && id) return;
+    view.current += 1;
+    chatRef.current = id;
+    pendingOut.current = null;
+    const works = sending.current.has(id);
+    setBusy(works);
+    setLive(works ? { active: true } : null);
+    setNote("");
+    setChatId(id);
+  }
+  /** A chat the user picked. */
+  function pickChat(id: string) {
+    setViewOff(false);
+    setAskStarters([]);
+    showChat(id);
+  }
   /** An empty conversation, as the New chat button starts; the view chip is back on for it. */
   function newThread() {
     threadGen.current += 1;
-    pendingOut.current = null;
-    setChatId("");
+    showChat("");
     setMessages([]);
     setProposals([]);
     messagesRef.current = [];
@@ -755,9 +905,7 @@ export function Assistant({
       setOpen(true);
       if (detail.keep) return;
       if (detail.chat) {
-        setViewOff(false);
-        setAskStarters([]);
-        setChatId(detail.chat);
+        pickChat(detail.chat);
         return;
       }
       // Ask: a new chat with the view chip on and the text in the composer, never sent. A running turn is not cut.
@@ -793,7 +941,6 @@ export function Assistant({
   const sendAbort = useRef<AbortController | null>(null);
   // The chat the request in `sendAbort` belongs to: "" with no request, null while its chat is still being created.
   const sendChat = useRef<string | null>("");
-  const sending = useRef(false);
   const pulled = useRef("");
   const proposalWatch = useRef(0);
   const proposalJson = useRef("");
@@ -831,7 +978,7 @@ export function Assistant({
     });
   }
   function releaseLive() {
-    if (sending.current) return;
+    if (sending.current.has(chatRef.current)) return;
     setLive((prev) => {
       const reply = prev?.reply ?? "";
       if (reply.trim() && !replyLanded(messagesRef.current, reply)) return prev;
@@ -845,7 +992,7 @@ export function Assistant({
     try {
       const s = await ai.status();
       setStatus((cur) => JSON.stringify(cur) === JSON.stringify(s) ? cur : s);
-      if (!model && s.active?.model) setModel(s.active.model);
+      if (!model && s.active?.model && s.active.storage !== "hosted") setModel(s.active.model);
       setNote((current) => (current === "Failed to fetch" ? "" : current));
     } catch {
       setStatus(null);
@@ -855,14 +1002,35 @@ export function Assistant({
   async function refreshChats(selectNew = false) {
     const list = await ai.chats();
     setChats(list.chats);
-    const id = selectNew || !chatId ? list.chats[0]?.id || "" : chatId;
+    const id = selectNew || !chatId ? list.chats.find((chat) => !chat.archived)?.id || "" : chatId;
     if (!id && list.chats.length === 0) return;
-    if (id && id !== chatId) setChatId(id);
+    if (id && id !== chatId) showChat(id);
     if (id) {
       const gen = openThread();
       const thread = await ai.thread(id);
       adoptThread(gen, thread);
     }
+  }
+
+  /** The list takes the new title here: loading it again could open another chat. */
+  async function renameChat(id: string, title: string) {
+    try {
+      await ai.rename(id, title);
+      setChats((was) => was.map((chat) => (chat.id === id ? { ...chat, title } : chat)));
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Archives, returns or deletes chats. The open chat closes when it leaves the list. */
+  async function moveChats(ids: string[], act: ChatAct): Promise<{ done: string[]; busy: string[] }> {
+    const result = await (act === "delete" ? ai.deleteChats(ids) : ai.archive(ids, act === "archive"));
+    if (act !== "restore" && result.done.includes(chatRef.current)) newThread();
+    // The list follows the answer at once; the next load brings the same.
+    setChats((was) => act === "delete"
+      ? was.filter((chat) => !result.done.includes(chat.id))
+      : was.map((chat) => (result.done.includes(chat.id) ? { ...chat, archived: act === "archive" } : chat)));
+    return result;
   }
 
   useEffect(() => {
@@ -901,7 +1069,8 @@ export function Assistant({
           settling = false;
           setBusy(true);
           setLive((prev) => (sameLive(prev, row) ? prev : row));
-          const mark = `${row.tool ?? ""}\n${row.input ?? ""}\n${row.note ?? ""}\n${row.holds ?? 0}\n${(row.docs ?? []).map((doc) => doc.url).join("\n")}`;
+          // A new run without a pause between them, such as the one that answers a late note, has its own start.
+          const mark = `${row.started_ms ?? 0}\n${row.tool ?? ""}\n${row.input ?? ""}\n${row.note ?? ""}\n${row.holds ?? 0}\n${row.rows ?? 0}\n${(row.docs ?? []).map((doc) => doc.url).join("\n")}`;
           if (pulled.current !== mark) {
             pulled.current = mark;
             const gen = openThread();
@@ -929,7 +1098,7 @@ export function Assistant({
           });
           return;
         }
-        if (sending.current) return;
+        if (sending.current.has(chatId)) return;
         releaseLive();
         const now = Date.now();
         if (now - proposalWatch.current > 2000) {
@@ -980,18 +1149,22 @@ export function Assistant({
       setLogId("");
       setLuaQuote(null);
       paintOutgoing("steer", text, "", quoted, viewed);
+      const here = () => chatRef.current === chatId;
       try {
         const res = await ai.send(chatId, text, getLang(), model, reasoning, attached, quoted, undefined, viewed);
+        if (!here()) return;
         if (!res.ok) setNote(res.status || "network unavailable");
         const gen = openThread();
         const thread = await ai.thread(chatId);
         adoptThread(gen, thread);
       } catch (err) {
+        // The text goes back to the composer whatever chat is open, so that it is not lost.
+        setDraft((cur) => (cur.trim() ? cur : text));
+        setNote(err instanceof Error && err.message !== "Failed to fetch" ? err.message : "This turn stopped before a reply.");
+        if (!here()) return;
         pendingOut.current = null;
-        setDraft(text);
         setLogId(attached);
         if (quoted) setLuaQuote(quoted);
-        setNote(err instanceof Error && err.message !== "Failed to fetch" ? err.message : "This turn stopped before a reply.");
         const gen = openThread();
         const thread = await ai.thread(chatId).catch(() => null);
         if (thread) adoptThread(gen, thread);
@@ -1013,67 +1186,98 @@ export function Assistant({
     paintOutgoing("user", text, attached, quoted, viewed, pics);
     const ctrl = new AbortController();
     sendAbort.current = ctrl;
-    sending.current = true;
     let id = fresh ? "" : chatId;
+    // A chat that is not created yet has no id to compare: it is on screen until the next switch.
+    const started = view.current;
+    const here = () => (id ? chatRef.current === id : view.current === started);
+    if (id) sending.current.add(id);
     sendChat.current = id || null;
     try {
       if (!id) {
         const created = await ai.create(droneKey);
+        const open = here();
         id = created.id;
-        sendChat.current = id;
-        setChatId(id);
+        sending.current.add(id);
+        if (sendAbort.current === ctrl) sendChat.current = id;
+        if (open) {
+          chatRef.current = id;
+          setChatId(id);
+        }
       }
       const res = await ai.send(id, text, getLang(), model, reasoning, attached, quoted, ctrl.signal, viewed, pics, from);
-      if (!res.ok) setNote(res.status || "network unavailable");
-      const gen = openThread();
-      const thread = await ai.thread(id);
-      adoptThread(gen, thread);
+      if (here()) {
+        if (!res.ok) setNote(res.status || "network unavailable");
+        const gen = openThread();
+        const thread = await ai.thread(id);
+        adoptThread(gen, thread);
+      }
       const list = await ai.chats();
       setChats(list.chats);
     } catch (err) {
       if (ctrl.signal.aborted) return;
+      // The text goes back to the composer whatever chat is open, so that it is not lost.
+      if (!preset) setDraft((cur) => (cur.trim() ? cur : text));
+      setNote(err instanceof Error && err.message !== "Failed to fetch" ? err.message : "This turn stopped before a reply.");
+      if (!here()) return;
       pendingOut.current = null;
-      if (!preset) setDraft(text);
       setLogId(attached);
       if (!presetImages) setImages(pics);
       if (quoted) setLuaQuote(quoted);
-      setNote(err instanceof Error && err.message !== "Failed to fetch" ? err.message : "This turn stopped before a reply.");
       if (id) {
         const gen = openThread();
         const thread = await ai.thread(id).catch(() => null);
         if (thread) adoptThread(gen, thread);
       }
     } finally {
-      sending.current = false;
+      sending.current.delete(id);
       if (sendAbort.current === ctrl) {
         sendAbort.current = null;
         sendChat.current = "";
       }
       if (ctrl.signal.aborted) {
-        pendingOut.current = null;
-        setBusy(false);
-        setLive(null);
+        if (here()) {
+          pendingOut.current = null;
+          setBusy(false);
+          setLive(null);
+        }
       } else if (id) {
-        void ai.live(id).then((row) => {
-          if (row.active) {
-            setBusy(true);
-            setLive((prev) => (sameLive(prev, row) ? prev : row));
-          } else {
-            setBusy(false);
-          }
-        }).catch(() => setBusy(false));
-      } else {
+        followLive(id);
+      } else if (here()) {
         setBusy(false);
       }
       void refreshStatus();
     }
   }
 
+  /** Whether the turn of `id` still works, once a request for it ended. Another chat on screen is left as it is. */
+  function followLive(id: string) {
+    const here = () => chatRef.current === id;
+    if (!here()) return;
+    void ai.live(id).then((row) => {
+      if (!here()) return;
+      setBusy(row.active);
+      if (row.active) setLive((prev) => (sameLive(prev, row) ? prev : row));
+    }).catch(() => { if (here()) setBusy(false); });
+  }
+
+  /** The end of an answer to a card of chat `id`: its thread and its turn, if the chat is still on screen. */
+  function settleCard(id: string, seen?: (rows: Proposal[]) => void) {
+    sending.current.delete(id);
+    const gen = chatRef.current === id ? openThread() : 0;
+    if (gen || seen) {
+      void ai.thread(id).then((thread) => {
+        if (gen) adoptThread(gen, thread);
+        seen?.(thread.proposals);
+      }).catch(() => {});
+    }
+    followLive(id);
+  }
+
   // Stops the turn of the chat on screen. Turns of other chats go on.
   function stopTurn() {
     const mine = sendChat.current;
     // A message whose chat is not created yet has no turn on the bridge: ending the request is the stop.
-    if (mine === null) {
+    if (mine === null && !chatId) {
       sendAbort.current?.abort();
       return;
     }
@@ -1081,46 +1285,37 @@ export function Assistant({
     if (chatId) void ai.stop(chatId);
   }
 
-  async function onDecision(decision: "approve" | "reject", ids?: string[], comment?: string) {
-    const pending = proposals.filter((p) => p.status === "pending" && (!ids || ids.includes(p.id)));
-    if (!pending.length) return;
+  /** `drop`: changes of the same card the user took out of an approval. They are rejected in the same go. */
+  async function onDecision(decision: "approve" | "reject", ids?: string[], comment?: string, drop: string[] = []) {
+    const pending = proposals.filter((p) => p.status === "pending" && !drop.includes(p.id) && (!ids || ids.includes(p.id)));
+    if (!pending.length || !chatId) return;
+    const dropped = proposals.filter((p) => p.status === "pending" && drop.includes(p.id));
     const idSet = new Set(pending.map((item) => item.id));
-    const nextStatus = decision === "approve" ? "applied" : pending.some((item) => item.kind === "wizard") ? "cancelled" : "rejected_by_user";
+    const refused = pending.some((item) => item.kind === "wizard") ? "cancelled" : "rejected_by_user";
+    // A step that takes its time is shown as running, not as done, until the bridge says how it ended.
+    const nextStatus = (item: Proposal) => (decision === "reject" ? refused : WAITING_KINDS.has(item.kind ?? "") ? "waiting" : "applied");
     const missions = new Set(decision === "approve" ? pending.filter((item) => item.kind === "mission").map((item) => item.id) : []);
-    setProposals((prev) => prev.map((item) => idSet.has(item.id) ? { ...item, status: nextStatus } : item));
+    setProposals((prev) => prev.map((item) => idSet.has(item.id) ? { ...item, status: nextStatus(item) } : drop.includes(item.id) ? { ...item, status: "rejected_by_user" } : item));
     setNote("");
     setFollowUser(true);
     setBusy(true);
     setLive({ active: true });
     pulled.current = "";
-    sending.current = true;
+    sending.current.add(chatId);
     try {
       const batch = pending.length > 1 ? crypto.randomUUID() : "";
+      // The turn goes on after the last answer of the card, so the changes left out are answered first.
+      for (const item of dropped) await ai.proposal(item.id, "reject", getLang(), model, reasoning, logId);
       for (const item of pending) {
         await ai.proposal(item.id, decision, getLang(), model, reasoning, logId, batch, decision === "approve" ? comment : undefined);
       }
     } catch (err) {
-      setNote(err instanceof Error ? err.message : t("Could not apply the change"));
+      if (chatRef.current === chatId) setNote(err instanceof Error ? err.message : t("Could not apply the change"));
     } finally {
-      sending.current = false;
-      if (chatId) {
-        const gen = openThread();
-        void ai.thread(chatId).then((thread) => {
-          adoptThread(gen, thread);
-          // The Mission screen loads the board's mission once the upload went through.
-          if (thread.proposals.some((p) => missions.has(p.id) && p.status === "applied")) noteAgentMissionUpload();
-        }).catch(() => {});
-        void ai.live(chatId).then((row) => {
-          if (row.active) {
-            setBusy(true);
-            setLive((prev) => (sameLive(prev, row) ? prev : row));
-          } else {
-            setBusy(false);
-          }
-        }).catch(() => setBusy(false));
-      } else {
-        setBusy(false);
-      }
+      // The Mission screen loads the board's mission once the upload went through.
+      settleCard(chatId, missions.size ? (rows) => {
+        if (rows.some((p) => missions.has(p.id) && p.status === "applied")) noteAgentMissionUpload();
+      } : undefined);
     }
   }
 
@@ -1131,7 +1326,7 @@ export function Assistant({
     } catch (err) {
       setNote(err instanceof Error ? err.message : t("Could not apply the change"));
     }
-    if (chatId) {
+    if (chatId && chatRef.current === chatId) {
       try {
         const gen = openThread();
         const thread = await ai.thread(chatId);
@@ -1187,6 +1382,10 @@ export function Assistant({
   // On Cloud the station uses one model; there is nothing to pick.
   const cloud = Boolean(status?.account?.signed_in && status.active?.storage === "hosted");
   const models = cloud ? [] : (dynamicModels[provider] || MODELS[provider] || []);
+  // A turn on Cloud names no model: the server picks it. One left from the user's own key is dropped.
+  useEffect(() => {
+    if (cloud) setModel("");
+  }, [cloud]);
   useEffect(() => {
     const node = panel.current;
     if (!node) return;
@@ -1235,27 +1434,13 @@ export function Assistant({
     setBusy(true);
     setLive({ active: true });
     pulled.current = "";
-    sending.current = true;
+    sending.current.add(chatId);
     try {
       await ai.wizard(id, report, getLang(), model, reasoning, logId);
     } catch (err) {
-      setNote(err instanceof Error ? err.message : t("Could not apply the change"));
+      if (chatRef.current === chatId) setNote(err instanceof Error ? err.message : t("Could not apply the change"));
     } finally {
-      sending.current = false;
-      if (chatId) {
-        const gen = openThread();
-        void ai.thread(chatId).then((thread) => adoptThread(gen, thread)).catch(() => {});
-        void ai.live(chatId).then((row) => {
-          if (row.active) {
-            setBusy(true);
-            setLive((prev) => (sameLive(prev, row) ? prev : row));
-          } else {
-            setBusy(false);
-          }
-        }).catch(() => setBusy(false));
-      } else {
-        setBusy(false);
-      }
+      settleCard(chatId);
     }
   }
 
@@ -1281,7 +1466,7 @@ export function Assistant({
             cloud={cloud}
             bench={status?.bench || null}
             quota={hostedQuota(status)}
-            onPick={(id) => { setViewOff(false); setAskStarters([]); setChatId(id); }}
+            onPick={pickChat}
             onDraft={draftFrom}
             onModel={setModel}
             onSend={(preset) => void onSend(undefined, preset)}
@@ -1299,7 +1484,8 @@ export function Assistant({
             live={live}
             onReasoning={setReasoning}
             provider={provider}
-            onRename={(id, title) => void ai.rename(id, title).then(() => refreshChats())}
+            onRename={(id, title) => void renameChat(id, title)}
+            onMove={moveChats}
             onCancel={stopTurn}
             logs={logs}
             logId={logId}
@@ -1357,7 +1543,7 @@ export function Assistant({
                 aria-label={t("New chat")}
                 title={t("New chat")}
                 onPointerDown={(ev) => ev.stopPropagation()}
-                onClick={() => { threadGen.current += 1; setChatId(""); setMessages([]); setProposals([]); }}
+                onClick={newThread}
               >
                 <NewChatIcon />
               </button>
@@ -1395,7 +1581,7 @@ export function Assistant({
               bench={status?.bench || null}
               quota={hostedQuota(status)}
               compact={!detached || narrow}
-              onPick={(id) => { setViewOff(false); setAskStarters([]); setChatId(id); }}
+              onPick={pickChat}
               onDraft={draftFrom}
               onModel={setModel}
               onSend={(preset) => void onSend(undefined, preset)}
@@ -1413,7 +1599,8 @@ export function Assistant({
               live={live}
               onReasoning={setReasoning}
               provider={provider}
-              onRename={(id, title) => void ai.rename(id, title).then(() => refreshChats())}
+              onRename={(id, title) => void renameChat(id, title)}
+              onMove={moveChats}
               onCancel={stopTurn}
             logs={logs}
             logId={logId}
@@ -1493,6 +1680,21 @@ function logTitle(item: LocalLog, t: (k: string, vars?: Record<string, string | 
   return logName(item.id);
 }
 
+type ChatAct = "archive" | "restore" | "delete";
+
+/** The chat list by day, newest first, as the bridge sends it. */
+function chatDays(chats: Chat[], t: (k: string) => string): { label: string; chats: Chat[] }[] {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const daysAgo = (n: number) => new Date(start.getFullYear(), start.getMonth(), start.getDate() - n).getTime() / 1000;
+  const spans: [number, string][] = [
+    [daysAgo(0), t("Today")], [daysAgo(1), t("Yesterday")], [daysAgo(7), t("Previous 7 days")], [daysAgo(30), t("Previous 30 days")], [-Infinity, t("Older")],
+  ];
+  return spans
+    .map(([from, label], index) => ({ label, chats: chats.filter((chat) => chat.updated_at >= from && (index === 0 || chat.updated_at < spans[index - 1][0])) }))
+    .filter((day) => day.chats.length);
+}
+
 function PlusIcon({ d }: { d: string }) {
   return <svg viewBox="0 0 16 16" aria-hidden="true"><path d={d} /></svg>;
 }
@@ -1500,7 +1702,7 @@ function PlusIcon({ d }: { d: string }) {
 function ChatPane({
   t, chats, chatId, messages, proposals, draft, busy, followUser, note, model, models, cloud, bench, quota, compact,
   onPick, onDraft, onModel, onSend, onRetry, onDecision, onCancelWait, onOpenWizard, wizardOpenId, onNew, onBench, onStop,
-  query, onQuery, reasoning, onReasoning, provider, onRename, onCancel,
+  query, onQuery, reasoning, onReasoning, provider, onRename, onMove, onCancel,
   logs, logId, onLog, images, onImages, onImported, onContinue, drone, live, flow, home,
 }: {
   t: (k: string, vars?: Record<string, string | number>) => string;
@@ -1540,6 +1742,7 @@ function ChatPane({
   onReasoning: (v: string) => void;
   provider: string;
   onRename: (id: string, title: string) => void;
+  onMove: (ids: string[], act: ChatAct) => Promise<{ done: string[]; busy: string[] }>;
   onCancel: () => void;
   logs: LocalLog[];
   logId: string;
@@ -1560,10 +1763,14 @@ function ChatPane({
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const pinning = useRef(false);
+  // "To the latest" while a turn works: the view stays at the end of the reply until the user scrolls away.
+  const follow = useRef(false);
+  const [away, setAway] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const logFile = useRef<HTMLInputElement>(null);
   const imageFile = useRef<HTMLInputElement>(null);
   const [plus, setPlus] = useState(false);
+  const plan = useMemo(() => workPlan(messages), [messages]);
   const next = useMemo(() => nextSteps(messages), [messages]);
   const nextButtons = !busy && (next.ask.length || next.offer.length) ? (
     <div className="ai-suggest">
@@ -1606,8 +1813,42 @@ function ChatPane({
   const [importDone, setImportDone] = useState("");
   const pickedLog = logs.find((item) => item.id === logId);
   const [renaming, setRenaming] = useState("");
-  const [scope, setScope] = useState<"all" | "drone">("drone");
+  const [scope, setScope] = useState<"all" | "drone" | "archive">("drone");
   const [filterOpen, setFilterOpen] = useState(false);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  /** Chats ticked in the list, or null when the list is not in selection. */
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const [deleting, setDeleting] = useState<string[] | null>(null);
+  const [moved, setMoved] = useState<{ text: string; undo?: string[] } | null>(null);
+  useEffect(() => {
+    if (!moved) return;
+    const id = window.setTimeout(() => setMoved(null), 7000);
+    return () => window.clearTimeout(id);
+  }, [moved]);
+  const menuBox = useRef<HTMLDivElement>(null);
+  const menuFrom = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    menuBox.current?.querySelector("button")?.focus();
+    const close = (ev: Event) => {
+      if (ev instanceof KeyboardEvent && (ev.key === "Escape" || ev.key === "Tab")) menuFrom.current?.focus();
+      if (ev instanceof KeyboardEvent ? ev.key === "Escape" || ev.key === "Tab" : !(ev.target instanceof Element && ev.target.closest(".ai-chat-menu, .ai-chat-edit"))) setMenu(null);
+    };
+    const kinds = ["pointerdown", "keydown", "wheel", "resize"] as const;
+    kinds.forEach((kind) => window.addEventListener(kind, close));
+    return () => kinds.forEach((kind) => window.removeEventListener(kind, close));
+  }, [menu]);
+  function moveChats(ids: string[], act: ChatAct) {
+    setMenu(null);
+    setPicked(null);
+    setDeleting(null);
+    void onMove(ids, act).then(({ done, busy: left }) => {
+      const n = done.length;
+      const text = !n ? "" : act === "archive" ? t("Archived: {n}", { n }) : act === "restore" ? t("Returned: {n}", { n }) : t("Deleted: {n}", { n });
+      const kept = left.length ? t("Still answering, left in the list: {n}", { n: left.length }) : "";
+      setMoved({ text: [text, kept].filter(Boolean).join(". "), undo: act === "archive" && n ? done : undefined });
+    }).catch((err: unknown) => setMoved({ text: err instanceof Error ? err.message : String(err) }));
+  }
   const narrow = useNarrow();
   const [chatsOpen, setChatsOpen] = useState(() => !window.matchMedia("(max-width: 768px)").matches);
   // Chats whose turn is still running, such as a chat left while it answers, and chats whose turn ended while
@@ -1678,10 +1919,12 @@ function ChatPane({
     replyChat.current = chatId;
     replyBook.current = { seq: 0, pending: null, landed: new Map() };
   }
-  const held = holdReply(shownThread, live?.reply, replyBook.current);
+  // Words sent with tool calls stream like a reply, then belong to the steps.
+  const lastSteps = shownThread.reduce<ThoughtItem[] | undefined>((found, block) => block.kind === "tools" ? block.thoughts : found, undefined);
+  const saidNow = !!live?.reply && lastSteps?.at(-1)?.said === live.reply.trim();
+  const held = holdReply(shownThread, saidNow ? "" : live?.reply, replyBook.current);
   const hidden = thread.length - shownThread.length;
   const liveView = useMemo(() => latestLive(shownThread), [shownThread]);
-  const [keptThoughts, setKeptThoughts] = useState<Record<string, string>>({});
   const liveTools = shownThread.reduce((found, block, index) => block.kind === "tools" ? index : found, -1);
   const lastProposal = shownThread.reduce((found, block, index) => block.kind === "proposal" ? index : found, -1);
   const lastUser = shownThread.reduce((found, block, index) => (
@@ -1690,17 +1933,24 @@ function ChatPane({
   const liveOnTools = liveTools > lastProposal && liveTools > lastUser;
   let turnKey = TURN_START;
   let turnGroups: number[] = [];
+  let turnPriced = false;
   let turnAt: number | null = null;
   let turnReplied = false;
+  // A turn that ends with its reply has one row under it: copy, the rating, and the turn's work.
+  const footed = (index: number) => {
+    const next = held[index + 1];
+    return replyCarries(held[index]) && (next ? next.kind === "msg" && next.msg.role === "user" : !busy)
+      && held.slice(0, index).some((block) => block.kind === "msg" && block.msg.role === "user");
+  };
   const renderBlock = (block: ThreadBlock, index: number): ReactNode => block.kind === "tools" ? (
-              <ToolGroup key={block.key} t={t} items={block.items} workedMs={block.workedMs} workedUsd={block.workedUsd} note={block.note} flow={index === liveTools ? flow : undefined} thought={keptThoughts[block.key]} live={busy && liveOnTools && index === liveTools ? live : null} cloud={cloud} hosted={block.workedHosted ?? totals.get(turnKey)?.hosted ?? cloud} />
+              <ToolGroup key={block.key} t={t} items={block.items} thoughts={block.thoughts} workedMs={block.workedMs} workedUsd={block.workedUsd} note={block.note} flow={index === liveTools ? flow : undefined} live={busy && liveOnTools && index === liveTools ? live : null} cloud={cloud} hosted={block.workedHosted ?? totals.get(turnKey)?.hosted ?? cloud} />
             ) : block.kind === "proposal" ? (
               <ProposalCard key={block.key} t={t} items={block.items} busy={busy} onDecision={onDecision} onCancelWait={onCancelWait} onOpenWizard={onOpenWizard} wizardOpenId={wizardOpenId} />
             ) : (
               block.attach || block.quote || block.view || block.images?.length ? (
                 <div key={block.key} className="ai-user-block">
                   <article className={block.msg.role}>
-                    {block.msg.role === "steer" ? <span className="ai-steer-label">{t("Note for later")}</span> : null}
+                    {block.msg.role === "steer" ? <span className="ai-steer-label">{t("For the next step")}</span> : null}
                     {block.msg.body}
                   </article>
                   {block.images?.length ? (
@@ -1720,8 +1970,8 @@ function ChatPane({
                 <DocStrip key={block.key} docs={block.docs} />
               ) : (
               <article key={block.key} className={block.msg.role}>
-                {block.msg.role === "steer" ? <span className="ai-steer-label">{t("Note for later")}</span> : null}
-                {block.msg.role === "assistant" && block.msg.body === "This turn stopped before a reply." && index === thread.length - 1 ? (
+                {block.msg.role === "steer" ? <span className="ai-steer-label">{t("For the next step")}</span> : null}
+                {block.msg.role === "assistant" && block.msg.body === "This turn stopped before a reply." && index === held.length - 1 ? (
                   <div className="ai-resume">
                     <AssistantMarkdown text={shownNotice(block.msg.body, t)} />
                     <button type="button" disabled={busy} onClick={() => onSend(t("The tools above already returned. Continue from those results and do not call them again."))}>{t("Continue")}</button>
@@ -1734,7 +1984,7 @@ function ChatPane({
                       onRetry={index === held.length - 1 && !busy && lastAsk ? () => onRetry(lastAsk.text, lastAsk.images) : undefined}
                     />}
                     {block.msg.body && !failureParts(block.msg.body) && !TURN_NOTICES.includes(block.msg.body) ? (
-                      <CopyReply t={t} text={block.msg.body} lead={index === held.length - 1 ? nextButtons : null} />
+                      <CopyReply t={t} text={footed(index) || (busy && block.msg.at === -1) ? "" : block.msg.body} lead={index === held.length - 1 ? nextButtons : null} />
                     ) : null}
                   </>
                 ) : block.msg.body}
@@ -1745,15 +1995,6 @@ function ChatPane({
               )
             );
   const seenChat = useRef(chatId);
-  useEffect(() => { setKeptThoughts({}); }, [chatId]);
-  useEffect(() => {
-    if (!live?.thought?.trim() || liveTools < 0 || liveTools < lastUser) return;
-    const block = shownThread[liveTools];
-    if (block?.kind !== "tools") return;
-    const text = live.thought;
-    const key = block.key;
-    setKeptThoughts((prev) => prev[key] === text ? prev : { ...prev, [key]: text });
-  }, [live?.thought, liveTools, lastUser, shownThread]);
   const followBottom = useRef(true);
   const wasBusy = useRef(false);
   const sawFollow = useRef(false);
@@ -1768,11 +2009,22 @@ function ChatPane({
       followBottom.current = true;
       place.current = null;
     }
-    if (followUser && !sawFollow.current) stick.current = true;
+    if (switched) follow.current = false;
+    if (followUser && !sawFollow.current) {
+      stick.current = true;
+      follow.current = false;
+    }
     sawFollow.current = followUser;
     const ended = wasBusy.current && !busy;
     wasBusy.current = busy;
     if (busy) followBottom.current = false;
+    if (follow.current) {
+      el.scrollTop = lastLine(el);
+      place.current = userOffset(el);
+      // Only the turn it was asked for: later content does not pull the view down.
+      if (ended) follow.current = false;
+      return;
+    }
     const holdTurn = !switched && followUser && stick.current && (busy || ended);
     if (holdTurn) {
       if (busy) pinTurn(el, pinning);
@@ -1803,6 +2055,19 @@ function ChatPane({
     }
     place.current = userOffset(el);
   }, [messages, proposals, busy, followUser, chatId, live?.thought, live?.tool, live?.reply, earlier]);
+  // The reply grows between renders of this pane, as it is revealed.
+  useEffect(() => {
+    const el = scroller.current;
+    const body = el?.firstElementChild;
+    if (!el || !body) return;
+    const seen = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = lastLine(el);
+      setAway(lastLine(el) - el.scrollTop > 120);
+    });
+    seen.observe(body);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -1857,11 +2122,17 @@ function ChatPane({
   const current = openBoard ? { boot_uid: openBoard, board_name: "", frame: "" } : drone;
   const droneKnown = Boolean(current.boot_uid?.trim() || current.board_name?.trim() || current.frame);
   const droneOnly = scope === "drone" && droneKnown;
+  const inArchive = scope === "archive";
   const shown = chats.filter((chat) => {
+    if (!!chat.archived !== inArchive) return false;
     if (droneOnly && !sameDrone(chat.vehicle_key, current)) return false;
     return chat.title.toLowerCase().includes(query.trim().toLowerCase());
   });
+  // Ticked and in the list: what a search or a filter hides is not touched by the buttons.
+  const chosen = picked ? shown.filter((chat) => picked.includes(chat.id)).map((chat) => chat.id) : [];
   const waiting = proposals.some((p) => p.status === "pending");
+  // A card the user can act on, a running wait included: it gets the room the plan would take.
+  const asks = waiting || proposals.some((p) => p.status === "waiting");
 
   return (
     <div className={`ai-pane${compact ? " compact" : ""}${!compact && !chatsOpen ? " chats-shut" : ""}`}>
@@ -1869,22 +2140,38 @@ function ChatPane({
       <aside className="ai-chats">
         <div className="ai-chat-bar">
           <button type="button" className="ai-chats-fold" aria-label={t("Hide chats")} aria-expanded={true} title={t("Hide chats")} onClick={() => setChatsOpen(false)}><ChatsIcon /></button>
-          <button type="button" className="ai-new" aria-label={t("New chat")} title={t("New chat")} onClick={onNew}><NewChatIcon /></button>
-          <input value={query} onChange={(ev) => onQuery(ev.target.value)} placeholder={t("Search chats")} aria-label={t("Search chats")} />
+          <button type="button" className="ai-new" onClick={() => { onNew(); if (narrow) setChatsOpen(false); }}><NewChatIcon /><span>{t("New chat")}</span></button>
           <div className="ai-filter-wrap">
-            <button type="button" className={droneOnly ? "ai-filter on" : "ai-filter"} aria-label={t("Filter chats")} aria-expanded={filterOpen} title={t("Filter chats")} onClick={() => setFilterOpen((open) => !open)}>
+            <button type="button" className={droneOnly || inArchive ? "ai-filter on" : "ai-filter"} aria-label={t("Filter chats")} aria-expanded={filterOpen} title={t("Filter chats")} onClick={() => setFilterOpen((open) => !open)}>
               <FilterIcon />
             </button>
             {filterOpen ? (
               <div className="ai-filter-menu" role="menu">
-                <button type="button" role="menuitemradio" aria-checked={scope === "all"} className={scope === "all" ? "on" : ""} onClick={() => { setScope("all"); setFilterOpen(false); }}>{t("All chats")}</button>
-                <button type="button" role="menuitemradio" aria-checked={scope === "drone"} className={scope === "drone" ? "on" : ""} onClick={() => { setScope("drone"); setFilterOpen(false); }}>{t("Current drone chats")}</button>
+                <button type="button" role="menuitemradio" aria-checked={scope === "all"} className={scope === "all" ? "on" : ""} onClick={() => { setScope("all"); setPicked(null); setFilterOpen(false); }}>{t("All chats")}</button>
+                <button type="button" role="menuitemradio" aria-checked={scope === "drone"} className={scope === "drone" ? "on" : ""} onClick={() => { setScope("drone"); setPicked(null); setFilterOpen(false); }}>{t("Current drone chats")}</button>
+                <button type="button" role="menuitemradio" aria-checked={inArchive} className={inArchive ? "on" : ""} onClick={() => { setScope("archive"); setPicked(null); setFilterOpen(false); }}>{t("Archive")}</button>
               </div>
             ) : null}
           </div>
+          <input value={query} onChange={(ev) => onQuery(ev.target.value)} placeholder={t("Search chats")} aria-label={t("Search chats")} />
+          {inArchive && !picked ? (
+            <p className="ai-archive-head"><b>{t("Archive")}</b><button type="button" onClick={() => setScope("drone")}>{t("Back to chats")}</button></p>
+          ) : null}
+          {picked ? (
+            <div className="ai-pick-bar">
+              <span>{t("Selected: {n}", { n: chosen.length })}</span>
+              <button type="button" onClick={() => setPicked(chosen.length === shown.length ? [] : shown.map((chat) => chat.id))}>{t("All")}</button>
+              <button type="button" onClick={() => setPicked(null)}>{t("Cancel")}</button>
+              <button type="button" disabled={!chosen.length} onClick={() => moveChats(chosen, inArchive ? "restore" : "archive")}>{inArchive ? t("Return to chats") : t("To the archive")}</button>
+              <button type="button" className="bad" disabled={!chosen.length} onClick={() => setDeleting(chosen)}>{t("Delete…")}</button>
+            </div>
+          ) : null}
         </div>
+        {chatDays(shown, t).map((day) => (
+        <section key={day.label} className="ai-day">
+        <h4>{day.label}</h4>
         <ul>
-          {shown.map((chat) => (
+          {day.chats.map((chat) => (
             <li key={chat.id}>
               {renaming === chat.id ? (
                 <input
@@ -1906,23 +2193,89 @@ function ChatPane({
                   type="button"
                   className={`${chat.id === chatId ? "on" : ""}${running.includes(chat.id) ? " running" : unread.includes(chat.id) ? " unread" : ""}`.trim()}
                   title={running.includes(chat.id) ? `${chat.title} · ${t("Answering")}` : unread.includes(chat.id) ? `${chat.title} · ${t("New answer")}` : chat.title}
-                  onClick={() => { onPick(chat.id); if (narrow) setChatsOpen(false); }}
-                  onDoubleClick={() => setRenaming(chat.id)}
+                  aria-pressed={picked ? picked.includes(chat.id) : undefined}
+                  onClick={() => {
+                    if (picked) {
+                      setPicked((was) => was && (was.includes(chat.id) ? was.filter((id) => id !== chat.id) : [...was, chat.id]));
+                      return;
+                    }
+                    onPick(chat.id);
+                    if (narrow) setChatsOpen(false);
+                  }}
+                  onDoubleClick={() => { if (!picked) setRenaming(chat.id); }}
                 >
+                  {picked ? <span className="ai-tick" aria-hidden>{picked.includes(chat.id) ? "✓" : ""}</span> : null}
                   {chat.title}
+                </button>
+              )}
+              {renaming === chat.id || picked ? null : (
+                <button
+                  type="button"
+                  className={`ai-chat-edit${menu?.id === chat.id ? " open" : ""}`}
+                  aria-label={t("More actions")}
+                  aria-haspopup="menu"
+                  aria-expanded={menu?.id === chat.id}
+                  title={t("More actions")}
+                  onClick={(ev) => {
+                    menuFrom.current = ev.currentTarget;
+                    const at = ev.currentTarget.getBoundingClientRect();
+                    // Opens above the button when the four rows do not fit under it.
+                    setMenu(menu?.id === chat.id ? null : { id: chat.id, x: Math.min(at.left, window.innerWidth - 200), y: at.bottom + 160 > window.innerHeight ? at.top - 156 : at.bottom + 4 });
+                  }}
+                >
+                  <DotsIcon />
                 </button>
               )}
             </li>
           ))}
         </ul>
+        </section>
+        ))}
         {!shown.length && chats.length ? (
           <p className="ai-chats-empty">
-            {query.trim() ? t("No chats match the search.") : t("No chats for this drone yet.")}
+            {query.trim() ? t("No chats match the search.") : inArchive ? t("The archive is empty.") : droneOnly ? t("No chats for this drone yet.") : t("No chats yet.")}
             {droneOnly ? <button type="button" onClick={() => setScope("all")}>{t("Show all chats")}</button> : null}
+          </p>
+        ) : null}
+        {moved ? (
+          <p className="ai-moved" role="status">
+            <span>{moved.text}</span>
+            {moved.undo ? <button type="button" onClick={() => moveChats(moved.undo!, "restore")}>{t("Undo")}</button> : null}
           </p>
         ) : null}
       </aside>
       )}
+      {menu ? createPortal(
+        <div
+          className="ai-chat-menu"
+          role="menu"
+          ref={menuBox}
+          style={{ left: menu.x, top: menu.y }}
+          onKeyDown={(ev) => {
+            if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+            ev.preventDefault();
+            const items = [...ev.currentTarget.querySelectorAll("button")];
+            const at = items.findIndex((item) => item === document.activeElement);
+            items[(at + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+          }}
+        >
+          <button type="button" role="menuitem" onClick={() => { setRenaming(menu.id); setMenu(null); }}><ToolIcon kind="pen" />{t("Rename")}</button>
+          <button type="button" role="menuitem" onClick={() => { setPicked([menu.id]); setMenu(null); }}><CheckIcon />{t("Select")}</button>
+          <button type="button" role="menuitem" onClick={() => moveChats([menu.id], inArchive ? "restore" : "archive")}><ToolIcon kind="archive" />{inArchive ? t("Return to chats") : t("To the archive")}</button>
+          <button type="button" role="menuitem" className="bad" onClick={() => { setDeleting([menu.id]); setMenu(null); }}><ToolIcon kind="trash" />{t("Delete…")}</button>
+        </div>, document.body) : null}
+      {deleting ? createPortal(
+        <div className="modal-back" role="presentation" onClick={() => setDeleting(null)}>
+          <div className="modal ai-delete" role="alertdialog" aria-modal="true" aria-labelledby="ai-delete-t" onClick={(ev) => ev.stopPropagation()} onKeyDown={(ev) => { if (ev.key === "Escape") setDeleting(null); }}>
+            <h2 id="ai-delete-t">{deleting.length === 1 ? t("Delete this chat?") : t("Delete chats: {n}?", { n: deleting.length })}</h2>
+            {deleting.length === 1 ? <p><b>{chats.find((chat) => chat.id === deleting[0])?.title}</b></p> : null}
+            <p>{t("Messages, cards and pictures go for good, and cards that wait for an answer go with them. The audit, logs and saved documents stay.")}</p>
+            <div className="ai-delete-acts">
+              <button type="button" autoFocus onClick={() => setDeleting(null)}>{t("Cancel")}</button>
+              <button type="button" className="hot" onClick={() => moveChats(deleting, "delete")}>{t("Delete for good")}</button>
+            </div>
+          </div>
+        </div>, document.body) : null}
       {narrow && chatsOpen ? (
         <button type="button" className="ai-chats-back" aria-label={t("Hide chats")} onClick={() => setChatsOpen(false)} />
       ) : null}
@@ -1959,8 +2312,11 @@ function ChatPane({
           className={`ai-msgs${messages.length ? " has" : ""}`}
           ref={scroller}
           onScroll={(ev) => {
-            if (pinning.current) return;
             const el = ev.currentTarget;
+            const left = lastLine(el) - el.scrollTop;
+            setAway(left > 120);
+            if (left > 80) follow.current = false;
+            if (pinning.current) return;
             place.current = userOffset(el);
             if (busy) {
               stick.current = Math.abs(el.scrollTop - turnTop(el)) < 80;
@@ -2002,17 +2358,22 @@ function ChatPane({
               if (block.kind === "msg" && block.msg.role === "user") {
                 turnKey = block.key;
                 turnGroups = [];
+                turnPriced = false;
                 turnAt = block.msg.at;
                 turnReplied = false;
-              } else {
+              } else if (block.kind === "msg" && block.msg.role === "assistant") {
+                // A note taken while the turn worked is a user message too, but no reply came before it.
                 turnReplied = true;
               }
-              if (block.kind === "tools" && block.workedMs != null) turnGroups.push(block.workedMs);
+              if (block.kind === "tools" && block.workedMs != null) {
+                turnGroups.push(block.workedMs);
+                turnPriced = !!block.workedUsd;
+              }
               const next = held[index + 1];
               const ends = next ? next.kind === "msg" && next.msg.role === "user" : !busy;
               const sum = ends ? totals.get(turnKey) : undefined;
-              // One group already shows the whole turn: the total would only repeat it.
-              const total = sum && !(turnGroups.length === 1 && Math.abs(turnGroups[0] - sum.ms) < 1000) ? sum : undefined;
+              // One group already shows the whole turn's time, and its cost when the run ended with the group.
+              const timed = !!sum && turnGroups.length === 1 && Math.abs(turnGroups[0] - sum.ms) < 1000;
               // A run of finished cards shows as one row of chips, drawn at the run's first card.
               const chip = block.kind === "proposal" && chipCard(block.items);
               const prev = held[index - 1];
@@ -2027,29 +2388,29 @@ function ChatPane({
                 }
                 shown = <ProposalChips key={block.key} t={t} blocks={run} render={(b) => renderBlock(b, held.indexOf(b))} />;
               } else shown = renderBlock(block, index);
-              const sumLine = total && total.ms > 0 ? <TurnTotal t={t} total={total} /> : null;
+              const sumLine = sum && sum.ms > 0 && !(timed && turnPriced) ? <TurnTotal t={t} total={sum} timed={timed} /> : null;
               const rate = ends && turnReplied && turnAt != null;
               if (!sumLine && !rate) return shown;
               return (
                 <Fragment key={block.key}>
                   {shown}
-                  {rate ? <TurnRate key={`${chatId}:${turnAt}`} t={t} chat={chatId} turnAt={turnAt!} model={cloud ? "cloud" : `${provider}/${model}`}>{sumLine}</TurnRate> : sumLine}
+                  {rate ? <TurnRate key={`${chatId}:${turnAt}`} lead={footed(index) && block.kind === "msg" ? <CopyButton t={t} text={block.msg.body} /> : null} t={t} chat={chatId} turnAt={turnAt!} model={cloud ? "cloud" : `${provider}/${model}`}>{sumLine}</TurnRate> : sumLine}
                 </Fragment>
               );
             })}
-            {busy && !live?.reply && !liveOnTools ? (
+            {busy && (!live?.reply || saidNow) && !liveOnTools ? (
               <div className="ai-tools-live" role="status">
-                <p className="ai-tools ai-tools-status ai-thinking">
+                <p className="ai-tools ai-tools-status">
                   <span className="ai-think-spin" aria-hidden />
-                  <span className="ai-tools-names">{live?.tool ? liveTitle(live, flow) : t("Thinking…")}</span>
+                  <span className="ai-tools-names ai-shimmer">{live?.tool ? liveTitle(live, t, flow) : t("Thinking…")}</span>
                   <LiveClock t={t} live={live} />
                 </p>
-                {live?.thought ? <ThoughtText text={live.thought} /> : null}
+                {live?.thought?.trim() ? <ul className="ai-steps"><ThoughtRow t={t} thought={live.thought} live /></ul> : null}
               </div>
             ) : null}
             {nextButtons && !replyCarries(held.at(-1)) ? nextButtons : null}
             {busy ? <div className="ai-run-pad" /> : null}
-            {quota ? (
+            {quota && !busy ? (
               <p className="ai-quota">
                 {quota.credits != null ? t("{n} AI credits left.", { n: quota.credits }) : ""}
                 {quota.limit ? ` ${t("{left} of {limit} requests left today.", { left: quota.left, limit: quota.limit })}` : ""}
@@ -2058,6 +2419,24 @@ function ChatPane({
           </div>
         </div>
         <div className="ai-dock">
+          {away && messages.length ? (
+            <button
+              type="button"
+              className="ai-latest"
+              aria-label={t("To the latest")}
+              title={t("To the latest")}
+              onClick={() => {
+                const el = scroller.current;
+                if (!el) return;
+                follow.current = busy;
+                stick.current = !busy;
+                el.scrollTop = lastLine(el);
+              }}
+            >
+              <DownIcon />
+            </button>
+          ) : null}
+          {plan && busy && !asks ? <PlanCard key={chatId} t={t} plan={plan} folded={narrow} /> : null}
           <form className="ai-compose" onSubmit={(ev) => { ev.preventDefault(); onSend(); }}>
             {bench ? (
               <div className="ai-safe-top">
@@ -2298,9 +2677,11 @@ ${t("The assistant also gets the results of the local log tools for this log.")}
               ) : null}
               {busy ? (
                 <>
-                  <button type="submit" className="ai-send" aria-label={t("Send")} disabled={!draft.trim()}>
-                    <SendIcon />
-                  </button>
+                  {draft.trim() ? (
+                    <button type="submit" className="ai-send" aria-label={t("Send")}>
+                      <SendIcon />
+                    </button>
+                  ) : null}
                   <button type="button" className="ai-send stop" aria-label={t("Stop")} onClick={onCancel}>
                     <StopIcon />
                   </button>
@@ -2327,7 +2708,40 @@ function chatUrl(url: string): string {
   return url.toLowerCase().startsWith(APP_SCHEME) ? url : defaultUrlTransform(url);
 }
 
+/** A code block with its language and a copy button. */
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const t = useT();
+  const body = useRef<HTMLPreElement>(null);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const id = window.setTimeout(() => setDone(false), 1500);
+    return () => window.clearTimeout(id);
+  }, [done]);
+  const code = isValidElement<{ className?: string }>(children) ? children.props.className : undefined;
+  const lang = /language-([\w-]+)/.exec(code ?? "")?.[1] ?? "";
+  const label = done ? t("Copied") : t("Copy code");
+  return (
+    <div className="ai-code">
+      <div className="ai-code-head">
+        <span>{lang}</span>
+        <button type="button" className="ai-icon-btn" aria-label={label} title={label} onClick={() => void copyText(body.current?.textContent?.trimEnd() ?? "").then((ok) => setDone(ok))}>
+          {done ? <CheckIcon /> : <CopyIcon />}
+        </button>
+      </div>
+      <pre ref={body}>{children}</pre>
+    </div>
+  );
+}
+
 const CHAT_MD: Components = {
+  pre({ children }) {
+    return <CodeBlock>{children}</CodeBlock>;
+  },
+  // A wide table scrolls on its own, so the thread keeps its width.
+  table({ children }) {
+    return <div className="ai-table"><table>{children}</table></div>;
+  },
   a({ href, children }) {
     // An app link opens a place in this app (the main window), not a browser.
     if (href && appLinkNav(href)) {
@@ -2435,6 +2849,82 @@ function FailureNotice({ body, t, onRetry }: { body: string; t: (k: string) => s
   );
 }
 
+type PlanStep = { text: string; status: "pending" | "active" | "done" | "dropped" };
+type WorkPlan = { steps: PlanStep[]; change?: string };
+
+function readPlan(output: string): WorkPlan | null {
+  try {
+    const value = JSON.parse(output) as WorkPlan & { ok?: boolean };
+    return value.ok ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The plan of the turn that is going on. It ends with the run that gave the reply; a run that `waits` stopped at a card. */
+function workPlan(messages: Msg[]): WorkPlan | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role === "work" && !msg.body.includes('"waits":true')) return null;
+    if (msg.role === "assistant" && TURN_NOTICES.includes(msg.body)) return null;
+    if (msg.role !== "tool" || !msg.body.includes('"work_plan"')) continue;
+    const parsed = parseToolJson(msg.body.trim());
+    const plan = parsed?.name === "work_plan" ? readPlan(parsed.output) : null;
+    if (plan) return plan.steps.length ? plan : null;
+  }
+  return null;
+}
+
+/** Steps done out of those that are still part of the plan. */
+function planCount(plan: WorkPlan): { done: number; n: number } {
+  const kept = plan.steps.filter((step) => step.status !== "dropped");
+  return { done: kept.filter((step) => step.status === "done").length, n: kept.length };
+}
+
+function PlanSteps({ t, plan, live }: { t: (k: string, vars?: Record<string, string | number>) => string; plan: WorkPlan; live?: boolean }) {
+  const list = useRef<HTMLOListElement>(null);
+  useLayoutEffect(() => {
+    // Only the list scrolls: scrollIntoView would also move the chat.
+    const el = list.current;
+    const now = el?.querySelector<HTMLElement>(".active");
+    if (live && el && now) el.scrollTop = now.offsetTop - el.offsetTop - el.clientHeight / 2;
+  }, [plan, live]);
+  const names = { pending: t("Not started"), active: t("In progress"), done: t("Done"), dropped: t("Not needed") };
+  return (
+    <div className="ai-plan-steps">
+      <ol ref={list}>
+        {plan.steps.map((step, i) => (
+          <li key={`${i}-${step.text}`} className={step.status} aria-current={step.status === "active" ? "step" : undefined}>
+            <span className={step.status === "active" && live ? "ai-think-spin" : "ai-plan-mark"} role="img" aria-label={names[step.status]}>
+              {step.status === "done" ? <CheckIcon /> : null}
+            </span>
+            <span>{step.text}</span>
+          </li>
+        ))}
+      </ol>
+      {plan.change ? <p>{t("Plan changed: {why}", { why: plan.change })}</p> : null}
+    </div>
+  );
+}
+
+/** The plan above the composer while the assistant works. A card that waits for the user takes its place. After the turn it is a row in the turn's steps. */
+function PlanCard({ t, plan, folded }: { t: (k: string, vars?: Record<string, string | number>) => string; plan: WorkPlan; folded: boolean }) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const now = plan.steps.find((step) => step.status === "active") ?? plan.steps.find((step) => step.status === "pending");
+  const open = chosen ?? !folded;
+  return (
+    <section className="ai-plan" aria-label={t("Plan")}>
+      <button type="button" className="ai-plan-head" aria-expanded={open} onClick={() => setChosen(!open)}>
+        <b>{t("Plan")}</b>
+        <span className="ai-plan-count">{t("{done} of {n}", planCount(plan))}</span>
+        <span className="ai-plan-now">{open ? "" : now ? now.text : t("Done")}</span>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+      </button>
+      {open ? <PlanSteps t={t} plan={plan} live /> : null}
+    </section>
+  );
+}
+
 type NextStep = { label: string; prompt: string };
 
 /** Buttons from the last suggest_next of the latest turn. */
@@ -2477,25 +2967,28 @@ function replyCarries(block: ThreadBlock | undefined): boolean {
   return !failureParts(block.msg.body) && !TURN_NOTICES.includes(block.msg.body);
 }
 
-function CopyReply({ t, text, lead }: { t: (k: string) => string; text: string; lead?: ReactNode }) {
+function CopyButton({ t, text }: { t: (k: string) => string; text: string }) {
   const [done, setDone] = useState(false);
   useEffect(() => {
     if (!done) return;
     const id = window.setTimeout(() => setDone(false), 1500);
     return () => window.clearTimeout(id);
   }, [done]);
+  const label = done ? t("Copied") : t("Copy");
+  return (
+    <button type="button" className="ai-icon-btn" aria-label={label} title={label} onClick={() => void copyText(text).then((ok) => setDone(ok))}>
+      {done ? <CheckIcon /> : <CopyIcon />}
+    </button>
+  );
+}
+
+/** Under a reply: the next-step buttons, and copy unless the turn's own row has it (`text` is empty then). */
+function CopyReply({ t, text, lead }: { t: (k: string) => string; text: string; lead?: ReactNode }) {
+  if (!text && !lead) return null;
   return (
     <div className={`ai-reply-tools${lead ? " lead" : ""}`}>
       {lead}
-      <button
-        type="button"
-        className="ai-icon-btn"
-        aria-label={done ? t("Copied") : t("Copy")}
-        title={done ? t("Copied") : t("Copy")}
-        onClick={() => void copyText(text).then((ok) => setDone(ok))}
-      >
-        {done ? <CheckIcon /> : <CopyIcon />}
-      </button>
+      {text ? <CopyButton t={t} text={text} /> : null}
     </div>
   );
 }
@@ -2509,18 +3002,20 @@ function shownNotice(body: string, t: (k: string) => string): string {
   return body;
 }
 
-const AssistantMarkdown = memo(function AssistantMarkdown({ text }: { text: string }) {
+const AssistantMarkdown = memo(function AssistantMarkdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
-    <div className="ai-md">
-      <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE as never} skipHtml components={CHAT_MD} urlTransform={chatUrl}>{text}</Markdown>
+    <div className={streaming ? "ai-md streaming" : "ai-md"}>
+      <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE as never} skipHtml components={CHAT_MD} urlTransform={chatUrl}>{dollarMath(text)}</Markdown>
     </div>
   );
 });
 
 type ToolItem = { key: string; name: string; input?: string; output: string; usd?: number };
+/** What the model thought in one step, and the words it sent with that step's calls. It stands before `items[before]`. */
+type ThoughtItem = { key: string; before: number; thought?: string; said?: string };
 type ThreadBlock =
   | { kind: "msg"; key: string; msg: Msg; at: number; attach?: string; images?: string[]; quote?: string; quoteTitle?: string; view?: string; docs?: SavedDoc[] }
-  | { kind: "tools"; key: string; items: ToolItem[]; workedMs?: number; workedUsd?: number; workedTokens?: number; workedHosted?: boolean; note?: string; at: number }
+  | { kind: "tools"; key: string; items: ToolItem[]; thoughts?: ThoughtItem[]; workedMs?: number; workedUsd?: number; workedTokens?: number; workedHosted?: boolean; note?: string; at: number }
   | { kind: "proposal"; key: string; items: Proposal[]; at: number };
 
 /** The Setup view chip a sent message carried, as it was at send time. */
@@ -2577,6 +3072,18 @@ function parseToolJson(trimmed: string): { name: string; input?: string; output:
     /* a clipped row still has a name */
   }
   return null;
+}
+
+function parseThought(body: string): { thought?: string; said?: string } {
+  try {
+    const value = JSON.parse(body) as { thought?: unknown; said?: unknown };
+    return {
+      thought: typeof value.thought === "string" ? value.thought : undefined,
+      said: typeof value.said === "string" ? value.said : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 function workInfo(body: string): { ms?: number; usd?: number; tokens?: number; hosted?: boolean } {
@@ -2645,16 +3152,13 @@ function chatCostLabel(t: (k: string, vars?: Record<string, string | number>) =>
   return cloud ? t("AI credits: {n}", { n: 0 }) : "$0.00";
 }
 
-function TurnTotal({ t, total }: { t: (k: string, vars?: Record<string, string | number>) => string; total: TurnTotalInfo }) {
+/** The turn's time and cost. `timed`: the step list above already shows the time. */
+function TurnTotal({ t, total, timed }: { t: (k: string, vars?: Record<string, string | number>) => string; total: TurnTotalInfo; timed: boolean }) {
   const cost = total.hosted
     ? [costLabel(t, total.creditsUsd, true), costLabel(t, total.usd, false)].filter(Boolean).join(" · ")
     : costLabel(t, total.usd, false);
-  return (
-    <p className="ai-turn-total">
-      {workedLabel(t, total.ms)}
-      {cost ? <span className="ai-cost">{` · ${cost}`}</span> : null}
-    </p>
-  );
+  const line = [timed ? "" : workedLabel(t, total.ms), cost].filter(Boolean).join(" · ");
+  return line ? <p className="ai-turn-total">{line}</p> : null;
 }
 
 function workMs(body: string): number | undefined {
@@ -2741,18 +3245,25 @@ function groupMessages(messages: Msg[]): ThreadBlock[] {
       }
       continue;
     }
-    if (msg.role !== "tool") {
+    if (msg.role !== "tool" && msg.role !== "thought") {
       flushNote(msg.at);
       const docs = msg.role === "assistant" ? pendingDocs.splice(0) : undefined;
       out.push({ kind: "msg", key: `${msg.at}-${i}`, msg, at: msg.at, docs: docs?.length ? docs : undefined });
       continue;
     }
     const items: ToolItem[] = [];
+    const thoughts: ThoughtItem[] = [];
     const start = i;
     const groupNote = note.trim();
     note = "";
     noteMs = undefined;
-    while (i < messages.length && messages[i].role === "tool") {
+    while (i < messages.length && (messages[i].role === "tool" || messages[i].role === "thought")) {
+      if (messages[i].role === "thought") {
+        const row = parseThought(messages[i].body);
+        if (row.thought || row.said) thoughts.push({ key: `${messages[i].at}-${i}`, before: items.length, ...row });
+        i += 1;
+        continue;
+      }
       const parsed = parseTool(messages[i].body);
       // suggest_next is shown as buttons under the reply, not as a tool row.
       if (parsed.name !== "suggest_next") items.push({ key: `${messages[i].at}-${i}`, ...parsed });
@@ -2771,6 +3282,7 @@ function groupMessages(messages: Msg[]): ThreadBlock[] {
       kind: "tools",
       key: `tools-${start}`,
       items,
+      thoughts: thoughts.length ? thoughts : undefined,
       workedMs: workedInfo.ms,
       workedUsd: workedInfo.usd,
       workedTokens: workedInfo.tokens,
@@ -2801,6 +3313,9 @@ function mergeToolRuns(blocks: ThreadBlock[]): ThreadBlock[] {
         kind: "tools",
         key: prev.key,
         items: [...prev.items, ...block.items],
+        thoughts: prev.thoughts || block.thoughts
+          ? [...(prev.thoughts ?? []), ...(block.thoughts ?? []).map((row) => ({ ...row, before: row.before + prev.items.length }))]
+          : undefined,
         at: prev.at,
         note: block.note || prev.note,
         workedMs: prev.workedMs == null && block.workedMs == null ? undefined : (prev.workedMs ?? 0) + (block.workedMs ?? 0),
@@ -3234,13 +3749,8 @@ function latestLive(blocks: ThreadBlock[]): { index: number; spec: LiveSpec } | 
   return hit;
 }
 
-function toolTitle(item: ToolItem): string {
-  if (item.name === "mission_edit") {
-    const hint = missionHint(item.input, item.output);
-    if (hint) return `${item.name} · ${hint}`;
-  }
-  const hint = nameHint(item.input) || nameHint(item.output);
-  return hint ? `${item.name} · ${hint}` : item.name;
+function toolHint(item: { name: string; input?: string; output: string }): string {
+  return (item.name === "mission_edit" && missionHint(item.input, item.output)) || nameHint(item.input) || nameHint(item.output);
 }
 
 /** A mission edit by what it changes: "splines: items 2, 4" or "move_to_home: 1.4 km", not an item count. */
@@ -3286,7 +3796,7 @@ function nameHint(raw?: string): string {
       textList(value.jobs),
       textList(value.names) || textList(value.lines),
       textBit(value.name),
-      pathBit(value) || spanned(textBit(value.glob), value) || textBit(value.prefix) || textBit(value.query) || textBit(value.url) || textBit(value.title),
+      pathBit(value) || spanned(textBit(value.glob), value) || textBit(value.prefix) || textBit(value.query) || textBit(value.grep) || textBit(value.url) || textBit(value.title),
       textBit(value.slug),
       frameBit(value),
       chartsBit(value.charts),
@@ -3428,6 +3938,12 @@ function turnTop(el: HTMLElement): number {
   return Math.max(0, user.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 12);
 }
 
+/** The scroll position that shows the end of the thread, without the empty room kept under a running turn. */
+function lastLine(el: HTMLElement): number {
+  const pad = el.querySelector(".ai-run-pad") as HTMLElement | null;
+  return Math.max(0, el.scrollHeight - (pad?.offsetHeight ?? 0) - el.clientHeight);
+}
+
 function pinTurn(el: HTMLElement, pinning: { current: boolean }) {
   const pad = el.querySelector(".ai-run-pad") as HTMLElement | null;
   if (pad) pad.style.height = "0px";
@@ -3463,17 +3979,13 @@ function downloadProgress(live: LiveTurn, flow: Sample["log_download"]): string 
   return `${byteLabel(flow.received)} / ${byteLabel(flow.size)} · ${pct}%`;
 }
 
-function liveTitle(live: LiveTurn, flow?: Sample["log_download"]): string {
-  const progress = downloadProgress(live, flow);
-  const base = (() => {
-    if (!live.tool) return "";
-    if (!live.input) return live.tool;
-    const titled = toolTitle({ key: "live", name: live.tool, input: live.input, output: "" });
-    if (titled !== live.tool) return titled;
-    if (live.input.startsWith("{")) return live.tool;
-    return `${live.tool} · ${live.input}`;
-  })();
-  return progress ? `${base} · ${progress}` : base;
+/** What runs now: the tool's name for people, and what it works on. */
+function liveTitle(live: LiveTurn, t: (k: string) => string, flow?: Sample["log_download"]): string {
+  if (!live.tool) return "";
+  const input = live.input ?? "";
+  const face = toolFace(live.tool, input);
+  const hint = face.named ? "" : input.startsWith("{") ? toolHint({ name: live.tool, input, output: "" }) : input;
+  return [t(face.label), hint, downloadProgress(live, flow)].filter(Boolean).join(" · ");
 }
 
 function textList(value: unknown): string {
@@ -3559,28 +4071,12 @@ function changeBit(value: unknown): string {
 
 const HEAVY_OUTPUT = 24_000;
 
-/** How many tools ran, and how many failed, as two quiet marks; the rows open on expand. */
+/** How many tools ran, and how many failed; the rows open on expand. */
 function ToolCount({ t, count, failed }: { t: (k: string, vars?: Record<string, string | number>) => string; count: number; failed: number }) {
-  const tools = t("Tools called: {n}", { n: count });
-  const fails = t("Failed: {n}", { n: failed });
   return (
     <span className="ai-tools-count">
-      <span title={tools} aria-label={tools}>
-        <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-          <path d="M10.6 2.2a3.3 3.3 0 0 0-3.9 4.4L2.4 10.9a1.4 1.4 0 0 0 2 2l4.3-4.3a3.3 3.3 0 0 0 4.4-3.9l-2 2-1.9-.5-.5-1.9z" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-        </svg>
-        {count}
-      </span>
-      {failed ? (
-        <span className="ai-tools-fail" title={fails} aria-label={fails}>
-          <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-            <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M8 4.8v3.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            <circle cx="8" cy="11" r="0.75" fill="currentColor" />
-          </svg>
-          {failed}
-        </span>
-      ) : null}
+      <span>{t("Steps: {n}", { n: count })}</span>
+      {failed ? <span className="ai-tools-fail">{t("Failed: {n}", { n: failed })}</span> : null}
     </span>
   );
 }
@@ -3632,31 +4128,63 @@ function PassedNote({ t, text }: { t: (k: string) => string; text: string }) {
   return (
     <li className="ai-passed">
       <details>
-        <summary>{t("Summary")}</summary>
+        <summary>
+          <span className="ai-step-icon"><ToolIcon kind="book" /></span>
+          <span className="ai-tool-name">{t("Summary")}</span>
+        </summary>
         <pre>{text.trim()}</pre>
       </details>
     </li>
   );
 }
 
-function ReasoningNote({ t, text }: { t: (k: string) => string; text: string }) {
+/** Reasoning as titled thoughts. GPT sends titles alone, Gemini a title and text under it, others plain text. */
+function thoughtParts(text: string): { title: string; body: string }[] {
+  const out: { title: string; body: string }[] = [];
+  for (const line of text.trim().split("\n")) {
+    const title = /^\s*(?:\*\*(.+?)\*\*|#{1,6}\s+(.+?))\s*$/.exec(line);
+    if (title) out.push({ title: (title[1] ?? title[2]).trim(), body: "" });
+    else if (out.length) out[out.length - 1].body += `${line}\n`;
+    else if (line.trim()) out.push({ title: "", body: `${line}\n` });
+  }
+  return out.map((part) => ({ title: part.title, body: part.body.trim() }));
+}
+
+/**
+ * One step's reasoning in the list of steps: titles, and two lines of any text under them that open on a click.
+ * The thought still being written shows in full.
+ */
+function ThoughtRow({ t, thought, said, live = false }: { t: (k: string) => string; thought?: string; said?: string; live?: boolean }) {
+  const shown = useSmoothText((thought ?? "").trim());
+  const parts = useMemo(() => thoughtParts(shown), [shown]);
+  const [open, setOpen] = useState(false);
+  const long = !live && parts.some((part) => part.body.length > 140 || part.body.includes("\n"));
+  const lines = parts.map((part, index) => (
+    <span key={index} className="ai-step-part">
+      {part.title ? <span className="ai-step-title">{part.title}</span> : null}
+      {part.body && !open && !live ? <span className="ai-step-brief">{part.body.replace(/[*`#]/g, "")}</span> : null}
+      {part.body && (open || live) ? <AssistantMarkdown text={part.body} /> : null}
+    </span>
+  ));
   return (
-    <li className="ai-passed">
-      <details>
-        <summary>{t("Reasoning")}</summary>
-        <div className="ai-reason">
-          <AssistantMarkdown text={text.trim()} />
-        </div>
-      </details>
+    <li className={`ai-step-thought${live ? " live" : ""}`}>
+      <span className="ai-step-icon"><ToolIcon kind={parts.length ? "think" : "say"} /></span>
+      {parts.length ? (
+        long
+          ? <button type="button" className="ai-step-body" aria-expanded={open} title={t("Reasoning")} onClick={() => setOpen((was) => !was)}>{lines}</button>
+          : <div className="ai-step-body" title={t("Reasoning")}>{lines}</div>
+      ) : null}
+      {said ? <div className="ai-step-said"><AssistantMarkdown text={said} /></div> : null}
     </li>
   );
 }
 
 const ToolGroup = memo(function ToolGroup({
-  t, items, workedMs, workedUsd, note, thought, live, flow, cloud, hosted,
+  t, items, thoughts, workedMs, workedUsd, note, live, flow, cloud, hosted,
 }: {
   t: (k: string, vars?: Record<string, string | number>) => string;
   items: ToolItem[];
+  thoughts?: ThoughtItem[];
   /** Time and spend of the run that made this group: the steps up to its card or reply. */
   workedMs?: number;
   workedUsd?: number;
@@ -3665,28 +4193,39 @@ const ToolGroup = memo(function ToolGroup({
   cloud: boolean;
   /** This turn ran on ArduLoops Cloud: tool costs in AI credits. */
   hosted: boolean;
-  thought?: string;
   live: LiveTurn | null;
   flow?: Sample["log_download"];
 }) {
-  const running = live?.tool ? liveTitle(live, flow) : t("Thinking…");
+  const running = live?.tool ? liveTitle(live, t, flow) : t("Thinking…");
   const passed = note || (live?.note ?? "");
-  const moved = thought && !live ? thought : "";
+  // The steps stay open while the turn works and fold when it ends, unless the user chose otherwise.
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const working = !!live;
+  const open = chosen ?? working;
+  const now = live?.thought?.trim() ?? "";
+  const thinking = now && !thoughts?.at(-1)?.thought?.endsWith(now) ? now : "";
+  const list = useRef<HTMLUListElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (working && el && atEnd.current) el.scrollTop = el.scrollHeight;
+  }, [working, open, items.length, thoughts?.length, thinking]);
+  const thoughtsAt = (index: number) => thoughts?.filter((row) => row.before === index)
+    .map((row) => <ThoughtRow key={row.key} t={t} thought={row.thought} said={row.said} />);
   const failed = useMemo(() => items.map((item) => toolFailed(item.output)), [items]);
   const heavyCount = useMemo(() => items.reduce((count, item) => count + (item.output.length > HEAVY_OUTPUT ? 1 : 0), 0), [items]);
-  const names = useMemo(() => [...new Set(items.map((item) => item.name))].join(", "), [items]);
   const failCount = failed.filter(Boolean).length;
   const cost = workedUsd ? costLabel(t, workedUsd, hosted) : "";
   return (
     <div className="ai-tools-live">
-    <details className="ai-tools">
-      <summary>
-        {live && !live.tool ? <span className="ai-think-spin" aria-hidden /> : null}
-        <span className="ai-tools-names">
-          {live ? running : workedMs != null ? workedLabel(t, workedMs) : names || t("Tools")}
-          {!live && cost ? <span className="ai-cost">{` · ${cost}`}</span> : null}
+    <details className="ai-tools" open={open}>
+      <summary onClick={(ev) => { ev.preventDefault(); setChosen(!open); }}>
+        {live ? <span className="ai-think-spin" aria-hidden /> : null}
+        <span className={live ? "ai-tools-names ai-shimmer" : "ai-tools-names"}>
+          {live ? running : workedMs != null ? workedLabel(t, workedMs) : t("Tools")}
         </span>
         {!live && items.length ? <ToolCount t={t} count={items.length} failed={failCount} /> : null}
+        {!live && cost ? <span className="ai-cost">{cost}</span> : null}
         {live ? (
           <span className="ai-live-time-wrap">
             <LiveClock t={t} live={live} />
@@ -3695,15 +4234,22 @@ const ToolGroup = memo(function ToolGroup({
         ) : null}
         {heavyCount > 0 ? <SizeWarn title={t("Large results in this turn: {n}. They are kept whole.", { n: heavyCount })} /> : null}
       </summary>
-      <ul>
-        {moved ? <ReasoningNote t={t} text={moved} /> : null}
+      <ul
+        ref={list}
+        className={`ai-steps${working ? " live" : ""}`}
+        onScroll={(ev) => { const el = ev.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
+      >
         {passed ? <PassedNote t={t} text={passed} /> : null}
         {items.map((item, index) => (
-          <ToolRow key={item.key} t={t} item={item} failed={failed[index]} hosted={hosted} />
+          <Fragment key={item.key}>
+            {thoughtsAt(index)}
+            <ToolRow t={t} item={item} failed={failed[index]} hosted={hosted} />
+          </Fragment>
         ))}
+        {thoughtsAt(items.length)}
+        {thinking ? <ThoughtRow t={t} thought={thinking} live /> : null}
       </ul>
     </details>
-    {live && live.thought ? <ThoughtText text={live.thought} replying={!!live.reply?.trim()} /> : null}
     </div>
   );
 });
@@ -3717,26 +4263,31 @@ function ToolRow({
   failed: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const hint = (item.name === "mission_edit" && missionHint(item.input, item.output)) || nameHint(item.input) || nameHint(item.output);
+  const face = toolFace(item.name, item.input);
+  const plan = item.name === "work_plan" ? readPlan(item.output) : null;
+  const hint = plan ? t("{done} of {n}", planCount(plan)) : face.named ? "" : toolHint(item);
+  const cost = item.usd ? costLabel(t, item.usd, hosted) : "";
   const output = open ? shownOutput(item) : "";
   return (
     <li>
       <details className={failed ? "ai-tool-fail" : undefined} onToggle={(ev) => setOpen(ev.currentTarget.open)}>
-        <summary>
-          <span className="ai-tool-name">{item.name}</span>
+        <summary title={item.name}>
+          <span className="ai-step-icon"><ToolIcon kind={failed ? "alert" : face.kind} /></span>
+          <span className="ai-tool-name">{t(face.label)}</span>
+          {hint ? <span className="ai-tool-hint" title={hint}>{hint}</span> : null}
           {item.output.length > HEAVY_OUTPUT ? (
             <SizeWarn title={t("Large result, kept whole. {n} characters.", { n: item.output.length })} />
           ) : null}
-          {hint ? <span className="ai-tool-hint" title={hint}>{` · ${hint}`}</span> : null}
-          {item.usd ? <span className="ai-tool-cost" title={hosted ? undefined : `$${item.usd.toFixed(4)}`}>{` · ${costLabel(t, item.usd, hosted)}`}</span> : null}
         </summary>
-        {open && item.input !== undefined ? (
+        {open ? <p className="ai-tool-meta"><code>{item.name}</code>{cost ? <span>{cost}</span> : null}</p> : null}
+        {open && plan ? <PlanSteps t={t} plan={plan} /> : null}
+        {open && !plan && item.input !== undefined ? (
           <>
             <p className="ai-io">{t("Input")}</p>
             <pre>{formatTool(item.input)}</pre>
           </>
         ) : null}
-        {open ? (
+        {open && !plan ? (
           <>
             <p className="ai-io">{t("Output")}</p>
             <pre>{output}</pre>
@@ -3744,25 +4295,6 @@ function ToolRow({
         ) : null}
       </details>
     </li>
-  );
-}
-
-/**
- * The model's reasoning while it works. It stays on screen for the whole turn: between steps, through cards,
- * and while text streams (the model often writes a line before its next tool call; then it shrinks to its last
- * lines). When the turn ends it moves into the Reasoning fold of the turn's last tool group.
- */
-function ThoughtText({ text, replying = false }: { text: string; replying?: boolean }) {
-  const body = useSmoothText(text.trim());
-  const box = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [body, replying]);
-  return (
-    <div className={`ai-thought${replying ? " replying" : ""}`} ref={box}>
-      <AssistantMarkdown text={body} />
-    </div>
   );
 }
 
@@ -3808,7 +4340,43 @@ function useSmoothText(target: string): string {
 
 /** The reply while it streams, revealed at an even pace. */
 function StreamReply({ text }: { text: string }) {
-  return <AssistantMarkdown text={useSmoothText(text)} />;
+  return <AssistantMarkdown text={useSmoothText(text)} streaming />;
+}
+
+const TOOL_ICONS: Record<ToolKind | "think" | "say" | "archive", string> = {
+  archive: "M2.5 3h11v3h-11zM3.5 6v7h9V6M6.5 8.5h3",
+  book: "M3 3.2h4a1.5 1.5 0 0 1 1 .6 1.5 1.5 0 0 1 1-.6h4v9H9.2a1.5 1.5 0 0 0-1.2.6 1.5 1.5 0 0 0-1.2-.6H3zM8 4v8.5",
+  chart: "M2.5 2.5v11h11M4.8 10l2.4-3.2 2.2 1.8 3.3-4.6",
+  chip: "M4.5 4.5h7v7h-7zM6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14",
+  sliders: "M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6M10 3.5v3M6 9.5v3",
+  pulse: "M1.8 8h2.7l1.7-4.5 3 9L11 8h3.2",
+  link: "M6.8 9.2a2.4 2.4 0 0 0 3.4 0l2.3-2.3a2.4 2.4 0 0 0-3.4-3.4l-.8.8M9.2 6.8a2.4 2.4 0 0 0-3.4 0L3.5 9.1a2.4 2.4 0 0 0 3.4 3.4l.8-.8",
+  power: "M8 2v5.5M4.8 4.3a5 5 0 1 0 6.4 0",
+  file: "M4 2h5l3 3v9H4zM9 2v3h3",
+  pen: "M3 13l.7-2.9L10.6 3.2l2.2 2.2L5.9 12.3z",
+  trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5",
+  map: "M2.5 4l3.5-1.5 4 1.5 3.5-1.5v9.5L10 13.5 6 12l-3.5 1.5zM6 2.5V12M10 4v9.5",
+  code: "M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5",
+  globe: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM2 8h12M8 2c3.5 3.5 3.5 8.5 0 12M8 2c-3.5 3.5-3.5 8.5 0 12",
+  clock: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM8 4.8V8l2.2 1.5",
+  move: "M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13",
+  download: "M8 2.5v7M5 7l3 3 3-3M3 13h10",
+  alert: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM8 5v3.5M8 10.8v.1",
+  tool: "M10.6 2.2a3.3 3.3 0 0 0-3.9 4.4L2.4 10.9a1.4 1.4 0 0 0 2 2l4.3-4.3a3.3 3.3 0 0 0 4.4-3.9l-2 2-1.9-.5-.5-1.9z",
+  think: "M8 2.2l1.3 4.5L13.8 8l-4.5 1.3L8 13.8 6.7 9.3 2.2 8l4.5-1.3z",
+  say: "M2.5 3h11v7.5H7L4 13v-2.5H2.5z",
+};
+
+function ToolIcon({ kind }: { kind: keyof typeof TOOL_ICONS }) {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d={TOOL_ICONS[kind]} /></svg>;
+}
+
+function DotsIcon() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth="2.2" strokeLinecap="round" /></svg>;
+}
+
+function DownIcon() {
+  return <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.500M4 8.500l4 4 4-4" /></svg>;
 }
 
 function ChatsIcon() {

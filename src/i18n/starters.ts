@@ -1,4 +1,5 @@
 import type { SetupView } from "../lib/setupView";
+import { IS_ANDROID } from "../config";
 import type { StepState } from "../lib/setupSteps";
 
 /**
@@ -44,10 +45,14 @@ const EMPTY_LINKED: Record<"plane" | "copter" | "other", Phrase[]> = {
 
 // ── Empty chat, no link ──────────────────────────────────────────────────────
 
+/** Moving a board over. The firmware screen offers it too. Not on Android: it needs a USB port and DFU. */
+export const MIGRATE: Phrase = { label: "Move to ArduPilot", text: "I have a flight controller with Betaflight or iNav connected over USB. Find out whether ArduPilot runs on this board. If it does, tell me what will and will not carry over from my settings, help me flash it, and then transfer everything that can be transferred, with PIDs, filters and motor idle as starting values." };
+
 /** Nothing can be read from the board, so they start the simulator to try the app, or work on the log attached to the chat. */
 const EMPTY_OFFLINE: Phrase[] = [
   { label: "Try it in the simulator", text: "Start the simulator with a copter and link ArduLoops to it, so I can try the app without a vehicle." },
   { label: "Review the log", text: "Review the attached log: what the vehicle did, every warning, failsafe and error, vibration and power, and how well the control loops and filters are tuned. What should be fixed, and why? I will write the changes when the vehicle is linked." },
+  ...(IS_ANDROID ? [] : [MIGRATE]),
   { label: "WebTools check of the log", text: "Check the attached log with the WebTools that apply to it. Give each finding with its number and the parameter it points to." },
 ];
 

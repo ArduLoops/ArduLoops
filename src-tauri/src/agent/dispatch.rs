@@ -1149,6 +1149,7 @@ fn run_tool(
             out
         }
         "suggest_next" => suggestions(args),
+        "work_plan" => work_plan(args),
         "recent_status" => {
             let n = args["limit"].as_u64().or_else(|| args["n"].as_u64()).unwrap_or(10).clamp(1, 64) as usize;
             // The turn snapshot is as old as the question; the bridge has the lines since.
@@ -1257,6 +1258,15 @@ fn run_tool(
             Some("plan") => plan_brief(firmware_call("build", args)),
             _ => firmware_call("build", args),
         }
+        "board_catalog" => firmware_call("boards", args),
+        "board_migration" => {
+            let mut out = firmware_call("migrate", args);
+            if args["action"] == "settings" && sample.ok && !sample.is_simulator() && !sample.params.is_empty() {
+                let complete = sample.param_count > 0 && sample.param_indices.len() >= sample.param_count as usize;
+                crate::fc::against_vehicle(&mut out, &sample.params, complete);
+            }
+            out
+        }
         "firmware_library" => library_brief(bridge_get("/firmware-library", 15)),
         "board_list" => {
             let linked = if sample.ok { sample.boot_uid.as_str() } else { "" };
@@ -1299,7 +1309,9 @@ fn run_tool(
         }
         "firmware_flash" => {
             let action = args["action"].as_str().unwrap_or("");
-            if action == "start_bootloader" && !safe_on_for(c, sample) {
+            // The linked vehicle (a simulator, say) is not the board a DFU plan writes to, so that one is always asked.
+            let dfu = args["plan_id"].as_str().is_some_and(crate::fc::plan::is_dfu);
+            if action == "start_bootloader" && (dfu || !safe_on_for(c, sample)) {
                 return hold_change(c, chat, "flash", "Flash firmware", None, 0.0, "", &args.to_string());
             }
             if action == "start_bootloader" {
@@ -1308,9 +1320,14 @@ fn run_tool(
             }
             let res = bridge_post("/firmware/flash", args, 60);
             if action == "start_bootloader" && !action_failed(&res) {
-                record_applied_change(c, chat, "flash", "Flash firmware", None, 0.0, "", &args.to_string());
                 // The turn goes on only once the image is written and verified, or the upload failed.
-                let end = follow_flash(args["plan_id"].as_str().unwrap_or(""));
+                let end = if chat.is_empty() {
+                    follow_flash(args["plan_id"].as_str().unwrap_or(""))
+                } else {
+                    let payload = args.to_string();
+                    let id = open_wait(c, chat, "flash", "Flash firmware", &payload);
+                    finish_flash(c, &id, &payload)["result"].take()
+                };
                 let ok = end["state"] == "written_verified";
                 return json!({ "ok": ok, "state": end["state"], "flash": end, "error": if ok { Value::Null } else { end["error"].clone() } });
             }
@@ -2232,6 +2249,52 @@ fn resolve_live_line<'a>(raw: &str, book: &'a ParamBook) -> Option<(String, Stri
 }
 
 /// Buttons under the reply: the first six complete items, of either kind.
+/// The plan the model sent, cleaned. The latest one of a turn is that turn's plan; nothing else stores it.
+fn work_plan(args: &Value) -> Value {
+    let Some(list) = args["steps"].as_array() else {
+        return json!({ "ok": false, "error": "steps is the whole list, each with text and status" });
+    };
+    let mut open = false;
+    let steps: Vec<Value> = list.iter().filter_map(|item| {
+        let text = item["text"].as_str().map(str::trim).filter(|text| !text.is_empty())?;
+        let status = match item["status"].as_str() {
+            // One step is open at a time: a second `active` waits for its turn.
+            Some("active") if !open => {
+                open = true;
+                "active"
+            }
+            Some(status @ ("done" | "dropped")) => status,
+            _ => "pending",
+        };
+        Some(json!({ "text": clip_chars(text, 200), "status": status }))
+    }).take(30).collect();
+    if steps.is_empty() && !list.is_empty() {
+        return json!({ "ok": false, "error": "no step has a text" });
+    }
+    let mut out = json!({ "ok": true, "steps": steps });
+    if let Some(change) = args["change"].as_str().map(str::trim).filter(|text| !text.is_empty()) {
+        out["change"] = json!(clip_chars(change, 300));
+    }
+    out
+}
+
+/// What the model reads back: it has just written the steps, so they are not repeated to it.
+fn work_plan_brief(result: &Value, with_reply: bool) -> Value {
+    if result["ok"] != json!(true) {
+        return result.clone();
+    }
+    let left = result["steps"].as_array().map_or(0, |steps| steps.iter().filter(|step| plan_step_open(step)).count());
+    let mut out = json!({ "ok": true, "steps_left": left });
+    if left > 0 && !with_reply {
+        out["note"] = json!("The user sees these statuses until the next call, and the chat keeps the last ones. Steps finished or found by then are in the plan only if the reply comes with a `work_plan` call, `with_reply` true.");
+    }
+    out
+}
+
+fn plan_step_open(step: &Value) -> bool {
+    matches!(step["status"].as_str(), Some("pending" | "active"))
+}
+
 fn suggestions(args: &Value) -> Value {
     let complete: Vec<&Value> = args["items"].as_array().into_iter().flatten()
         .filter(|item| matches!(item["kind"].as_str(), Some("ask" | "offer")))

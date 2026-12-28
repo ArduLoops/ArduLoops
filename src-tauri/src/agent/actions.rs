@@ -39,9 +39,6 @@ fn param_changes(args: &Value, require_reason: bool) -> Result<Vec<ParamChange>,
         if list.is_empty() {
             return Err("changes is empty".into());
         }
-        if list.len() > 16 {
-            return Err("at most 16 changes".into());
-        }
         let mut out = Vec::new();
         for item in list {
             let name = item["name"].as_str().unwrap_or("").trim().to_string();
@@ -683,11 +680,48 @@ fn note_tool(c: &Connection, chat: &str, name: &str, args: &Value, result: &Valu
         "INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'tool', ?2, ?3)",
         params![chat, line, now()],
     ).ok();
+    live_mut(|live| live.rows += 1);
+}
+
+/// What one model step thought and said before its tools ran, kept for the user's list of steps. The model does not
+/// read it back. A step with neither leaves no row.
+fn save_thought(c: &Connection, chat: &str, thought: &str, said: &str) -> Option<i64> {
+    let mut body = serde_json::Map::new();
+    for (key, text) in [("thought", thought), ("said", said)] {
+        let text = text.trim();
+        if !text.is_empty() {
+            body.insert(key.into(), json!(text.chars().take(20_000).collect::<String>()));
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+    c.execute(
+        "INSERT INTO ai_message (chat_id, role, body, created_at) VALUES (?1, 'thought', ?2, ?3)",
+        params![chat, Value::Object(body).to_string(), now()],
+    ).ok()?;
+    let id = c.last_insert_rowid();
+    live_mut(|live| live.rows += 1);
+    Some(id)
+}
+
+/// Drops the words of a step row that became the reply.
+fn unsay(c: &Connection, id: i64, thought: &str) {
+    let thought = thought.trim();
+    if thought.is_empty() {
+        c.execute("DELETE FROM ai_message WHERE id=?1 AND role='thought'", [id]).ok();
+    } else {
+        c.execute("UPDATE ai_message SET body=?2 WHERE id=?1 AND role='thought'", params![id, json!({ "thought": thought }).to_string()]).ok();
+    }
 }
 
 /// One run's work record. `hosted` marks a run on ArduLoops Cloud, whose cost the chat shows in AI credits.
-fn save_work(c: &Connection, chat: &str, ms: i64, cost: f64, tokens: u64, usage: TurnUsage, hosted: bool) {
+fn save_work(c: &Connection, chat: &str, ms: i64, cost: f64, tokens: u64, usage: TurnUsage, hosted: bool, waits: bool) {
     let mut body = json!({ "ms": ms.max(0), "hosted": hosted });
+    // The run stopped at a card: the same turn goes on when the user decides.
+    if waits {
+        body["waits"] = json!(true);
+    }
     if usage.steps > 0 {
         body["steps"] = json!(usage.steps);
         body["input"] = json!(usage.input);
@@ -839,7 +873,8 @@ fn runs_in_parallel(name: &str, args: &Value) -> bool {
         | "file_list" | "file_read" | "file_write" | "file_delete" | "crash_dump"
         | "mav_command" | "wait" | "rc_stick" | "mission_read" | "mission_edit" => false,
         "firmware_build" => !matches!(args["action"].as_str(), Some("submit") | Some("status") | Some("logs") | Some("download")),
-        "firmware_flash" => !matches!(args["action"].as_str(), Some("start_bootloader") | Some("prepare")),
+        "firmware_flash" => !matches!(args["action"].as_str(), Some("start_bootloader") | Some("prepare") | Some("prepare_dfu")),
+        "board_migration" => matches!(args["action"].as_str(), Some("compare") | Some("settings")),
         _ => true,
     }
 }
