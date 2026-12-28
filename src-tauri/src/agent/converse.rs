@@ -99,6 +99,7 @@ fn converse_steps(
         let planned: Vec<(String, Value)> = turn.calls.iter().map(|call| {
             (call.fn_name.clone(), call.fn_arguments.clone())
         }).collect();
+        let began = now();
         let cost_per_call = if !planned.is_empty() { turn.cost / planned.len() as f64 } else { 0.0 };
         // The skill layer answers `skill_load` and calls to tools of skills not loaded yet; the rest run as usual.
         let answered: Vec<Option<Value>> = planned.iter().map(|(name, args)| {
@@ -155,6 +156,7 @@ fn converse_steps(
                 unsay(c, id, &turn.thought);
             }
             save_assistant(c, chat, &turn.text);
+            stamp_cards(c, chat, "pending", began);
             return Err("awaiting_confirmation".into());
         }
         // Buttons sent with the reply end the turn: another model step would only repeat that reply.

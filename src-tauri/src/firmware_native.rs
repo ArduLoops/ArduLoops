@@ -734,6 +734,7 @@ fn flash(a: &Value) -> Result<Value, String> {
                     "description": plan.pointer("/firmware/description"),
                     "git_identity": plan.pointer("/firmware/git_identity"),
                     "image_size": plan.pointer("/firmware/image_size"),
+                    "restore": plan["firmware"]["restore"] == true,
                 });
                 // A finished DFU flash names the port the board came back on.
                 if s.get("port").is_none() {

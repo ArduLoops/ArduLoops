@@ -19,7 +19,9 @@ export type FlashStatus = {
   warnings?: string[];
   old_firmware?: string | null;
   port?: string | null;
-  firmware?: { description?: string | null; git_identity?: string | null; image_size?: number | null };
+  firmware?: { description?: string | null; git_identity?: string | null; image_size?: number | null;
+    /** The old firmware goes back from the copy made before a flash. */
+    restore?: boolean };
 };
 
 const FINAL = new Set(["written_verified", "failed"]);
@@ -106,7 +108,8 @@ export function FlashProgress({ t, item, status }: { t: Tr; item?: Proposal; sta
   const port = status?.port || plan.port || "";
   const name = status?.firmware?.description || "";
   const kb = status?.firmware?.image_size ? `${Math.round(status.firmware.image_size / 1024)} KB` : "";
-  const what = [name, kb].filter(Boolean).join(" · ");
+  const restore = !!status?.firmware?.restore;
+  const what = [name, restore ? t("saved copy") : "", kb].filter(Boolean).join(" · ");
   const state = status?.state;
   const running = !!state && state !== "prepared" && !FINAL.has(state);
   const pct = status?.total ? Math.min(100, Math.round(((status.done ?? 0) * 100) / status.total)) : 0;
@@ -120,7 +123,9 @@ export function FlashProgress({ t, item, status }: { t: Tr; item?: Proposal; sta
       ) : null}
       {item?.status === "pending" && state === "prepared" ? (
         <p className="flash-note">{status?.method === "dfu"
-          ? t("The old firmware is copied to this computer, then the whole chip is erased and ArduPilot is written. Propellers off, power from USB only.")
+          ? restore
+            ? t("The firmware on the board is copied to this computer, then the whole chip is erased and the saved copy is written. Propellers off, power from USB only.")
+            : t("The old firmware is copied to this computer, then the whole chip is erased and ArduPilot is written. Propellers off, power from USB only.")
           : t("Parameters were saved to this computer before flashing.")}</p>
       ) : null}
       {item?.status === "pending" && status?.warnings?.length ? (

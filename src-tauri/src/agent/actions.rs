@@ -369,6 +369,7 @@ fn set_param_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> 
     };
     let live = safe_on_for(c, sample);
     let book = param_book(sample);
+    let began = now();
     let mut results = Vec::new();
     for change in changes {
         if let Some(reason) = crate::link::storage_wipe_reason(&change.name, change.value) {
@@ -392,6 +393,7 @@ fn set_param_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> 
     if results.iter().any(|item| item.get("hold").and_then(|v| v.as_bool()) == Some(true)) {
         return json!({ "hold": true, "results": results });
     }
+    stamp_cards(c, chat, "applied", began);
     rollup(results)
 }
 

@@ -1202,6 +1202,39 @@ print(default_api.recent_status(limit=10))
     }
 
     #[test]
+    fn the_cards_of_one_step_share_one_time() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE ai_proposal (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL);").unwrap();
+        for (id, chat, status, at) in [("older", "a", "pending", 90), ("p", "a", "pending", 100), ("filter", "a", "pending", 101), ("done", "a", "applied", 101), ("other", "b", "pending", 101)] {
+            c.execute("INSERT INTO ai_proposal (id, chat_id, status, created_at) VALUES (?1,?2,?3,?4)", rusqlite::params![id, chat, status, at]).unwrap();
+        }
+        super::stamp_cards(&c, "a", "pending", 100);
+        let at = |id: &str| c.query_row("SELECT created_at FROM ai_proposal WHERE id=?1", [id], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(at("p") > 101 && at("p") == at("filter"), "a list stored over two seconds is one card");
+        assert_eq!((at("older"), at("done"), at("other")), (90, 101, 101));
+    }
+
+    #[test]
+    fn a_chat_about_a_board_takes_its_key_once_it_is_linked() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE ai_chat (id TEXT PRIMARY KEY, vehicle_key TEXT NOT NULL);
+            CREATE TABLE controllers (controller_key TEXT PRIMARY KEY);
+            INSERT INTO controllers VALUES ('board:SAVED');
+            INSERT INTO ai_chat VALUES ('migration', 'board:SPEEDYBEEF405V3'), ('saved', 'board:SAVED'), ('other', '00FF');").unwrap();
+        let mut sample = Sample::empty();
+        sample.boot_uid = "00AB".into();
+        let key = |id: &str| c.query_row("SELECT vehicle_key FROM ai_chat WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap();
+        sample.ok = false;
+        super::follow_board(&c, "migration", &sample);
+        assert_eq!(key("migration"), "board:SPEEDYBEEF405V3");
+        sample.ok = true;
+        for id in ["migration", "saved", "other"] {
+            super::follow_board(&c, id, &sample);
+        }
+        assert_eq!((key("migration").as_str(), key("saved").as_str(), key("other").as_str()), ("00AB", "board:SAVED", "00FF"), "a chat with a board of its own keeps it");
+    }
+
+    #[test]
     fn a_steps_thoughts_stay_in_the_chat_and_out_of_the_models_context() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE ai_message (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);").unwrap();

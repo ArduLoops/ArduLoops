@@ -2015,6 +2015,8 @@ function ChatPane({
       follow.current = false;
     }
     sawFollow.current = followUser;
+    // A turn that goes on after a card grows below that card, far from the message that began it.
+    if (busy && !wasBusy.current && !switched && lastProposal > lastUser) follow.current = true;
     const ended = wasBusy.current && !busy;
     wasBusy.current = busy;
     if (busy) followBottom.current = false;
@@ -2125,12 +2127,15 @@ function ChatPane({
   const inArchive = scope === "archive";
   const shown = chats.filter((chat) => {
     if (!!chat.archived !== inArchive) return false;
-    if (droneOnly && !sameDrone(chat.vehicle_key, current)) return false;
+    // The open chat stays in the list: it may be about a board that has only now come onto the link.
+    if (droneOnly && chat.id !== chatId && !sameDrone(chat.vehicle_key, current)) return false;
     return chat.title.toLowerCase().includes(query.trim().toLowerCase());
   });
   // Ticked and in the list: what a search or a filter hides is not touched by the buttons.
   const chosen = picked ? shown.filter((chat) => picked.includes(chat.id)).map((chat) => chat.id) : [];
   const waiting = proposals.some((p) => p.status === "pending");
+  // The card shows its own progress (a flash, a connection), and the model has nothing to think about yet.
+  const cardRuns = proposals.some((p) => p.status === "waiting");
   // A card the user can act on, a running wait included: it gets the room the plan would take.
   const asks = waiting || proposals.some((p) => p.status === "waiting");
 
@@ -2398,7 +2403,7 @@ function ChatPane({
                 </Fragment>
               );
             })}
-            {busy && (!live?.reply || saidNow) && !liveOnTools ? (
+            {busy && (!live?.reply || saidNow) && !liveOnTools && !(cardRuns && !live?.tool && !live?.thought?.trim()) ? (
               <div className="ai-tools-live" role="status">
                 <p className="ai-tools ai-tools-status">
                   <span className="ai-think-spin" aria-hidden />

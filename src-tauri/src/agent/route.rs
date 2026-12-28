@@ -613,6 +613,19 @@ fn remember_chat_vehicle(c: &Connection, chat: &str, sample: &Sample, board: &st
     ).ok();
 }
 
+/// A chat about a board that was never on the link holds only its name (`board:…`). Once that board is linked, the
+/// chat takes its key and stays in the board's list. A name that is a saved board itself is kept.
+fn follow_board(c: &Connection, chat: &str, sample: &Sample) {
+    if !sample.ok || sample.boot_uid.is_empty() || sample.is_simulator() {
+        return;
+    }
+    let had: String = c.query_row("SELECT vehicle_key FROM ai_chat WHERE id=?1", [chat], |row| row.get(0)).unwrap_or_default();
+    let known = || c.query_row("SELECT 1 FROM controllers WHERE controller_key=?1", [&had], |_| Ok(())).is_ok();
+    if had.starts_with("board:") && !known() {
+        c.execute("UPDATE ai_chat SET vehicle_key=?1 WHERE id=?2", params![chat_vehicle(sample), chat]).ok();
+    }
+}
+
 fn messages(c: &Connection, chat: &str) -> Result<Value, (u16, String)> {
     if chat.is_empty() {
         return Err((400, "Missing chat".into()));
@@ -626,7 +639,7 @@ fn messages(c: &Connection, chat: &str) -> Result<Value, (u16, String)> {
         out.push(item);
     }
     let mut props = Vec::new();
-    if let Ok(mut st) = c.prepare("SELECT id, status, param, old_value, new_value, reason, kind, payload, created_at FROM ai_proposal WHERE chat_id=?1 ORDER BY created_at") {
+    if let Ok(mut st) = c.prepare("SELECT id, status, param, old_value, new_value, reason, kind, payload, created_at FROM ai_proposal WHERE chat_id=?1 ORDER BY created_at, rowid") {
         let _ = st.query_map([chat], |row| {
             Ok(json!({
                 "id": row.get::<_, String>(0)?,

@@ -4143,6 +4143,8 @@ export const uk: Record<string, string> = {
   "Restarting the controller into the bootloader…": "Перезапуск контролера в завантажувач…",
   "Saving the old firmware…": "Збереження старої прошивки…",
   "The old firmware is copied to this computer, then the whole chip is erased and ArduPilot is written. Propellers off, power from USB only.": "Стару прошивку буде скопійовано на цей комп'ютер, потім увесь чип буде стерто й записано ArduPilot. Без пропелерів, живлення лише від USB.",
+  "The firmware on the board is copied to this computer, then the whole chip is erased and the saved copy is written. Propellers off, power from USB only.": "Поточну прошивку буде скопійовано на цей комп'ютер, потім увесь чип буде стерто й записано збережену копію. Без пропелерів, живлення лише від USB.",
+  "saved copy": "збережена копія",
   "The old firmware was already erased. The controller stays in DFU mode and can be flashed again; its old firmware is saved on this computer.": "Стару прошивку вже стерто. Контролер лишається в режимі DFU, і його можна прошити знову; стара прошивка збережена на цьому комп'ютері.",
   "A controller with Betaflight or iNav, connected over USB": "Контролер з Betaflight або iNav, підключений через USB",
   "Restarting…": "Перезапуск…",

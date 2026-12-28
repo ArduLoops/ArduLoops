@@ -93,6 +93,11 @@ fn decide(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Re
         }
         let outcome = await_link(c, id, &kind, &payload);
         let link_status = outcome["status"].as_str().unwrap_or("failed");
+        if kind == "connect" {
+            if let Some(live) = crate::http::live_sample() {
+                follow_board(c, &chat, &live);
+            }
+        }
         audit_detail(c, &format!("{kind} {param}"), &reason, link_status, "agent", &outcome.to_string());
         return finish_and_continue(c, body, sample, tx, &chat, lang, log_id, link_status);
     }
@@ -635,6 +640,15 @@ fn record_applied_change(
     c.execute(
         "INSERT INTO ai_proposal (id, chat_id, status, param, old_value, new_value, reason, created_at, kind, payload) VALUES (?1,?2,'applied',?3,?4,?5,?6,?7,?8,?9)",
         params![id, chat, title, old, new_value, reason, now(), kind, payload],
+    ).ok();
+}
+
+/// Gives the cards stored since `since` one time, now. A long list takes more than a second to store, and the
+/// chat shows changes of one kind and one time as one card.
+fn stamp_cards(c: &Connection, chat: &str, status: &str, since: i64) {
+    c.execute(
+        "UPDATE ai_proposal SET created_at=?1 WHERE chat_id=?2 AND status=?3 AND created_at>=?4",
+        params![now(), chat, status, since],
     ).ok();
 }
 

@@ -160,13 +160,14 @@ pub fn translate(d: &Dump, board: Option<&Hw>, vehicle: &str, cells: Option<u32>
         "left_at_default": kept,
         "changed_elsewhere": left,
         "firmware": d.firmware, "version": d.version, "board": d.board, "vehicle": if copter { "copter" } else { "plane" },
-        "settings": grouped(&r.out),
-        "note": "`direct`: the same thing under another name. `converted`: computed from the formulas of both firmwares. `starting_point`: the right order of magnitude, to be tuned from a flight log. `decide`: the user chooses, a null value is open. `not_moved`: no equivalent, or copying the number would be wrong. `changed` marks an entry with a setting the user had moved from the old firmware's default; the others were at the default. `changed_elsewhere` are changed settings without an entry; null when the read does not tell what was changed. `left_at_default`: the user never changed these in the old firmware, so ArduPilot's own defaults stay; the numbers are what the old defaults would be here, for a user who wants the same feel. Nothing was written.",
+        "settings": grouped(&r.out, d.changed.is_some()),
+        "note": "`direct`: the same thing under another name. `converted`: computed from the formulas of both firmwares. `starting_point`: the right order of magnitude, to be tuned from a flight log. `decide`: the user chooses, a null value is open. `not_moved`: no equivalent, or copying the number would be wrong. `changed`: true when the user had moved one of its settings from the old firmware's default, false when all were at the default and are not the user's tuning; absent when the read does not tell. Roll and pitch gains and filters are here either way, because ArduPilot's defaults do not fit small propellers. `changed_elsewhere` are changed settings without an entry; null when the read does not tell what was changed. `left_at_default`: the user never changed these in the old firmware, so ArduPilot's own defaults stay; the numbers are what the old defaults would be here, for a user who wants the same feel. Nothing was written.",
     })
 }
 
 /// Rows that say the same about several parameters become one entry, by kind.
-fn grouped(rows: &[Row]) -> Value {
+/// `known`: the read tells what the user had changed.
+fn grouped(rows: &[Row], known: bool) -> Value {
     let mut out: BTreeMap<&str, Vec<(Vec<&str>, serde_json::Map<String, Value>, &str, bool)>> = BTreeMap::new();
     for row in rows {
         let list = out.entry(row.kind).or_default();
@@ -184,8 +185,8 @@ fn grouped(rows: &[Row]) -> Value {
     }
     out.into_iter().map(|(kind, list)| (kind.to_string(), list.into_iter().map(|(from, set, note, changed)| {
         let mut g = json!({ "from": from.join("; "), "set": set, "note": note });
-        if changed {
-            g["changed"] = json!(true);
+        if known {
+            g["changed"] = json!(changed);
         }
         g
     }).collect())).collect::<serde_json::Map<_, _>>().into()
@@ -695,7 +696,7 @@ mod tests {
         assert!(v["left_at_default"].get("ACRO_RP_RATE").is_some() && !v["settings"].to_string().contains("ACRO_RP_RATE"));
         assert_eq!(entry_in(&v, "direct", "FRAME_CLASS")["set"]["FRAME_CLASS"], json!(1));
         // Another profile's change is not the one in use, and the pitch gain was left alone.
-        assert!(entry("ATC_RAT_RLL_D")["changed"].is_null() && entry("ATC_RAT_PIT_P")["changed"].is_null());
+        assert!(entry("ATC_RAT_RLL_D")["changed"] == json!(false) && entry("ATC_RAT_PIT_P")["changed"] == json!(false));
         assert!(v["changed_elsewhere"][0].as_str().unwrap().starts_with("small_angle"));
     }
 

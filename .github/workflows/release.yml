@@ -14,6 +14,14 @@ on:
         description: Run one job (linux, windows, macos, android). Empty runs all.
         required: false
         default: ""
+      macos_targets:
+        description: macOS targets to build, as a JSON list
+        required: false
+        default: '["aarch64-apple-darwin", "x86_64-apple-darwin"]'
+      macos_try:
+        description: Which try of the macOS builds this is (macos-retry counts it)
+        required: false
+        default: "1"
 
 permissions:
   contents: write
@@ -106,13 +114,12 @@ jobs:
   macos:
     needs: github-release
     if: github.event_name != 'workflow_dispatch' || inputs.only == '' || inputs.only == 'macos'
-    runs-on: macos-latest
+    # Even tries go to the Intel machines: they are a separate pool, and both targets build on either.
+    runs-on: ${{ contains(fromJSON('["2", "4", "6"]'), inputs.macos_try) && 'macos-26-intel' || 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-          - target: x86_64-apple-darwin
+        target: ${{ fromJSON(inputs.macos_targets || '["aarch64-apple-darwin", "x86_64-apple-darwin"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -141,6 +148,47 @@ jobs:
           uploadUpdaterJson: false
           tauriScript: node scripts/with-cargo.mjs tauri
           args: --target ${{ matrix.target }} --bundles dmg --no-sign
+
+  # When GitHub has no free macOS machine, it cancels the job after 15 minutes without starting it, and has
+  # no setting to try again. This starts a new run with only those targets, six tries in all. A build that
+  # started and failed is not repeated.
+  macos-retry:
+    needs: macos
+    if: always() && needs.macos.result != 'success' && needs.macos.result != 'skipped'
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - name: Start the macOS builds that got no machine again
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TRY: ${{ inputs.macos_try || '1' }}
+        run: |
+          set -euo pipefail
+          targets=()
+          while IFS=$'\t' read -r id name; do
+            if gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+              target="${name#macos (}"
+              targets+=("${target%)}")
+            fi
+          done < <(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | startswith("macos (")) | select(.conclusion != "success") | [.id, .name] | @tsv')
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "No macOS build was left without a machine: nothing to try again."
+            exit 0
+          fi
+          if [ "$TRY" -ge 6 ]; then
+            echo "::error::No macOS machine in $TRY tries: ${targets[*]}. Run this workflow by hand later with only=macos."
+            exit 1
+          fi
+          list="$(printf '"%s",' "${targets[@]}")"
+          list="[${list%,}]"
+          gh workflow run release.yml --ref "$GITHUB_REF_NAME" -f tag="$TAG" -f only=macos -f macos_targets="$list" -f macos_try="$((TRY + 1))"
+          echo "Try $((TRY + 1)) started for $list"
 
   # The updater reads each signature from latest.json, so the .sig files tauri-action uploads are not used.
   prune-signatures:

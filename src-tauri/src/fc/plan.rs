@@ -263,7 +263,7 @@ pub fn prepare(a: &Value) -> Result<Value, String> {
         need(kept["partial"] != true, "That copy was taken after an interrupted write and is not a whole firmware. `saved_firmware` of `devices` lists the copies that are")?;
         expect_serial = kept["dfu_serial"].clone();
         mcu = kept["mcu"].as_str().unwrap_or("").into();
-        (bytes, json!({ "description": format!("{} (saved copy)", kept["was"].as_str().unwrap_or("Old firmware")), "restore": true }))
+        (bytes, json!({ "description": kept["was"].as_str().unwrap_or("Old firmware"), "restore": true }))
     } else {
         let name = field(a, "board")?;
         mcu = boards::find(name).map(|b| b.mcu.clone()).or_else(|| read.as_ref().map(|r| r.dump.mcu.clone())).unwrap_or_default();
@@ -416,7 +416,8 @@ pub fn work(id: &str, dir: &std::path::Path, plan: &Value) -> Result<(), String>
     let kept = kept.filter(|p| p.is_file()).map(|p| p.display().to_string());
     let status = match result {
         Ok(()) => json!({ "state": "written_verified", "method": "dfu", "plan_id": id, "sha256": plan["sha256"], "old_firmware": kept, "port": new_port,
-            "next_step": "`port` is where the board came back; null when none appeared. The new firmware starts with its default parameters. Flight readiness is not established." }),
+            "next_step": format!("`port` is where the board came back; null when none appeared. {} Flight readiness is not established.",
+                if plan["firmware"]["restore"] == true { "The old firmware is back with the settings it had when the copy was made." } else { "The new firmware starts with its default parameters." }) }),
         Err(e) => json!({ "state": "failed", "method": "dfu", "plan_id": id, "error": e, "programming_started": erased,
             "old_firmware": kept }),
     };
