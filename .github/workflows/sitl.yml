@@ -57,7 +57,7 @@ jobs:
         if: matrix.platform != 'windows-x64'
         run: bash scripts/build-sitl.sh ${{ matrix.platform }} "$RUNNER_TEMP/sitl" out
       # The packed programs, unpacked as the app gets them. Android and WebAssembly do not start here.
-      - name: Start the copter and the plane
+      - name: Start the copter, the plane and the rover
         if: matrix.platform != 'android-arm64' && matrix.platform != 'wasm'
         shell: bash
         run: |
@@ -95,7 +95,7 @@ jobs:
             # Never the latest release: the app's updater and the download links read that one.
             gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
               --title "Simulator $version" \
-              --notes "ArduPilot SITL (copter and plane) that the ArduLoops builds pack into the app. This is not an app release: [download the app here](https://github.com/$GITHUB_REPOSITORY/releases/latest).
+              --notes "ArduPilot SITL (copter, plane and rover) that the ArduLoops builds pack into the app. This is not an app release: [download the app here](https://github.com/$GITHUB_REPOSITORY/releases/latest).
 
           Built from the stable [ArduPilot $version](https://github.com/ArduPilot/ardupilot/tree/$sha), licensed under the GPLv3."
           fi
