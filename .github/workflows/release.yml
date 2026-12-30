@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "*"
+      # The simulator has its own build (sitl.yml) and no app release.
+      - "!sitl-*"
   workflow_dispatch:
     inputs:
       tag:
