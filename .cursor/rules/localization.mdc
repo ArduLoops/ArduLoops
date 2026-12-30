@@ -33,6 +33,11 @@ alwaysApply: true
 
 - The name and icon of each assistant tool in the chat's steps are in `src/lib/toolLabels.ts`, with the Ukrainian entries in `src/i18n/uk_tools.ts`, which `uk.ts` merges. A new tool gets an entry; without one the chat shows its raw name.
 
+## Findings of the log tools
+
+- The sentences of the findings are in `src/lib/findingTexts.json`, an id and an English source phrase each. The bridge builds the assistant's text from them, and a finding carries the id and its numbers, so the app shows it with `t()`. `scripts/check-i18n.mjs` reads them from that file. Their Ukrainian entries go in `src/i18n/uk_findings.ts`, which `uk.ts` merges.
+- A new finding gets its sentence there and is made with `say("id", json!({ … }))`. Numbers go in as text that is ready to print, and a time in the log as `at(us)`.
+
 ## Release post
 
 - The release post files in `release/news/` are picked by language with `t("news.md")` and `t("news.jpg")`. Their `uk.ts` entries are file names, not phrases. See `release-notes.mdc`.

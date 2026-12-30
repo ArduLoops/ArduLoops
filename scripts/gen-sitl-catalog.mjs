@@ -2,24 +2,40 @@
 // the parameters each one needs on a fresh EEPROM, and the fields of a JSON model file (frame and plane aerodynamics).
 // Usage: node scripts/gen-sitl-catalog.mjs [path/to/ardupilot]
 //
-// Sources, all in the ArduPilot tree:
-// - Tools/autotest/pysim/vehicleinfo.json: frame name → `-M` model and the .parm files sim_vehicle.py loads with it.
+// Read from the commit in src-tauri/sitl/sitl.json, which the app's SITL is built from. The clone has to hold that
+// commit; what it has checked out does not matter. Sources:
+// - Tools/autotest/pysim/vehicleinfo.json (vehicleinfo.py before 4.8): frame name → `-M` model and the .parm files sim_vehicle.py loads with it.
 // - Tools/autotest/default_params/*.parm, Tools/autotest/models/*.parm: those parameters.
-// - libraries/SITL/SIM_Frame.cpp: motor count per frame, SIM_FRM_ parameter defaults, JSON keys.
+// - libraries/SITL/SIM_Frame.cpp and SIM_Frame.h: motor count per frame, SIM_FRM_ parameter defaults, JSON keys.
 // - libraries/SITL/SIM_Plane.h / SIM_Plane.cpp: plane coefficient defaults, JSON keys, model-name options.
 // The labels, units and the list of what this app offers are written here.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ardupilot = resolve(process.argv[2] ?? join(root, "..", "ardupilot"));
-const autotest = join(ardupilot, "Tools", "autotest");
-const sitlDir = join(ardupilot, "libraries", "SITL");
-const read = (...p) => readFileSync(join(...p), "utf8");
+const autotest = "Tools/autotest";
+const sitlDir = "libraries/SITL";
+const { commit } = JSON.parse(readFileSync(join(root, "src-tauri", "sitl", "sitl.json"), "utf8"));
+const git = (...args) => execFileSync("git", ["-C", ardupilot, ...args], { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] });
+try {
+  git("cat-file", "-e", `${commit}^{commit}`);
+} catch {
+  console.error(`${ardupilot} does not have ${commit}. Fetch it: git -C ${ardupilot} fetch https://github.com/ArduPilot/ardupilot.git ${commit}`);
+  process.exit(1);
+}
+const read = (...p) => git("show", `${commit}:${p.join("/")}`);
 
-const info = JSON.parse(read(autotest, "pysim", "vehicleinfo.json"));
+/** The frames sim_vehicle.py knows. Before 4.8 they are a Python dictionary, which Python prints as JSON. */
+function vehicleInfo() {
+  const dir = `${autotest}/pysim`;
+  if (git("ls-tree", "--name-only", commit, `${dir}/vehicleinfo.json`)) return JSON.parse(read(dir, "vehicleinfo.json"));
+  const dump = "import json,sys; ns={}; exec(sys.stdin.read(), ns); print(json.dumps(ns['VehicleInfo']().options))";
+  return JSON.parse(execFileSync("python", ["-c", dump], { input: read(dir, "vehicleinfo.py"), encoding: "utf8", maxBuffer: 1 << 26 }));
+}
+const info = vehicleInfo();
 const frameCpp = read(sitlDir, "SIM_Frame.cpp");
 const planeH = read(sitlDir, "SIM_Plane.h");
 const planeCpp = read(sitlDir, "SIM_Plane.cpp");
@@ -137,7 +153,10 @@ const quadFrame = (model) => (QUAD_FRAME.find(([needle]) => model.includes(needl
 const plane = [];
 for (const [id, meta] of Object.entries(PLANE)) {
   const f = info.ArduPlane.frames[id];
-  if (!f) throw new Error(`vehicleinfo.json has no ArduPlane frame ${id}`);
+  if (!f) {
+    console.warn(`left out ${id}: this ArduPilot has no such ArduPlane frame`);
+    continue;
+  }
   // models/plane.parm is the base of every plane; quadplane.parm and the rest belong to the physics.
   const list = files(f.default_params_filename);
   const own = Object.assign({}, ...list.filter((p) => !p.endsWith("models/plane.parm")).map(parm), PLANE_EXTRA[id] ?? {});
@@ -178,8 +197,12 @@ for (const read of ["input.servos[6] > 1700", "filtered_servo_angle(input, 4)", 
 }
 
 // ── JSON model fields ─────────────────────────────────────────────────────────
-/** SIM_Frame.cpp FRAME_VAR keys → SIM_FRM_ parameter and its default. */
+/** SIM_Frame.cpp FRAME_VAR keys → default, and the SIM_FRM_ parameter that holds it. Before 4.8 there is no parameter: SIM_Frame.h has the default. */
 const FRM = {};
+const frameH = read(sitlDir, "SIM_Frame.h");
+for (const m of frameH.slice(frameH.indexOf("struct Model {")).matchAll(/^\s*float (\w+) = ([\d.*]+);/gm)) {
+  FRM[m[1]] ??= { param: null, def: Number(m[2].split("*").reduce((a, b) => a * Number(b), 1).toFixed(6)) };
+}
 for (const m of frameCpp.matchAll(/AP_GROUPINFO\("(\w+)",\s*\d+,\s*Frame,\s*model\.(\w+),\s*([^)]+)\)/g)) FRM[m[2]] = { param: `SIM_FRM_${m[1]}`, def: Number(m[3]) };
 const FRAME_LABEL = {
   mass: ["Mass", "kg"], diagonal_size: ["Motor-to-motor diagonal", "m"], refSpd: ["Reference speed (drag test)", "m/s"],
@@ -190,13 +213,15 @@ const FRAME_LABEL = {
   spin_max: ["Spin max", "0..1"], slew_max: ["Motor slew limit", "%/s"], disc_area: ["Total rotor disc area", "m²"],
   mdrag_coef: ["Momentum drag coefficient", ""], bbdrag_coef: ["Bluff body drag scale", ""],
 };
-const frameVars = [...frameCpp.matchAll(/^\s*FRAME_VAR\((\w+)\),/gm)].map((m) => m[1]);
+/** Left out here: num_motors is in frame_extra below, and nothing in the physics uses refTempC. */
+const NOT_LISTED = ["num_motors", "refTempC"];
+const frameVars = [...frameCpp.matchAll(/^\s*FRAME_VAR\((\w+)\),/gm)].map((m) => m[1]).filter((key) => !NOT_LISTED.includes(key));
 const frame_fields = frameVars.map((key) => {
   const [label, unit] = FRAME_LABEL[key] ?? [key, ""];
   if (!FRAME_LABEL[key]) throw new Error(`No label for frame field ${key}`);
   return { key, label, unit, def: Number.isFinite(FRM[key]?.def) ? FRM[key].def : null, param: FRM[key]?.param ?? null };
 });
-for (const key of ["moment_inertia", "num_motors"]) if (!frameCpp.includes(`"${key}"`)) throw new Error(`SIM_Frame.cpp has no ${key}`);
+for (const key of ["moment_inertia", "num_motors"]) if (!frameCpp.includes(`"${key}"`) && !frameCpp.includes(`FRAME_VAR(${key})`)) throw new Error(`SIM_Frame.cpp has no ${key}`);
 const frame_extra = [
   { key: "moment_inertia", label: "Moment of inertia x, y, z (0 estimates it from mass)", unit: "kg·m²", vector: true },
   { key: "num_motors", label: "Motor count", unit: "" },
@@ -233,13 +258,8 @@ const aero_fields = [...planeCpp.matchAll(/^\s*COFF_FLOAT\((\w+)\),/gm)].map((m)
 });
 aero_fields.push({ key: "CGOffset", label: "Centre of gravity offset x, y, z", unit: "m", vector: true, def: cg });
 
-let commit = "";
-try {
-  commit = execSync("git rev-parse --short=10 HEAD", { cwd: ardupilot }).toString().trim();
-} catch {}
-
 const catalog = {
-  source: `ardupilot ${commit}: Tools/autotest/pysim/vehicleinfo.json, Tools/autotest default_params and models, libraries/SITL. Regenerate with node scripts/gen-sitl-catalog.mjs ../ardupilot`,
+  source: `ardupilot ${commit.slice(0, 10)}: Tools/autotest/pysim/vehicleinfo, Tools/autotest default_params and models, libraries/SITL. Regenerate with node scripts/gen-sitl-catalog.mjs ../ardupilot`,
   base,
   models: [...copter, ...plane],
   plane_options: PLANE_OPTIONS,

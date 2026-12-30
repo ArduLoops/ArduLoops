@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "*"
+      # The simulator has its own build (sitl.yml) and no app release.
+      - "!sitl-*"
   workflow_dispatch:
     inputs:
       tag:
@@ -82,6 +84,7 @@ jobs:
           releaseId: ${{ needs.github-release.outputs.release-id }}
           uploadUpdaterJson: true
           tauriScript: node scripts/with-cargo.mjs tauri
+          releaseAssetNamePattern: "[name]_[version]_linux_[arch][ext]"
           args: --bundles deb,rpm,appimage --config src-tauri/tauri.updater.conf.json
 
   windows:
@@ -109,6 +112,7 @@ jobs:
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           tauriScript: node scripts/with-cargo.mjs tauri
+          releaseAssetNamePattern: "[name]_[version]_win_[arch][setup][ext]"
           args: --bundles nsis,msi --config src-tauri/tauri.updater.conf.json
 
   macos:
@@ -134,12 +138,6 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.target }}
       - run: npm ci
-      # SITL is prebuilt and committed (src-tauri/sitl/macos, scripts/build-sitl-macos.sh); the app bundles it from resources.
-      - name: macOS SITL
-        run: |
-          mkdir -p src-tauri/resources/sitl
-          cp src-tauri/sitl/macos/${{ matrix.target }}/arducopter src-tauri/sitl/macos/${{ matrix.target }}/arduplane src-tauri/resources/sitl/
-          chmod 755 src-tauri/resources/sitl/*
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -147,6 +145,7 @@ jobs:
           releaseId: ${{ needs.github-release.outputs.release-id }}
           uploadUpdaterJson: false
           tauriScript: node scripts/with-cargo.mjs tauri
+          releaseAssetNamePattern: "[name]_[version]_mac_[arch][ext]"
           args: --target ${{ matrix.target }} --bundles dmg --no-sign
 
   # When GitHub has no free macOS machine, it cancels the job after 15 minutes without starting it, and has

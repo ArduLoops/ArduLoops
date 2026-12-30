@@ -1,0 +1,153 @@
+@layer components {
+  /* Controller → Logs → Flights: the score graph on top, the feed of flights and edits under it. */
+  .fh { --good: var(--ok); --fair: var(--amber); --bad: var(--hot); position: relative; min-height: 0; flex: 1; overflow: auto; border-radius: 8px; background: var(--sunk); font-size: 12px; }
+  .fh-dim { color: var(--dim); }
+  .fh-top { padding: 10px 12px 0; background: var(--sunk); border-bottom: 1px solid #161c22; }
+  /* A tall window keeps the graph in view while the feed scrolls. */
+  @media (min-width: 769px) and (min-height: 760px) {
+    .fh-top { position: sticky; top: 0; z-index: 3; }
+    .fh-feed > div { scroll-margin-top: 236px; }
+  }
+  .fh-tiles { display: flex; align-items: stretch; gap: 4px; }
+  .fh-tiles button[role="tab"] { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 84px; margin: 0; padding: 5px 11px 6px; border-radius: 7px; background: transparent; color: var(--dim); font-size: 11px; font-weight: 550; }
+  .fh-tiles button[role="tab"].on { background: var(--cyan-bg); color: var(--ink); box-shadow: none; filter: none; }
+  .fh-tiles b { display: flex; align-items: baseline; gap: 6px; color: var(--ink); font-size: 15px; font-weight: 650; line-height: 1.3; white-space: nowrap; }
+  .fh-tiles b i, .fh-parts b i { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; }
+  .fh i.good { background: var(--good); }
+  .fh i.fair { background: var(--fair); }
+  .fh i.bad { background: var(--bad); }
+  .fh i.none { background: var(--line-bright); }
+  .fh-when { display: flex; flex-direction: column; justify-content: center; margin-left: auto; color: var(--ink-2); font-size: 12px; text-align: right; white-space: nowrap; }
+  .fh-when small { color: var(--dim); font-size: 11px; }
+  .fh-help { align-self: center; flex: none; width: 22px; height: 22px; margin: 0 0 0 8px; padding: 0; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--dim); font-size: 12px; }
+  .fh-how { display: flex; flex-direction: column; gap: 4px; max-width: 74em; padding: 8px 11px 2px; color: var(--ink-2); line-height: 1.45; }
+  .fh-how p { margin: 0; }
+  .fh-how b { color: var(--ink); }
+  /* the tune: one line per axis, over the graph */
+  .fh-rough { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; max-width: 100%; margin: 6px 0 2px; padding: 3px 11px; border-radius: 6px; background: transparent; color: var(--ink); font-size: 12.5px; font-weight: 400; line-height: 1.45; text-align: left; }
+  .fh-rough span::first-letter { text-transform: uppercase; }
+  .fh-rough small { color: var(--dim); font-size: 11.5px; }
+  .fh-rough i { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; box-sizing: border-box; }
+  /* Measured before the loop changed: a ring, as the graph's hollow point. */
+  .fh-rough i.old { background: transparent; border: 2px solid var(--bad); }
+  /* graph */
+  .fh-graph { position: relative; margin-top: 6px; }
+  .fh-graph svg { display: block; }
+  .fh-band.good { fill: color-mix(in srgb, var(--good) 9%, transparent); }
+  .fh-band.fair { fill: color-mix(in srgb, var(--fair) 8%, transparent); }
+  .fh-band.bad { fill: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .fh-axis { fill: var(--dim); font-size: 10.5px; }
+  .fh-axis.day { fill: var(--ink-2); }
+  .fh-line { fill: none; stroke: var(--wool); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .fh-point circle { stroke: var(--sunk); stroke-width: 2; paint-order: stroke; transition: r 0.12s ease; }
+  .fh-point.good { color: var(--good); }
+  .fh-point.fair { color: var(--fair); }
+  .fh-point.bad { color: var(--bad); }
+  .fh-point circle { fill: currentColor; }
+  .fh-point.part circle { fill: var(--sunk); stroke: currentColor; }
+  .fh-point text { fill: var(--ink-2); font-size: 10.5px; font-weight: 550; paint-order: stroke; stroke: var(--sunk); stroke-width: 3px; }
+  .fh-level line { stroke: var(--good); stroke-width: 1; stroke-dasharray: 4 4; opacity: 0.6; }
+  .fh-level text { fill: var(--ink-2); font-size: 10.5px; paint-order: stroke; stroke: var(--sunk); stroke-width: 3px; }
+  .fh-none { fill: var(--line-bright); }
+  .fh-edit line { stroke: var(--violet); stroke-width: 1; opacity: 0.16; }
+  .fh-edit text { fill: var(--violet); font-size: 10px; opacity: 0.75; }
+  .fh-edit.on line { opacity: 0.6; }
+  .fh-edit.on text { opacity: 1; }
+  .fh-hit { position: absolute; top: 0; bottom: 0; margin: 0; padding: 0; border-radius: 6px; background: transparent; }
+  .fh-hit.on { background: #ffffff07; box-shadow: none; filter: none; }
+  .fh-hit:focus-visible { outline: 1px solid var(--cyan); outline-offset: -1px; }
+  .fh-tip { position: absolute; top: 100%; z-index: 5; display: flex; flex-direction: column; gap: 3px; width: 260px; box-sizing: border-box; padding: 8px 11px; border-radius: 8px; background: #1b2129; border: 1px solid var(--line); box-shadow: 0 8px 24px #0008; line-height: 1.4; pointer-events: none; }
+  /* A tap opens the flight itself. */
+  @media (hover: none) {
+    .fh-tip { display: none; }
+  }
+  .fh-edits { color: var(--dim); }
+  .fh-edits b { color: var(--violet); font-weight: 400; }
+  .fh-edits em { color: var(--ink-2); font-style: normal; }
+  /* feed: one rail under the faces, flights on it and edits between them */
+  .fh-mixed { margin: 0; padding: 10px 14px 0; color: var(--dim); }
+  .fh-feed { position: relative; padding: 8px 6px 0; }
+  .fh-feed > div { position: relative; }
+  .fh-feed > div:not(:last-child)::before { content: ""; position: absolute; left: 27px; top: 34px; bottom: -14px; width: 2px; background: var(--line-soft); }
+  .fh-item { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 9px; }
+  .fh-item.on, .fh-item.open { background: #11161c; }
+  .fh-row { display: flex; align-items: center; gap: 13px; min-width: 0; margin: 0; padding: 8px; background: transparent; color: var(--ink); font-size: 12px; font-weight: 400; text-align: left; }
+  .fh-item .log-kebab { margin-right: 8px; opacity: 0; }
+  .fh-item:hover .log-kebab, .fh-item:focus-within .log-kebab, .fh-item.open .log-kebab { opacity: 1; }
+  .fh-face { flex: none; border-radius: 50%; background: var(--sunk); }
+  .fh-face.good { color: var(--good); }
+  .fh-face.fair { color: var(--fair); }
+  .fh-face.bad { color: var(--bad); }
+  .fh-face.none { color: var(--line-bright); }
+  .fh-face .head { fill: color-mix(in srgb, currentColor 12%, transparent); stroke: currentColor; stroke-width: 2; }
+  .fh-face.none .head { fill: none; stroke-dasharray: 3 4; }
+  .fh-face .eye { fill: currentColor; }
+  .fh-face .mouth { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+  .fh-mark { color: var(--ink); font-weight: 600; white-space: nowrap; }
+  .fh-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .fh-title { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; color: var(--dim); }
+  .fh-title b { color: var(--ink); font-size: 13px; font-weight: 600; }
+  .fh-star { color: var(--amber); }
+  .fh-tag { color: var(--ink-2); background: var(--line-soft); }
+  .fh-best { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
+  .fh-story { color: var(--ink-2); line-height: 1.4; }
+  .fh-note { color: #e3d6b4; }
+  .fh-note::before { content: "✎ "; color: var(--faint); }
+  .fh-editor { grid-column: 1 / -1; padding: 0 12px 8px 61px; }
+  .fh-edit-node { position: relative; padding: 1px 8px 1px 53px; }
+  .fh-edit-node::before { content: ""; position: absolute; left: 25px; top: 10px; width: 6px; height: 6px; border-radius: 50%; background: var(--violet); box-shadow: 0 0 0 3px var(--sunk); }
+  .fh-edit-node > button { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; margin: 0; padding: 3px 8px; border-radius: 6px; background: transparent; color: var(--dim); font-size: 11.5px; font-weight: 400; line-height: 1.4; text-align: left; }
+  .fh-edit-node > button:disabled { opacity: 1; cursor: default; }
+  .fh-edit-node i { font-style: normal; }
+  .fh-params { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 28px; padding: 4px 8px 10px; font-size: 11px; }
+  .fh-params > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .fh-params > div > div { display: flex; justify-content: space-between; gap: 14px; color: var(--ink-2); font-family: "Cascadia Mono", Consolas, monospace; }
+  .fh-params > div > div span:last-child { color: var(--dim); white-space: nowrap; }
+  .fh-params b { color: var(--ink); font-size: 11px; }
+  /* one flight opened */
+  .fh-details { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px 61px; }
+  .fh-parts { display: flex; flex-direction: column; gap: 5px; }
+  .fh-parts > div { display: grid; grid-template-columns: 6.5em 6em minmax(0, 1fr); align-items: center; gap: 10px; }
+  .fh-parts b { display: flex; align-items: baseline; gap: 7px; font-weight: 600; }
+  .fh-parts small { color: var(--dim); font-size: 11.5px; }
+  .fh-parts .none { color: var(--dim); }
+  /* Beside the score, not in it. */
+  .fh-parts .fh-response { margin-top: 2px; padding-top: 7px; border-top: 1px solid var(--line-soft); }
+  .fh-parts .fh-response small { color: var(--ink-2); }
+  .fh-found { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; color: var(--ink-2); line-height: 1.45; }
+  .fh-found li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-left: 10px; border-left: 2px solid var(--line-strong); }
+  .fh-found li.critical { border-color: var(--bad); }
+  .fh-found li.warning { border-color: var(--fair); }
+  .fh-found span { color: var(--dim); }
+  .fh-details p { margin: 0; }
+  .fh-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .fh-acts .fh-dim { margin-left: 6px; font-size: 11px; }
+  .fh-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 14px 14px; color: var(--dim); }
+  .fh-empty { margin: 0; padding: 28px 16px; color: var(--dim); font-size: 12px; text-align: center; line-height: 1.6; }
+  @container (max-width: 960px) {
+    .fh-when { font-size: 11px; }
+    .fh-tiles button[role="tab"] { min-width: 0; }
+  }
+  @container (max-width: 640px) {
+    .fh-top { padding: 8px 8px 0; }
+    .fh-tiles { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; padding-top: 22px; }
+    .fh-tiles button[role="tab"] { padding: 5px 5px; font-size: 10.5px; text-align: left; }
+    .fh-tiles button[role="tab"] span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* A dot beside the word does not fit: the zone is a line under it. */
+    .fh-tiles b { flex-direction: column; align-items: stretch; gap: 3px; width: 100%; font-size: 11px; }
+    .fh-tiles button[role="tab"] b span { overflow: visible; }
+    .fh-tiles b i { order: 1; align-self: stretch; width: auto; height: 3px; border-radius: 2px; }
+    .fh-when { position: absolute; left: 6px; top: 0; flex-direction: row; gap: 6px; }
+    .fh-help { position: absolute; right: 2px; top: -4px; }
+    .fh-rough { padding: 3px 8px; }
+    .fh-item .log-kebab { width: 32px; height: 32px; margin-right: 2px; opacity: 1; }
+    .fh-details, .fh-editor { padding-left: 12px; }
+    .fh-parts > div { grid-template-columns: 6.5em minmax(0, 1fr); }
+    .fh-parts small { grid-column: 1 / -1; margin-top: -4px; }
+    .fh-edit-node { padding-left: 45px; }
+  }
+  button:where(.fh-row, .fh-edit-node > button):hover { background: transparent; }
+  button:where(.fh-hit):hover { background: #ffffff07; }
+  button:where(.fh-row, .fh-hit, .fh-edit-node > button, .fh-tiles > button, .fh-rough):hover { box-shadow: none; filter: none; border-color: transparent; }
+  button:where(.fh-tiles > button, .fh-help, .fh-rough):hover { background: #1a222c; }
+}

@@ -21,6 +21,9 @@ include!("spectrum.rs");
 // DataFlash decode, names, and summaries.
 include!("parse.rs");
 
+// The sentences of the findings, in the app's phrase catalog.
+include!("say.rs");
+
 // World Magnetic Model (WMM) lookup.
 include!("wmm.rs");
 
@@ -33,11 +36,23 @@ include!("filter_review.rs");
 // Hardware report and flight safety audit.
 include!("audit.rs");
 
+// Loss of control, and what comes after it.
+include!("control.rs");
+
+// What the firmware itself reported, and the known bugs of its release.
+include!("reports.rs");
+
 // Motor balance and thrust loss diagnostics.
 include!("motors.rs");
 
 // PIDReview stability margins and rate tuning.
 include!("pid_review.rs");
+
+// The gains PIDReview proposes, and the oscillation it looks for.
+include!("pid_advice.rs");
+
+// Flight score: the measures of the scan and their 0..100.
+include!("score.rs");
 
 // Logs table: per-file scan, changes, delete to the Recycle Bin.
 include!("scan.rs");

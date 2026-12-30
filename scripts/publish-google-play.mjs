@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Uploads a signed Android App Bundle (.aab) to Google Play via the Android Publisher REST API v3.
 //
-//   node scripts/publish-google-play.mjs --aab dist-apk/ArduLoops_2.8.0_aarch64.aab [--version 2.8.0] [--track auto] [--dry-run]
+//   node scripts/publish-google-play.mjs --aab dist-apk/ArduLoops_2.8.0_android_aarch64.aab [--version 2.8.0] [--track auto] [--dry-run]
 //
 // Needs GOOGLE_PLAY_SERVICE_ACCOUNT_JSON in the environment. With --track auto (the default), it
 // targets "production" once unlocked on the account, or falls back to "alpha" (Closed testing).

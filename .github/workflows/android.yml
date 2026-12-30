@@ -50,11 +50,12 @@ jobs:
           sed -i 's/usesCleartextTraffic"\] = "false"/usesCleartextTraffic"] = "true"/' "$gradle"
           grep -q 'usesCleartextTraffic"\] = "false"' "$gradle" && exit 1
           grep -q 'usesCleartextTraffic"\] = "true"' "$gradle"
-          # SITL: the arducopter and arduplane programs, prebuilt and committed (scripts/build-sitl-android.sh).
+          # SITL: the arducopter and arduplane programs of the simulator release (src-tauri/sitl/sitl.json).
           # Android starts a program only from the app's native library folder, and only when the
           # libraries are extracted there at install, so they ship as lib*.so with legacy packaging.
+          node scripts/fetch-sitl.mjs android-arm64
           mkdir -p src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a
-          cp src-tauri/sitl/android/arm64-v8a/*.so src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/
+          cp src-tauri/resources/sitl-android/*.so src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/
           printf '\nandroid { packaging { jniLibs { useLegacyPackaging = true } } }\n' >> "$gradle"
       - name: Version
         # The version lives in Cargo.toml only. Desktop builds read it from there; the Android build does
@@ -90,7 +91,7 @@ jobs:
           unsigned=$(find src-tauri/gen/android -name '*.apk' -print -quit)
           aligned="$RUNNER_TEMP/arduloops-aligned.apk"
           "$bt/zipalign" -f -p 4 "$unsigned" "$aligned"
-          out="dist-apk/ArduLoops_${APP_VERSION}_aarch64.apk"
+          out="dist-apk/ArduLoops_${APP_VERSION}_android_aarch64.apk"
           "$bt/apksigner" sign \
             --ks "$old_ks" --ks-pass env:ANDROID_OLD_KEYSTORE_PASSWORD --key-pass env:ANDROID_OLD_KEYSTORE_PASSWORD \
             --next-signer \
@@ -110,7 +111,7 @@ jobs:
           echo "$badging"
           echo "$badging" | grep -q "versionCode='$APP_VERSION_CODE' versionName='$APP_VERSION'" || { echo "APK version is not $APP_VERSION ($APP_VERSION_CODE)"; exit 1; }
           unsigned_aab=$(find src-tauri/gen/android -name '*.aab' -print -quit)
-          out_aab="dist-apk/ArduLoops_${APP_VERSION}_aarch64.aab"
+          out_aab="dist-apk/ArduLoops_${APP_VERSION}_android_aarch64.aab"
           cp "$unsigned_aab" "$out_aab"
           jarsigner -sigalg SHA256withRSA -digestalg SHA-256 \
             -keystore "$new_ks" \
@@ -135,4 +136,4 @@ jobs:
         if: inputs.tag != '' || github.event_name == 'workflow_dispatch'
         env:
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-        run: node scripts/publish-google-play.mjs --aab "dist-apk/ArduLoops_${APP_VERSION}_aarch64.aab" --version "$APP_VERSION" --version-code "$APP_VERSION_CODE"
+        run: node scripts/publish-google-play.mjs --aab "dist-apk/ArduLoops_${APP_VERSION}_android_aarch64.aab" --version "$APP_VERSION" --version-code "$APP_VERSION_CODE"

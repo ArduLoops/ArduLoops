@@ -15,6 +15,8 @@ const FRAME_GROUPS: [string, string[]][] = [
   ["Drag and inertia", ["refSpd", "refAngle", "disc_area", "mdrag_coef", "bbdrag_coef", "moment_inertia"]],
 ];
 const FRAME_TOP = ["mass", "diagonal_size"];
+/** ArduPilot 4.8 and later keep the frame values in SIM_FRM_ parameters too. */
+const FRAME_PARAMS = FRAME_FIELDS.some((f) => f.param);
 /** Plane coefficients by the force or moment they make. A key that matches none goes to the last group. */
 const AERO_GROUPS: [string, (key: string) => boolean][] = [
   ["Wing and lift", (k) => ["s", "b", "c", "mcoeff", "oswald", "alpha_stall"].includes(k) || k.startsWith("c_lift")],
@@ -227,7 +229,7 @@ function FramePanel({
       {grouped.map(([title, fields]) => (
         <FieldGroup key={title} title={t(title)} fields={fields} file={file} disabled={disabled} setKey={setKey} />
       ))}
-      {file && Object.keys(file).length ? (
+      {FRAME_PARAMS && file && Object.keys(file).length ? (
         <p className="sim-note">{t("A frame value becomes the default of its SIM_FRM_ parameter; a stored SIM_FRM_ value wins. Wipe applies it.")}</p>
       ) : null}
     </div>

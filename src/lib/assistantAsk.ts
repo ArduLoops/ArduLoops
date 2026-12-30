@@ -47,10 +47,10 @@ export function takeFocusRequest(): boolean {
   return wanted;
 }
 
-/** `log` attaches a stored log to the new chat (an id from /ai/logs, or cloud:{hash}). `draft` is put in the composer, not sent. */
-export function openAssistant(starters: Starter[] = [], log = "", draft = ""): void {
+/** `log` attaches a stored log to the new chat (an id from /ai/logs, or cloud:{hash}). `draft` is put in the composer, not sent; `id` names its button (its English label). */
+export function openAssistant(starters: Starter[] = [], log = "", draft = "", id?: string): void {
   focusWanted = true;
-  dispatchAsk({ text: draft, starters, log });
+  dispatchAsk({ text: draft, id, starters, log });
 }
 
 /** Opens the assistant on one stored conversation, e.g. a chat of a board opened from the database. */

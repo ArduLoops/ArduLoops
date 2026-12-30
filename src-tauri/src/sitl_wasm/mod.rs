@@ -1,4 +1,4 @@
-//! ArduPilot SITL built as WebAssembly (`public/sitl`, `scripts/build-sitl-wasm.sh`).
+//! ArduPilot SITL built as WebAssembly (`public/sitl`, `scripts/build-sitl.sh wasm`).
 //!
 //! A local HTTP server on 127.0.0.1 serves the SITL page with cross-origin isolation headers
 //! (the WASM build needs SharedArrayBuffer). A WebView loads the page, and its worker sends
@@ -35,7 +35,7 @@ const UDP_PEER: &str = "127.0.0.1:14550";
 /// Time for the WebView to load the page and the firmware to send its first bytes.
 pub const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Platforms with a native SITL build (downloaded, in the macOS bundle, or in the Android APK).
+/// Platforms with a native SITL build in the app (`crate::sitl`).
 /// The Android WebView gives no SharedArrayBuffer, so the WebAssembly build cannot run there.
 pub const NATIVE: bool = cfg!(any(
     windows,

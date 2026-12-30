@@ -22,6 +22,7 @@ fn frame_of(mavtype: MavType) -> String {
         | MavType::MAV_TYPE_HEXAROTOR
         | MavType::MAV_TYPE_OCTOROTOR
         | MavType::MAV_TYPE_TRICOPTER
+        | MavType::MAV_TYPE_DECAROTOR
         | MavType::MAV_TYPE_DODECAROTOR => "copter".into(),
         MavType::MAV_TYPE_FIXED_WING
         | MavType::MAV_TYPE_FLAPPING_WING

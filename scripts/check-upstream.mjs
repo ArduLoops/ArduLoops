@@ -8,6 +8,11 @@
  *
  * Updating baseline records in this file marks a completed synchronization!
  *
+ * `knownIssues` of a component holds the errors found in the upstream itself, each checked against ArduPilot's source,
+ * so that a later synchronization does not bring them in. Remove one when the upstream has fixed it.
+ * `onNextStable` holds what the pinned development tree changed and no stable release has yet: it goes to
+ * skills/legacy.md with that release.
+ *
  * It also compares OFFLINE_VERSION in src-tauri/src/research.rs, the release the parameter and source lookups
  * fall back to without a network, with the latest stable Copter release; `--write-stable` sets it to that release.
  */
@@ -15,46 +20,75 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+const SITL = JSON.parse(readFileSync(new URL('../src-tauri/sitl/sitl.json', import.meta.url), 'utf8'));
+
 export const PINNED_UPSTREAMS = {
   ardupilot: {
     name: 'ArduPilot Core',
     repo: 'ArduPilot/ardupilot',
     branch: 'master',
-    commit: '5e0714da7e4412cfc6b2333963697df169b90634',
-    shortCommit: '5e0714da7e',
-    tag: 'ArduPilot-4.6.0-beta1',
-    date: '2026-12-11',
+    commit: 'c48f309951ac40de8e596585094d78eda64bd524',
+    shortCommit: 'c48f309951',
+    date: '2026-12-29',
     localPath: 'src-tauri/src/dflog/',
-    description: 'DataFlash binary formats, SITL models, parameter definitions',
+    description: 'DataFlash binary formats, parameter definitions',
     // Generated from this tree: run after moving the pin, then review the diff.
     regenerate: [
       'node scripts/gen-motor-frames.mjs ../ardupilot  # src/lib/motorFrameData.ts from AP_MotorsMatrix.cpp',
-      'node scripts/gen-sitl-catalog.mjs ../ardupilot  # src/lib/sitlCatalog.json from SIM_Frame, SIM_Plane and SIM_QuadPlane',
       'node scripts/gen-board-catalog.mjs ../ardupilot  # src-tauri/resources/board-catalog.json from the hwdef files',
+      'node scripts/gen-servo-functions.mjs ../ardupilot  # src/lib/servoFunctionData.ts from SRV_Channel',
+      'node scripts/gen-mcu-memory.mjs ../ardupilot  # src/lib/mcuMemory.json from the ChibiOS RAM maps',
     ],
     // Checked by hand in the diff between the pin and the new commit.
     review: [
       'skills/legacy.md: parameter conversions and renames (git diff <pin>..<new> -G "PARAMETER_CONVERSION|convert_centi_parameter|convert_parameter_width|AP_GROUPINFO|SCALAR\\("), then the release notes and the diff by hand for behavior that changed; what belongs there is in .cursor/rules/instruction-maintainer.mdc',
+      'src/lib/sensorIds.ts: DEVTYPE_ of AP_Compass_Backend.h, AP_InertialSensor_Backend.h and AP_Baro_Backend.h, and DriverType of AP_Compass.h',
+      'src-tauri/src/dflog/reports.rs: LogErrorSubsystem (AP_Logger.h) and ModeReason (AP_Vehicle/ModeReason.h)',
+    ],
+    onNextStable: [
+      'INS_ENABLE_MASK: on a board whose hwdef numbers its IMUs (INSTANCE), bit N is IMU N; the other probes take the bits after those. Before, each probe attempt took a bit, so a saved mask can now mean another IMU (de0d81e797, AP_InertialSensor.cpp).',
+      'Plane FBWA taildragger takeoff: starts when the switch goes high, ends by itself with the tail hold, and needs the switch low before it starts again. Before, it was on for as long as the channel was high (22630f3cd7, cdda6e222b, mode_fbwa.cpp).',
+      'COMMAND_INT with a frame the command does not take is answered with MAV_RESULT_COMMAND_UNSUPPORTED_MAV_FRAME and no longer with DENIED (0f3d53c646, GCS_Common.cpp).',
+      'Board target Lectron-Pi5-H7 is Lectron-Pi5-Pro.',
     ],
   },
-  sitl_wasm: {
-    name: 'ArduPilot WASM SITL',
+  sitl: {
+    name: 'ArduPilot stable release: the simulator in the app',
     repo: 'ArduPilot/ardupilot',
-    branch: 'master',
-    commit: '5e0714da7e4412cfc6b2333963697df169b90634',
-    shortCommit: '5e0714da7e',
-    date: '2026-12-11',
-    localPath: 'public/sitl/',
-    description: 'arducopter and arduplane built with --board wasm (scripts/build-sitl-wasm.sh)',
+    // The moving tag of the latest stable Copter release.
+    ref: 'ArduCopter-stable',
+    // The release is in this file, which the simulator build, the app builds and gen-sitl-catalog.mjs read too.
+    commit: SITL.commit,
+    shortCommit: SITL.commit.slice(0, 10),
+    tag: `Copter-${SITL.release}`,
+    date: SITL.date,
+    localPath: 'src-tauri/sitl/sitl.json',
+    description: 'arducopter and arduplane for every platform and as WebAssembly (.github/workflows/sitl.yml), and the physics models they offer',
+    regenerate: [
+      'src-tauri/sitl/sitl.json: release, commit and date of the new Copter tag (Plane has the same commit), tag sitl-<release>, sha256 {}; push that tag: GitHub builds every platform',
+      'node scripts/fetch-sitl.mjs --pin && node scripts/fetch-sitl.mjs',
+      'node scripts/gen-sitl-catalog.mjs ../ardupilot  # src/lib/sitlCatalog.json from SIM_Frame, SIM_Plane and SIM_QuadPlane of that release',
+    ],
+    review: [
+      'start every model of the catalog, fly a copter and a plane, native and WASM, once with the parameters an older simulator left',
+      'src-tauri/sitl/wasm-4.7.patch: git apply --check on a 4.7 release; from 4.8 on ArduPilot has the wasm board, so delete it',
+    ],
   },
   webtools: {
     name: 'ArduPilot WebTools',
     repo: 'ArduPilot/WebTools',
     branch: 'main',
-    commit: '6a1e594e0d26f7905c6dcdbdbb68e4f529c58e49',
-    shortCommit: '6a1e594e0d',
-    date: '2026-12-07',
+    commit: '3e58f09a3bb01bae2160f170f41a16a75239057c',
+    shortCommit: '3e58f09a3b',
+    date: '2026-12-19',
     description: 'In-browser diagnostic & tuning tools rewritten in native Rust',
+    knownIssues: [
+      'FilterReview, FilterTool, AnalyticTune: the quality factor of the harmonic notch is calculated again at the tracked frequency. The firmware calculates it once, from INS_HNTCH_FREQ and INS_HNTCH_BW (NotchFilter::calculate_A_and_Q), so the drawn notch is too narrow above that frequency and its delay too small. Reported: https://github.com/ArduPilot/WebTools/pull/413',
+      'FilterReview: with INS_HNTCH_OPTS bit 5 the notch still fades out below its minimum frequency. The firmware does not fade it then.',
+      'FilterReview: a notch is dropped from 0.5 of the sample rate on. The firmware stops at 0.48 (HARMONIC_NYQUIST_CUTOFF).',
+      'LogFinder: arming checks count as off when ARMING_SKIPCHK > 0. The value that skips all of them is -1, and a log with it is not marked. Reported: https://github.com/ArduPilot/WebTools/pull/414',
+      'Libraries/DecodeDevID.js: no names for the compasses 0x1A (AF9838) and 0x1B (AK09940A), the IMUs 0x18 (LSM9DS1) and 0x40 to 0x44 (ADIS16607, SCH16T, LSM6DSV32X, LSM6DSK320X, ICM-56686) and the airspeed type 0x0C (scripting). The current RM3100 (0x11) is shown as RM3100_OLD, and the MMC5983 (0x13) as MMC5883. Reported: https://github.com/ArduPilot/WebTools/pull/414 and, with the names from devid.json, https://github.com/ArduPilot/WebTools/pull/415',
+    ],
     submodules: [
       {
         name: 'MAGFit',
@@ -94,30 +128,38 @@ export const PINNED_UPSTREAMS = {
     name: 'Mission Planner',
     repo: 'ArduPilot/MissionPlanner',
     branch: 'master',
-    commit: 'c84e16f00c',
-    shortCommit: 'c84e16f00c',
-    date: '2026-12-12',
+    commit: '3cf4b999895246ed68089062aeca2c7e2178355d',
+    shortCommit: '3cf4b99989',
+    date: '2026-12-28',
     description: 'Parameter documentation XML and metadata',
   },
   flightmd: {
     name: 'FlightMD Diagnostic Rules',
     repo: 'Praddyx15/FlightMD',
     branch: 'main',
-    commit: '50a1eba9182f7fba7bce65b0368bbe1861c9aca2',
-    shortCommit: '50a1eba918',
-    date: '2026-12-12',
+    commit: '50a517e1fc9701bf0dcef46d519e877fc10c268e',
+    shortCommit: '50a517e1fc',
+    date: '2026-12-22',
     rustModule: 'src-tauri/src/dflog/audit.rs',
     description: 'Reference deterministic rule-based health scoring and diagnostics',
+    knownIssues: [
+      'analysers/parameters.py: arming checks count as off only for ARMING_CHECK = 0. From 4.7 the parameter is ARMING_SKIPCHK, and -1 skips all of them.',
+    ],
   },
   ardupilot_mcp: {
     name: 'ArduPilot MCP Diagnostics',
     repo: 'furkanisikay/ardupilot-mcp',
     branch: 'main',
-    commit: '94a4d50372e89133487574bd3f4e540048ace483',
-    shortCommit: '94a4d50372',
-    date: '2026-12-01',
+    commit: 'ab2db0ea976b472420b7e05a20f89b7eabc7ef37',
+    shortCommit: 'ab2db0ea97',
+    date: '2026-12-24',
     rustModule: 'src-tauri/src/dflog/audit.rs',
     description: 'Deterministic diagnostic engine with threshold mapping for ArduPilot logs',
+    // AGPL-3.0: take a rule from ArduPilot's own source and write it here. Do not copy code or data tables.
+    knownIssues: [
+      'checks/attitude.py: the attitude error is the hypotenuse of the roll and pitch differences. ArduPilot takes the angle between the two thrust directions (AC_AttitudeControl::thrust_vector_rotation_angles); near 90 degrees of pitch the two disagree.',
+      'checks/known_bugs.py: the 71.6 minute bug of bidirectional DShot counts as fixed in Copter 4.3.6. The release notes of 4.4.0 name a more complete fix for H7 boards.',
+    ],
   },
   wmm: {
     name: 'World Magnetic Model',
@@ -129,10 +171,10 @@ export const PINNED_UPSTREAMS = {
   },
 };
 
-async function fetchLatestCommit(repo, path = null) {
-  const url = path
-    ? `https://api.github.com/repos/${repo}/commits?path=${encodeURIComponent(path)}&per_page=3`
-    : `https://api.github.com/repos/${repo}/commits?per_page=3`;
+/** The newest commits of a repository: of its default branch, of `path` there, or of the branch or tag `ref`. */
+async function fetchLatestCommit(repo, { path = '', ref = '' } = {}) {
+  const query = new URLSearchParams({ per_page: '3', ...(path && { path }), ...(ref && { sha: ref }) });
+  const url = `https://api.github.com/repos/${repo}/commits?${query}`;
 
   try {
     const res = await fetch(url, {
@@ -206,7 +248,7 @@ async function runCheck() {
   // Dynamically iterate over all components in PINNED_UPSTREAMS
   for (const [key, comp] of Object.entries(PINNED_UPSTREAMS)) {
     if (comp.repo) {
-      const latest = await fetchLatestCommit(comp.repo);
+      const latest = await fetchLatestCommit(comp.repo, { ref: comp.ref });
       const isSync = latest ? latest.shortSha === comp.shortCommit : null;
       const status = latest ? (isSync ? 'IN_SYNC' : 'NEW_COMMITS_AVAILABLE') : 'OFFLINE';
 
@@ -214,6 +256,7 @@ async function runCheck() {
         key,
         name: comp.name,
         repo: comp.repo,
+        ref: comp.ref || null,
         pinned: {
           commit: comp.shortCommit,
           tag: comp.tag || null,
@@ -223,12 +266,14 @@ async function runCheck() {
         status,
         regenerate: comp.regenerate || [],
         review: comp.review || [],
+        knownIssues: comp.knownIssues || [],
+        onNextStable: comp.onNextStable || [],
       };
 
       if (Array.isArray(comp.submodules) && comp.submodules.length > 0) {
         entry.submodules = [];
         for (const sub of comp.submodules) {
-          const subLatest = await fetchLatestCommit(comp.repo, sub.subpath);
+          const subLatest = await fetchLatestCommit(comp.repo, { path: sub.subpath });
           const subStatus = subLatest
             ? (subLatest.shortSha === sub.commit ? 'IN_SYNC' : 'NEW_COMMITS_AVAILABLE')
             : 'OFFLINE';
@@ -285,7 +330,7 @@ async function runCheck() {
 
     if (comp.upstream) {
       const icon = comp.pinned.commit === comp.upstream.commit ? '[OK]' : '[UPDATE AVAILABLE]';
-      console.log(`  Upstream HEAD   : ${comp.upstream.commit} (${comp.upstream.date}) ${icon}`);
+      console.log(`  ${comp.ref ? 'Latest stable  ' : 'Upstream HEAD  '} : ${comp.upstream.commit} (${comp.upstream.date}) ${icon}`);
       if (comp.upstream.latestMessage) {
         console.log(`  Latest commit   : "${comp.upstream.latestMessage}"`);
       }
@@ -305,6 +350,8 @@ async function runCheck() {
     }
     for (const cmd of comp.regenerate || []) console.log(`  After update    : ${cmd}`);
     for (const item of comp.review || []) console.log(`  Review in diff  : ${item}`);
+    for (const item of comp.onNextStable || []) console.log(`  On next stable  : ${item}`);
+    for (const item of comp.knownIssues || []) console.log(`  Upstream error  : ${item}`);
     console.log('');
   }
 

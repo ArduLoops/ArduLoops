@@ -2,6 +2,7 @@ import "./WhatsNew.css";
 import { Fragment, useState, type ReactNode } from "react";
 import { useT } from "../i18n/i18n";
 import { FloatWindow } from "./FloatWindow";
+import { SupportNote } from "./SupportNote";
 
 /**
  * "What's new" after an update: the release post in release/news/ (see release-notes.mdc), once per
@@ -106,6 +107,7 @@ export function WhatsNew(): ReactNode {
           </ul>
         </div>
       </div>
+      <SupportNote />
     </FloatWindow>
   );
 }

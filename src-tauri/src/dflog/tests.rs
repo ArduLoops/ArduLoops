@@ -1380,12 +1380,12 @@ mod tests {
         let bytes = sitl_log(&which);
         let res = match which.as_str() {
             "motors" => motor_balance_bytes(&bytes, None, None),
-            "notch" | "notch_off" => filter_review_bytes(&bytes, None, None, None),
+            "notch" | "notch_off" => filter_review_bytes(&bytes, None, None),
             "magfit" => magfit_bytes(&bytes, 1, "iron", "none", true, None, None, None, None),
             "pid" | "plane_pid" | "sysid" => json!(["roll", "pitch", "yaw"].map(|a| pid_review_bytes(&bytes, Some(a), None, None))),
             "healthy" => json!({
                 "audit": audit_bytes(&bytes),
-                "filter": filter_review_bytes(&bytes, None, None, None),
+                "filter": filter_review_bytes(&bytes, None, None),
                 "motors": motor_balance_bytes(&bytes, None, None),
             }),
             _ => audit_bytes(&bytes),
@@ -1444,12 +1444,56 @@ mod tests {
     }
 
     #[test]
+    fn the_throttle_of_a_plane_is_in_percent() {
+        let read = |labels: &str, value: f64| {
+            let mut log = Vec::new();
+            push_fmt(&mut log, 12, "CTUN", "Qff", labels);
+            push_row(&mut log, 12, "Qff", &[1.0, 0.0, value]);
+            let mut out = None;
+            walk_only(&log, &parse_formats(&log), &["CTUN"], |fmt, _, values| out = throttle_out(fmt, values), &mut false);
+            out.unwrap()
+        };
+        assert_eq!(read("TimeUS,NavRoll,ThO", 75.0), 0.75);
+        assert_eq!(read("TimeUS,ThI,ThO", 0.5), 0.5);
+    }
+
+    #[test]
+    fn motor_balance_takes_motors_9_to_12_by_their_own_functions() {
+        // A 12-motor frame as ArduPilot numbers it: 33..40 for motors 1..8 and 82..85 for 9..12. Output 13 is a tilt
+        // servo (41), which is not a motor. Motor 12, on output 12, works harder.
+        let mut log = Vec::new();
+        push_fmt(&mut log, 11, "PARM", "QNf", "TimeUS,Name,Value");
+        let columns: Vec<String> = (1..=14).map(|i| format!("C{i}")).collect();
+        push_fmt(&mut log, 12, "RCOU", "QHHHHHHHHHHHHHH", &format!("TimeUS,{}", columns.join(",")));
+        for (output, function) in (1..=8).zip(33..).chain((9..=12).zip(82..)).chain([(13, 41)]) {
+            log.extend_from_slice(&[HEAD1, HEAD2, 11]);
+            log.extend_from_slice(&0u64.to_le_bytes());
+            let mut name = [0u8; 16];
+            let text = format!("SERVO{output}_FUNCTION");
+            name[..text.len()].copy_from_slice(text.as_bytes());
+            log.extend_from_slice(&name);
+            log.extend_from_slice(&(function as f32).to_le_bytes());
+        }
+        for i in 0..100u64 {
+            let mut row = vec![(i * 100_000) as f64];
+            row.extend([1500.0; 11]);
+            row.extend([1700.0, 1100.0, 0.0]);
+            push_row(&mut log, 12, "QHHHHHHHHHHHHHH", &row);
+        }
+        let res = motor_balance_bytes(&log, None, None);
+        assert_eq!(res["ok"], json!(true), "{res}");
+        let motors: Vec<(u64, u64)> = res["motors"].as_array().unwrap().iter().map(|m| (m["motor"].as_u64().unwrap(), m["channel"].as_u64().unwrap())).collect();
+        assert_eq!(motors, (1..=12).map(|i| (i, i)).collect::<Vec<_>>(), "{res}");
+        assert_eq!(res["motors"][11]["avg_pwm"], json!(1700.0), "{res}");
+    }
+
+    #[test]
     fn sitl_filter_review_proposes_a_notch_that_takes_delay_off() {
         // Motor noise near 85 Hz and its second harmonic, the notch off, the gyro low-pass at 20 Hz.
         // The ESC notch follows the motors' average in each batch: with all motors alike it needs no
         // Multi-Source, and the proposal leaves no more noise with less delay than the low-pass alone.
         // It also sets REF, or the notch would not follow the motors at all.
-        let res = filter_review_bytes(&sitl_log("notch_off"), None, None, None);
+        let res = filter_review_bytes(&sitl_log("notch_off"), None, None);
         assert_eq!(res["ok"], json!(true), "{res}");
         let proposed = &res["proposed_params"];
         assert_eq!(proposed["INS_HNTCH_ENABLE"], json!(1.0), "{proposed}");
@@ -1459,6 +1503,8 @@ mod tests {
         // An ESC notch tracks only with REF 1; REF 0 (the default) leaves it at FREQ.
         assert_eq!(proposed["INS_HNTCH_MODE"], json!(3.0), "{proposed}");
         assert_eq!(proposed["INS_HNTCH_REF"], json!(1.0), "{proposed}");
+        // FREQ is the lowest frequency of a tracking notch: well under the line, which dips with the throttle.
+        assert!((38.0..=46.0).contains(&proposed["INS_HNTCH_FREQ"].as_f64().unwrap()), "{proposed}");
         assert!(proposed["INS_GYRO_FILTER"].as_f64().unwrap() > 20.0, "{proposed}");
         let sim = &res["simulation"];
         assert!(sim["proposed_phase_delay_ms"].as_f64().unwrap() < sim["current_phase_delay_ms"].as_f64().unwrap(), "{sim}");
@@ -1468,7 +1514,7 @@ mod tests {
     #[test]
     fn sitl_filter_review_moves_a_misplaced_throttle_notch() {
         // Motor noise near 155 Hz at hover; the throttle notch is set at 60 Hz with REF 0.3.
-        let res = filter_review_bytes(&sitl_log("notch"), None, None, None);
+        let res = filter_review_bytes(&sitl_log("notch"), None, None);
         assert_eq!(res["ok"], json!(true), "{res}");
         let peak = res["primary_peak_hz"].as_f64().unwrap();
         assert!((130.0..=185.0).contains(&peak), "{peak}");
@@ -1488,7 +1534,7 @@ mod tests {
     #[test]
     fn sitl_filter_review_reads_raw_imu_like_webtools() {
         // The notch flight with GYR instead of the gyro batch: primary gyro before and after the filters.
-        let res = filter_review_bytes(&sitl_log("notch_raw"), None, None, None);
+        let res = filter_review_bytes(&sitl_log("notch_raw"), None, None);
         assert_eq!(res["ok"], json!(true), "{res}");
         let source = res["source"].as_str().unwrap();
         assert!(source.starts_with("raw IMU GYR (INS_RAW_LOG_OPT 9), the gyro before and after the filters"), "{source}");
@@ -1560,11 +1606,11 @@ mod tests {
             // A 100 Hz log measures up to 50 Hz; the phase may not cross -180° below that, and then
             // there is no gain margin to report.
             assert!(m["gain_margin_db"].as_f64().map_or(true, |gm| gm > 0.0), "{axis}: {m}");
-            // An established response always proposes: changed gains, or the logged ones it supports.
-            // An empty proposal says why.
+            // An established response proposes: changed gains, or the logged ones it supports. An empty proposal says why.
             let proposed = res["proposed_params"].as_object().unwrap();
             let diagnosis = res["diagnosis"].to_string();
-            assert_eq!(proposed.is_empty(), diagnosis.contains("not established"), "{axis}: {res}");
+            assert_eq!(proposed.is_empty(), res["pace"].is_null() || res["no_proposal"].is_string(), "{axis}: {res}");
+            assert_eq!(res["pace"].is_null(), diagnosis.contains("not established"), "{axis}: {res}");
             if diagnosis.contains("No measured number supports") {
                 for (name, value) in proposed {
                     assert_eq!(Some(value), res["current_params"].get(name), "{axis}: {name}");
@@ -1590,7 +1636,7 @@ mod tests {
         // EKF3's one in-flight yaw alignment after takeoff is not a reset.
         assert!(audit["navigation"]["ekf_yaw_resets"].as_u64().unwrap() >= 1, "{}", audit["navigation"]);
         assert!(audit["navigation"]["ekf_yaw_alignments"].as_u64().unwrap() >= 1, "{}", audit["navigation"]);
-        let filter = filter_review_bytes(&bytes, None, None, None);
+        let filter = filter_review_bytes(&bytes, None, None);
         assert_eq!(filter["needs_update"], json!(false), "{filter}");
         assert!(filter["harmonics"].as_array().unwrap().iter().all(|row| row["notched"] == json!(true)), "{}", filter["harmonics"]);
         let motors = motor_balance_bytes(&bytes, None, None);
@@ -1780,18 +1826,18 @@ mod tests {
             let amp = if [100.0, 200.0, 300.0].iter().any(|h| (f - h).abs() < 4.0) { 10.0 } else { 0.01 };
             (f, amp)
         }).collect();
-        let plan = |hmncs: u32, lpf: f64| NotchPlan { enable: true, mode: 3, freq: 80.0, bw: 40.0, att: 40.0, hmncs, opts: 0, reference: 1.0, lpf };
+        let plan = |hmncs: u32, lpf: f64| NotchPlan { enable: true, mode: 3, freq: 80.0, bw: 40.0, att: 40.0, hmncs, opts: 0, reference: 1.0, min_ratio: 1.0, lpf, moved: false };
         let two = plan(3, 40.0);
         let three = plan(7, 40.0);
-        let two_centres = notch_centres(&two, 100.0, &[]);
-        let three_centres = notch_centres(&three, 100.0, &[]);
+        let two_centres = notch_centres(&two, 100.0, &[], 2000.0);
+        let three_centres = notch_centres(&three, 100.0, &[], 2000.0);
         let now = plan_result(&two, &two_centres, 2000.0, &spectrum);
         assert!(now.noise_attenuation_db > 10.0, "{}", now.noise_attenuation_db);
         assert!(now.phase_delay_at_30hz_ms < 8.0, "{}", now.phase_delay_at_30hz_ms);
         // Notching the 3rd harmonic leaves less noise, so the low-pass can rise with the noise no worse.
-        let left = residual_power(&two, &two_centres, 40.0, 2000.0, &spectrum);
-        assert!(residual_power(&three, &three_centres, 40.0, 2000.0, &spectrum) < left);
-        assert!([45.0, 50.0, 55.0, 60.0].iter().any(|lpf| residual_power(&three, &three_centres, *lpf, 2000.0, &spectrum) <= left));
+        let left = residual_power(&two_centres, 40.0, 2000.0, &spectrum);
+        assert!(residual_power(&three_centres, 40.0, 2000.0, &spectrum) < left);
+        assert!([45.0, 50.0, 55.0, 60.0].iter().any(|lpf| residual_power(&three_centres, *lpf, 2000.0, &spectrum) <= left));
         // A higher low-pass is less delay at 30 Hz.
         let raised = plan_result(&plan(7, 60.0), &three_centres, 2000.0, &spectrum);
         assert!(raised.phase_delay_at_30hz_ms < plan_result(&three, &three_centres, 2000.0, &spectrum).phase_delay_at_30hz_ms);
@@ -1898,6 +1944,7 @@ mod tests {
         assert_eq!(out["proposed_params"], json!({}));
         // An empty proposal says why and what would measure it.
         assert!(out["diagnosis"].to_string().contains("LOG_BITMASK bit 0"), "{}", out["diagnosis"]);
+        assert_eq!(out["unmeasured"], json!("rate"), "{out}");
 
         // Actual is noise that ignores the target.
         let mut seed = 7u32;
@@ -2009,6 +2056,114 @@ mod tests {
         buf.extend_from_slice(&value.to_le_bytes());
     }
 
+    /// A copter's rate loop as ArduPilot runs it, on a frame that turns torque into rate with a motor lag and a delay.
+    /// The gains are P, I, D; the D filter is at 20 Hz. `target_filter_hz` filters the target inside the loop.
+    fn flown_loop(gains: [f64; 3], target_filter_hz: Option<f64>) -> impl FnMut(f64) -> f64 {
+        let dt = 1.0 / 400.0;
+        let alpha = move |hz: f64| dt / (dt + 1.0 / (2.0 * std::f64::consts::PI * hz));
+        let (mut rate, mut motor, mut sum, mut slope, mut last, mut aim) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let mut delay = std::collections::VecDeque::from(vec![0.0f64; 3]);
+        move |target| {
+            let out = rate;
+            aim += (target - aim) * target_filter_hz.map_or(1.0, alpha);
+            let error = aim - rate;
+            sum += gains[1] * error * dt;
+            slope += ((error - last) / dt - slope) * alpha(20.0);
+            last = error;
+            delay.push_back(gains[0] * error + sum + gains[2] * slope);
+            motor += (delay.pop_front().unwrap() - motor) * dt / 0.04;
+            rate += 300.0 * motor * dt;
+            out
+        }
+    }
+
+    fn flown_log(message: &str, labels: &str, gains: [f64; 3], target_filter_hz: Option<f64>) -> Value {
+        let mut buf = loop_log(message, labels, 400.0, 90.0, flown_loop(gains, target_filter_hz));
+        push_fmt(&mut buf, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        for (name, value) in [("P", gains[0]), ("I", gains[1]), ("D", gains[2]), ("FLTD", 20.0), ("FLTT", target_filter_hz.unwrap_or(0.0))] {
+            pid_parm(&mut buf, &format!("ATC_RAT_RLL_{name}"), value as f32);
+        }
+        pid_review_bytes(&buf, Some("roll"), None, None)
+    }
+
+    #[test]
+    fn pid_review_proposes_gains_whose_result_it_calculates() {
+        let gain = |res: &Value, from: &str, name: &str| res[from].get(format!("ATC_RAT_RLL_{name}")).and_then(Value::as_f64);
+        let over = |res: &Value| res["metrics"]["overshoot_pct"].as_f64().unwrap();
+        // Too much P, too much D (it swings fast, and less P alone would not help), and the same loop read from RATE.
+        for (message, labels, gains, filter) in [
+            ("PIDR", "TimeUS,Tar,Act", [0.16, 0.1, 0.002], None),
+            ("PIDR", "TimeUS,Tar,Act", [0.06, 0.06, 0.0125], None),
+            ("RATE", "TimeUS,RDes,R", [0.16, 0.1, 0.002], Some(20.0)),
+        ] {
+            let flown = flown_log(message, labels, gains, filter);
+            assert_eq!(flown["pace"], json!("swings"), "{gains:?}: {}", flown["metrics"]);
+            let predicted = flown["predicted"]["overshoot_pct"].as_f64().unwrap_or_else(|| panic!("{gains:?}: {}", flown["diagnosis"]));
+            let next = ["P", "I", "D"].map(|name| gain(&flown, "proposed_params", name).or(gain(&flown, "current_params", name)).unwrap());
+            // One step only lowers, by 30 % at most.
+            for (to, from) in next.iter().zip(gains) {
+                assert!(*to <= from * 1.001 && *to >= from * 0.695, "{gains:?} → {next:?}");
+            }
+            // The next flight with those gains answers as calculated.
+            let after = flown_log(message, labels, next, filter);
+            assert!((over(&after) - predicted).abs() < 6.0, "{gains:?} → {next:?}: was {}, calculated {predicted}, flown {}", over(&flown), over(&after));
+            assert!(over(&after) < over(&flown) * 0.9, "{gains:?} → {next:?}: {} → {}", over(&flown), over(&after));
+            assert!(flown["diagnosis"].to_string().contains("the calculated overshoot is"), "{}", flown["diagnosis"]);
+        }
+        // With the gains it has, the calculated response is the measured one.
+        let sound = flown_log("PIDR", "TimeUS,Tar,Act", [0.06, 0.05, 0.002], None);
+        assert_eq!(sound["pace"], json!("sound"), "{}", sound["metrics"]);
+        assert!(proposed_changes(&sound).is_empty() && sound["predicted"].is_null(), "{sound}");
+        // A log without the D filter cannot carry the calculation, and the review says so instead of guessing.
+        let mut buf = loop_log("PIDR", "TimeUS,Tar,Act", 400.0, 90.0, flown_loop([0.16, 0.1, 0.002], None));
+        push_fmt(&mut buf, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        pid_parm(&mut buf, "ATC_RAT_RLL_P", 0.16);
+        pid_parm(&mut buf, "ATC_RAT_RLL_D", 0.002);
+        let out = pid_review_bytes(&buf, Some("roll"), None, None);
+        assert_eq!(out["no_proposal"], json!("gains"), "{out}");
+        assert_eq!(out["proposed_params"], json!({}));
+    }
+
+    #[test]
+    fn an_oscillation_is_a_narrow_line_and_not_noise() {
+        // Gyro noise through the filters a copter has, five minutes of it at both logging rates.
+        let noise = |fs: f64, low_pass: f64, seed: u32| -> Vec<(u64, f64, f64)> {
+            let mut seed = seed;
+            let mut next = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 8) as f64 / (1u32 << 24) as f64 - 0.5
+            };
+            let k = 1.0 - (-2.0 * std::f64::consts::PI * low_pass / fs).exp();
+            let (mut a, mut b) = (0.0f64, 0.0f64);
+            let raw: Vec<f64> = (0..(fs * 300.0) as usize).map(|_| {
+                a += ((next() + next() + next()) - a) * k;
+                b += (a - b) * k;
+                b
+            }).collect();
+            let rms = (raw.iter().map(|v| v * v).sum::<f64>() / raw.len() as f64).sqrt();
+            raw.iter().enumerate().map(|(i, v)| (1_000_000 + (i as f64 * 1e6 / fs) as u64, 0.0, v * 5.0 / rms)).collect()
+        };
+        for fs in [100.0, 400.0] {
+            for low_pass in [12.0, 20.0, 40.0] {
+                for seed in [3, 77, 4242] {
+                    let found = pid_oscillation(&noise(fs, low_pass, seed), &[]);
+                    assert!(found.is_none(), "{fs} Hz log, {low_pass} Hz filter: {found:?}");
+                }
+            }
+            // Ten seconds of 14 Hz in it, 24 deg/s peak to peak, from the second minute.
+            let mut shaking = noise(fs, 20.0, 5);
+            for row in shaking.iter_mut().filter(|row| (61_000_000..71_000_000).contains(&row.0)) {
+                row.2 += 12.0 * (2.0 * std::f64::consts::PI * 14.0 * row.0 as f64 / 1e6).sin();
+            }
+            let line = pid_oscillation(&shaking, &[]).expect("the oscillation");
+            assert!((line.hz - 14.0).abs() < 0.4, "{line:?}");
+            assert!((18.0..=30.0).contains(&line.swing), "{line:?}");
+            assert!(line.start_us > 55_000_000 && line.end_us < 77_000_000, "{line:?}");
+            // The same line during a System ID run is the test signal.
+            assert!(pid_oscillation(&shaking, &[(60_000_000, 72_000_000)]).is_none());
+        }
+    }
+
     #[test]
     fn pid_review_reads_the_loops_of_a_plane_and_a_quadplane() {
         // A plane names its roll rate gains RLL_RATE_ and logs the loop in PIDR.
@@ -2043,27 +2198,19 @@ mod tests {
 
     #[test]
     fn filter_review_answers_when_the_log_has_no_gyro_batches() {
-        // RATE alone, with a row count that is not a power of two. This once stopped the tool.
+        // RATE is the gyro after the filters, whatever its rate: an 80 Hz line in it is what they let through, and a
+        // notch must not follow it.
         let mut slow = Vec::new();
         push_fmt(&mut slow, 129, "RATE", "Qff", "TimeUS,RDes,R");
-        for i in 0..100u64 {
-            rate_row(&mut slow, 1_000_000 + i * 100_000, 0.0, (i as f32 * 0.7).sin());
-        }
-        let out = filter_review_bytes(&slow, None, None, None);
-        assert_eq!(out["ok"], json!(false), "{out}");
-        assert!(out["error"].as_str().unwrap().contains("10 Hz"), "{out}");
-
-        // RATE at 400 Hz with an 80 Hz line is enough for a spectrum.
-        let mut fast = Vec::new();
-        push_fmt(&mut fast, 129, "RATE", "Qff", "TimeUS,RDes,R");
         for i in 0..1000u64 {
             let t = i as f64 / 400.0;
-            rate_row(&mut fast, 1_000_000 + i * 2_500, 0.0, (2.0 * std::f64::consts::PI * 80.0 * t).sin() as f32);
+            rate_row(&mut slow, 1_000_000 + i * 2_500, 0.0, (2.0 * std::f64::consts::PI * 80.0 * t).sin() as f32);
         }
-        let out = filter_review_bytes(&fast, None, None, None);
-        assert_eq!(out["ok"], json!(true), "{out}");
+        let out = filter_review_bytes(&slow, None, None);
+        assert_eq!(out["ok"], json!(false), "{out}");
+        assert!(out["error"].as_str().unwrap().starts_with("No gyro vibration data in this log") && out.get("proposed_params").is_none(), "{out}");
 
-        let empty = filter_review_bytes(&slow[..89], None, None, None);
+        let empty = filter_review_bytes(&slow[..89], None, None);
         assert_eq!(empty["ok"], json!(false), "{empty}");
     }
 
@@ -2235,6 +2382,91 @@ mod tests {
         assert_eq!(kinds, vec!["crash", "batt"], "a resolved ERR (code 0) is not a flag");
     }
 
+    /// The usual log of LOG_DISARMED 0: the file opens at the arming and holds only the disarm.
+    #[test]
+    fn a_log_that_opens_armed_is_a_flight() {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+        push_fmt(&mut buf, 13, "MSG", "QZ", "TimeUS,Message");
+        push_qz(&mut buf, 13, 1_000_000, "ArduCopter V4.8.0-dev (113108bd)");
+        arm_row(&mut buf, 59_000_000, 0);
+        arm_row(&mut buf, 70_000_000, 1);
+        arm_row(&mut buf, 80_000_000, 0);
+        push_qz(&mut buf, 13, 90_000_000, "end");
+        let (scan, _) = scan_bytes(&buf);
+        assert_eq!((&scan["armed_s"], &scan["flights"]), (&json!(68.0), &json!(2)), "{scan}");
+        let audit = audit_bytes(&buf);
+        assert_eq!(audit["flight"]["armed_duration_s"], json!(68.0), "the table and the audit agree");
+    }
+
+    #[test]
+    fn arming_and_disarming_on_the_ground_is_not_a_flight() {
+        let log = |events: &[(u64, u8)]| {
+            let mut buf = Vec::new();
+            push_fmt(&mut buf, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+            push_fmt(&mut buf, 13, "MSG", "QZ", "TimeUS,Message");
+            push_fmt(&mut buf, 14, "EV", "QB", "TimeUS,Id");
+            push_qz(&mut buf, 13, 1_000_000, "ArduCopter V4.8.0-dev (113108bd)");
+            for (us, id) in events {
+                buf.extend_from_slice(&[0xA3, 0x95, 14]);
+                buf.extend_from_slice(&us.to_le_bytes());
+                buf.push(*id);
+                if *id == 10 || *id == 11 {
+                    arm_row(&mut buf, *us, u8::from(*id == 10));
+                }
+            }
+            let (scan, _) = scan_bytes(&buf);
+            (scan["armed_s"].clone(), scan["flights"].clone())
+        };
+        assert_eq!(log(&[(4_000_000, 11)]), (json!(3.0), json!(0)), "three seconds of idle, then a disarm");
+        assert_eq!(log(&[(3_000_000, 28), (60_000_000, 18), (61_000_000, 11)]), (json!(60.0), json!(1)));
+        assert_eq!(log(&[(60_000_000, 18), (61_000_000, 11)]), (json!(60.0), json!(1)), "a file that opens in the air");
+        assert_eq!(log(&[(2_000_000, 10), (4_000_000, 11), (10_000_000, 10), (12_000_000, 28), (39_000_000, 18), (40_000_000, 11)]), (json!(32.0), json!(1)));
+    }
+
+    #[test]
+    fn a_log_without_arming_records_says_what_it_knows() {
+        let log = |disarmed: f32, events: &[(u64, u8)], end: u64| {
+            let mut buf = Vec::new();
+            push_fmt(&mut buf, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+            push_fmt(&mut buf, 11, "PARM", "QNf", "TimeUS,Name,Value");
+            push_fmt(&mut buf, 13, "MSG", "QZ", "TimeUS,Message");
+            push_fmt(&mut buf, 14, "EV", "QB", "TimeUS,Id");
+            push_qz(&mut buf, 13, 1_000_000, "ArduCopter V4.8.0-dev (113108bd)");
+            buf.extend_from_slice(&[0xA3, 0x95, 11]);
+            buf.extend_from_slice(&1_000_000u64.to_le_bytes());
+            let mut name = [0u8; 16];
+            name[..12].copy_from_slice(b"LOG_DISARMED");
+            buf.extend_from_slice(&name);
+            buf.extend_from_slice(&disarmed.to_le_bytes());
+            for (us, id) in events {
+                buf.extend_from_slice(&[0xA3, 0x95, 14]);
+                buf.extend_from_slice(&us.to_le_bytes());
+                buf.push(*id);
+            }
+            push_qz(&mut buf, 13, end, "end");
+            let (scan, _) = scan_bytes(&buf);
+            (scan["armed_s"].clone(), scan["flights"].clone())
+        };
+        assert_eq!(log(0.0, &[(5_000_000, 15), (8_000_000, 28)], 65_000_000), (json!(60.0), json!(1)), "power lost in the air");
+        assert_eq!(log(0.0, &[], 16_000_000), (json!(0.0), json!(0)), "a refused arming");
+        assert_eq!(log(0.0, &[], 61_000_000), (Value::Null, Value::Null), "nothing says whether it was armed");
+        assert_eq!(log(1.0, &[], 61_000_000), (json!(0.0), json!(0)), "logging while disarmed");
+    }
+
+    /// Power lost in the air: no disarm at all.
+    #[test]
+    fn a_log_that_ends_armed_counts_to_its_end() {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+        push_fmt(&mut buf, 13, "MSG", "QZ", "TimeUS,Message");
+        push_qz(&mut buf, 13, 1_000_000, "ArduCopter V4.8.0-dev (113108bd)");
+        arm_row(&mut buf, 5_000_000, 1);
+        push_qz(&mut buf, 13, 35_000_000, "last");
+        assert_eq!(scan_bytes(&buf).0["armed_s"], json!(30.0));
+        assert_eq!(audit_bytes(&buf)["flight"]["armed_duration_s"], json!(30.0));
+    }
+
     #[test]
     fn a_boot_without_arming_is_never_armed() {
         let mut buf = Vec::new();
@@ -2248,11 +2480,33 @@ mod tests {
 
     #[test]
     fn values_the_firmware_writes_at_boot_are_not_changes() {
-        let before: BTreeMap<String, f64> = [("ATC_RAT_RLL_P".to_string(), 0.135), ("BARO1_GND_PRESS".to_string(), 101287.0), ("STAT_BOOTCNT".to_string(), 4.0)].into();
-        let after: BTreeMap<String, f64> = [("ATC_RAT_RLL_P".to_string(), 0.15), ("BARO1_GND_PRESS".to_string(), 101324.0), ("STAT_BOOTCNT".to_string(), 5.0)].into();
-        let changes = param_changes(&before, &after);
+        let set = |p: f64, boot: f64| -> BTreeMap<String, f64> {
+            [("ATC_RAT_RLL_P", p), ("BARO1_GND_PRESS", 101287.0 + boot), ("STAT_BOOTCNT", boot), ("INS_GYROFFS_X", 0.001 * boot), ("INS_GYR2OFFS_Z", 0.002 * boot), ("INS4_GYROFFS_Y", 0.003 * boot)]
+                .map(|(name, value)| (name.to_string(), value)).into()
+        };
+        let changes = param_changes(&set(0.135, 4.0), &set(0.15, 5.0));
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["name"], json!("ATC_RAT_RLL_P"));
+    }
+
+    #[test]
+    fn a_learned_hover_throttle_is_not_a_change_the_user_made() {
+        let set = |hover: f64, learn: f64| -> BTreeMap<String, f64> { [("MOT_THST_HOVER".to_string(), hover), ("MOT_HOVER_LEARN".to_string(), learn)].into() };
+        assert!(made_changes(&set(0.153, 2.0), &set(0.156, 2.0)).is_empty());
+        assert_eq!(made_changes(&set(0.153, 0.0), &set(0.2, 0.0))[0]["name"], json!("MOT_THST_HOVER"));
+        assert_eq!(param_changes(&set(0.153, 2.0), &set(0.156, 2.0)).len(), 1, "the assistant's list still has it");
+    }
+
+    #[test]
+    fn two_logs_give_what_differs_between_the_flights() {
+        let set = |rows: &[(&str, f64)]| -> BTreeMap<String, f64> { rows.iter().map(|(name, value)| (name.to_string(), *value)).collect() };
+        let before = set(&[("ATC_RAT_RLL_P", 0.135), ("ATC_RAT_RLL_D", 0.0036), ("INS_HNTCH_FREQ", 80.0), ("INS_GYROFFS_X", 0.01), ("OLD_NAME", 1.0)]);
+        let after = set(&[("ATC_RAT_RLL_P", 0.15), ("ATC_RAT_RLL_D", 0.0036), ("INS_HNTCH_FREQ", 95.0), ("INS_GYROFFS_X", 0.02)]);
+        let out = parm_between(&before, &after, &[]);
+        assert_eq!(out["params"], json!([{"name": "ATC_RAT_RLL_P", "from": 0.135, "to": 0.15}, {"name": "INS_HNTCH_FREQ", "from": 80.0, "to": 95.0}]));
+        assert_eq!((&out["differ"], &out["only_in_compare"], &out["only_in_file"]), (&json!(2), &json!(1), &json!(0)));
+        assert_eq!(parm_between(&before, &after, &["INS_*".to_string()])["differ"], json!(1));
+        assert_eq!(parm_between(&BTreeMap::new(), &after, &[])["ok"], json!(false));
     }
 
     #[test]
@@ -2562,7 +2816,7 @@ mod tests {
         let find = |part: &str| issues.iter().find(|i| i["message"].as_str().unwrap().contains(part)).cloned();
         let reject = find("EKF rejected a measurement on its primary core while armed: XKF4 test ratio above 1.0 in 18 record(s), longest 1.5 s from TimeUS 5000001 (peak 1.20)").expect("rejection");
         assert_eq!(reject["severity"], json!("warning"), "{reject}");
-        assert_eq!(find("GPS glitching in 2 XKF4 record(s) while armed, first at TimeUS 8000001").expect("glitch")["severity"], json!("warning"));
+        assert_eq!(find("EKF marked the GPS as inaccurate in 2 XKF4 record(s) while armed, first at TimeUS 8000001").expect("glitch")["severity"], json!("warning"));
         assert_eq!(find("attitude or velocity estimate was NaN in 1 XKF4 record(s)").expect("nan")["severity"], json!("critical"));
 
         // A rejection shorter than the 1 s ArduPilot's EKF check waits is info, and costs nothing.
@@ -2583,6 +2837,509 @@ mod tests {
     }
 
     const BAT: (&str, &str) = ("QBfffffcfBBB", "TimeUS,Inst,Volt,VoltR,Curr,CurrTot,EnrgTot,Temp,Res,RemPct,H,SH");
+
+    /// One PARM row; its format is type 24, "QNf".
+    fn param_at(us: u64, name: &str, value: f32) -> (u64, Vec<u8>) {
+        let mut b = vec![HEAD1, HEAD2, 24];
+        b.extend_from_slice(&us.to_le_bytes());
+        let mut bytes = [0u8; 16];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        b.extend_from_slice(&bytes);
+        b.extend_from_slice(&value.to_le_bytes());
+        (us, b)
+    }
+
+    /// PARM rows at the start of a log.
+    fn push_params(head: &mut Vec<u8>, params: &[(&str, f32)]) {
+        push_fmt(head, 24, "PARM", "QNf", "TimeUS,Name,Value");
+        for (name, value) in params {
+            head.extend(param_at(0, name, *value).1);
+        }
+    }
+
+    /// One MSG row; its format is type 26, "QZ".
+    fn msg_at(us: u64, text: &str) -> (u64, Vec<u8>) {
+        let mut b = vec![HEAD1, HEAD2, 26];
+        b.extend_from_slice(&us.to_le_bytes());
+        let mut bytes = [0u8; 64];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        b.extend_from_slice(&bytes);
+        (us, b)
+    }
+
+    fn err_at(us: u64, subsystem: u8, code: u8) -> (u64, Vec<u8>) {
+        let mut b = Vec::new();
+        err_row(&mut b, us, subsystem, code);
+        (us, b)
+    }
+
+    fn event_at(us: u64, id: f64) -> (u64, Vec<u8>) {
+        row_at(us, EV_FMT.0, EV_FMT.2, &[us as f64, id])
+    }
+
+    /// Airborne from 2 s to 12 s, disarmed at 13 s, with the formats of MSG and ERR.
+    fn short_flight(params: &[(&str, f32)]) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
+        let (mut head, phases) = phase_log(1_000_000, Some(2_000_000), Some(12_000_000), 13_000_000);
+        push_fmt(&mut head, 26, "MSG", "QZ", "TimeUS,Message");
+        push_fmt(&mut head, 11, "ERR", "QBB", "TimeUS,Subsys,ECode");
+        push_params(&mut head, params);
+        (head, phases)
+    }
+
+    #[test]
+    fn audit_counts_an_ekf_lane_switch_once_and_only_in_flight() {
+        let (mut head, phases) = short_flight(&[]);
+        push_fmt(&mut head, 22, "XKF4", XKF4.0, XKF4.1);
+        let mut rows = Vec::new();
+        for i in 0..150u64 {
+            let us = i * 100_000 + 1;
+            let t = us as f64 / 1e6;
+            let core = if (6.0..12.5).contains(&t) { 1.0 } else { 0.0 };
+            // The compass ratio of core 0 is over 1 just before the switch; the velocity ratio peaks long after it.
+            let sm = if (5.0..6.0).contains(&t) { 1.4 } else { 0.2 };
+            let sv = if (10.0..10.2).contains(&t) { 3.0 } else { 0.3 };
+            for c in [0.0, 1.0] {
+                rows.push(row_at(us, 22, XKF4.0, &[us as f64, c, sv, 0.1, 0.1, sm, 0.0, 0.0, 1.0, core]));
+            }
+        }
+        // ArduPilot writes one switch three times, and the yaw reset that comes with it.
+        rows.extend([msg_at(6_000_000, "EKF3 lane switch 1"), err_at(6_000_010, 24, 1), msg_at(6_000_020, "EKF3 primary changed:1"), event_at(6_000_030, 62.0)]);
+        // Back to core 0 after the landing; an EKF check that ended, and one that failed on the ground.
+        rows.extend([err_at(8_000_000, 16, 0), err_at(8_000_000, 17, 0), msg_at(12_500_000, "EKF3 lane switch 0"), err_at(12_500_010, 24, 0)]);
+        rows.extend([err_at(14_000_000, 16, 2), err_at(14_000_000, 17, 1)]);
+        let res = audit_bytes(&assemble(head, phases, rows));
+        let nav = &res["navigation"];
+        assert_eq!(nav["ekf_lane_switches"], json!([{ "time_us": 6_000_000, "new_core": 1 }]), "{nav}");
+        assert_eq!((&nav["ekf_errors"], &nav["ekf_failsafes"]), (&json!(0), &json!(0)), "{nav}");
+        let messages = issue_messages(&res);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert_eq!(messages[0], "EKF switched its primary core 1 time(s) in flight, first at TimeUS 6000000. In the 2 s before a switch: compass test ratio 1.4.");
+    }
+
+    #[test]
+    fn audit_names_the_cause_of_a_yaw_reset() {
+        let of = |us: u64, text: Option<&str>| {
+            let (head, phases) = short_flight(&[]);
+            let mut rows = vec![event_at(us, 62.0)];
+            rows.extend(text.map(|text| msg_at(us, text)));
+            issue_messages(&audit_bytes(&assemble(head, phases, rows)))
+        };
+        let ground = of(5_000_000, Some("EKF3 IMU0 ground mag anomaly, yaw re-aligned"));
+        assert!(ground.len() == 1 && ground[0].contains("near the ground the magnetic field was distorted"), "{ground:?}");
+        let emergency = of(5_000_000, Some("EKF3 IMU0 emergency yaw reset"));
+        assert!(emergency.len() == 1 && emergency[0].starts_with("EKF made 1 emergency yaw reset(s) in flight, first at TimeUS 5000000"), "{emergency:?}");
+        let bare = of(5_000_000, None);
+        assert!(bare.len() == 1 && bare[0].contains("no message that says why"), "{bare:?}");
+        // The first alignment is no fault, and neither is a reset on the ground.
+        for aligned in ["EKF3 IMU0 MAG0 in-flight yaw alignment complete", "EKF3 IMU0 yaw aligned using GPS"] {
+            assert_eq!(of(5_000_000, Some(aligned)), Vec::<String>::new());
+        }
+        assert_eq!(of(1_500_000, None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn audit_reads_which_failsafes_and_checks_can_act() {
+        let of = |params: &[(&str, f32)]| {
+            let (head, phases) = short_flight(params);
+            issue_messages(&audit_bytes(&assemble(head, phases, Vec::new())))
+        };
+        assert_eq!(of(&[("ARMING_CHECK", 0.0)]), ["Arming checks are completely disabled (ARMING_CHECK = 0)."]);
+        assert_eq!(of(&[("ARMING_SKIPCHK", -1.0)]), ["Arming checks are completely disabled (ARMING_SKIPCHK = -1)."]);
+        assert_eq!(of(&[("ARMING_SKIPCHK", 0.0), ("FS_THR_ENABLE", 1.0)]), Vec::<String>::new());
+        assert_eq!(of(&[("FS_THR_ENABLE", 0.0)]), ["The radio failsafe is off (FS_THR_ENABLE = 0)."]);
+        assert_eq!(of(&[("THR_FAILSAFE", 2.0)]), ["The radio failsafe is off (THR_FAILSAFE = 2)."]);
+        let battery = |low: (f32, f32), critical: (f32, f32)| of(&[
+            ("BATT_MONITOR", 4.0), ("BATT_FS_LOW_ACT", low.0), ("BATT_LOW_VOLT", low.1), ("BATT_LOW_MAH", 0.0),
+            ("BATT_FS_CRT_ACT", critical.0), ("BATT_CRT_VOLT", critical.1), ("BATT_CRT_MAH", 0.0),
+        ]);
+        assert!(battery((0.0, 10.5), (0.0, 0.0))[0].starts_with("The battery failsafe takes no action"));
+        assert!(battery((2.0, 0.0), (1.0, 0.0))[0].contains("so it never triggers"));
+        // One stage that acts is a failsafe.
+        assert_eq!(battery((0.0, 10.5), (1.0, 19.0)), Vec::<String>::new());
+        assert_eq!(battery((2.0, 10.5), (0.0, 0.0)), Vec::<String>::new());
+        // No battery monitor, no battery failsafe to miss.
+        assert_eq!(of(&[("BATT_MONITOR", 0.0), ("BATT_FS_LOW_ACT", 0.0)]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn audit_judges_the_motor_outputs_only() {
+        const RCOU: (&str, &str) = ("QHHHHHHHH", "TimeUS,C1,C2,C3,C4,C5,C6,C7,C8");
+        let motors: Vec<(&str, f32)> = vec![("SERVO1_FUNCTION", 33.0), ("SERVO2_FUNCTION", 34.0), ("SERVO3_FUNCTION", 35.0), ("SERVO4_FUNCTION", 36.0), ("SERVO8_FUNCTION", 2.0)];
+        let of = |params: &[(&str, f32)], motor: f64, servo: f64| {
+            let (mut head, phases) = short_flight(params);
+            push_fmt(&mut head, 27, "RCOU", RCOU.0, RCOU.1);
+            let rows = (0..120u64).map(|i| {
+                let us = 1_000_001 + i * 100_000;
+                row_at(us, 27, RCOU.0, &[us as f64, motor, motor, motor, motor, 0.0, 0.0, 0.0, servo])
+            }).collect();
+            audit_bytes(&assemble(head, phases, rows))
+        };
+        // A flap at its end stop is not a motor without margin.
+        let res = of(&motors, 1450.0, 2000.0);
+        assert_eq!(res["motors"]["saturation_count"], json!(0), "{}", res["motors"]);
+        assert_eq!(issue_messages(&res), Vec::<String>::new());
+        // Full thrust is MOT_SPIN_MAX 0.95 of the PWM range: 1950 of 1000..2000.
+        assert_eq!(of(&motors, 1950.0, 1500.0)["motors"]["saturation_count"], json!(400));
+        assert_eq!(of(&motors, 1949.0, 1500.0)["motors"]["saturation_count"], json!(400));
+        assert_eq!(of(&motors, 1948.0, 1500.0)["motors"]["saturation_count"], json!(0));
+        let mut narrow = motors.clone();
+        narrow.extend([("MOT_PWM_MIN", 1100.0), ("MOT_PWM_MAX", 1900.0), ("MOT_SPIN_MAX", 0.9)]);
+        assert_eq!(of(&narrow, 1820.0, 1500.0)["motors"]["saturation_count"], json!(400));
+        // Without the functions of the outputs every one of them counts, as before.
+        assert!(of(&[], 1450.0, 2000.0)["motors"]["saturation_count"].as_u64().unwrap() > 0);
+        // A log that opens in flight writes outputs before its parameters: they still say which are motors.
+        let (mut head, phases) = short_flight(&[]);
+        push_fmt(&mut head, 27, "RCOU", RCOU.0, RCOU.1);
+        let mut rows: Vec<(u64, Vec<u8>)> = (0..100u64).map(|i| {
+            let us = 2_000_001 + i * 100_000;
+            row_at(us, 27, RCOU.0, &[us as f64, 1450.0, 1450.0, 1450.0, 1450.0, 0.0, 0.0, 0.0, 2000.0])
+        }).collect();
+        rows.extend(motors.iter().map(|(name, value)| param_at(9_000_000, name, *value)));
+        assert_eq!(audit_bytes(&assemble(head, phases, rows))["motors"]["saturation_count"], json!(0));
+        // A fixed wing has no multirotor motor to judge.
+        let plane = of(&[("SERVO1_FUNCTION", 4.0), ("SERVO3_FUNCTION", 70.0)], 2000.0, 2000.0);
+        assert_eq!(plane["health"]["categories"]["motors"]["status"], json!("NOT_ASSESSED"), "{plane}");
+        assert_eq!(issue_messages(&plane), Vec::<String>::new());
+    }
+
+    #[test]
+    fn audit_calls_control_lost_where_arducopter_does() {
+        const ATT: (&str, &str) = ("Qffff", "TimeUS,DesRoll,Roll,DesPitch,Pitch");
+        let of = |firmware: &str, mode: f64, desired: f64, actual: f64, from: u64| {
+            let (mut head, phases) = short_flight(&[]);
+            push_fmt(&mut head, 28, "ATT", ATT.0, ATT.1);
+            push_fmt(&mut head, 29, "MODE", "QBBB", "TimeUS,Mode,ModeNum,Rsn");
+            let mut rows = vec![msg_at(1, firmware), row_at(2, 29, "QBBB", &[2.0, mode, mode, 1.0])];
+            rows.extend((0..60u64).map(|i| {
+                let us = from + i * 50_000;
+                let off = i < 40;
+                row_at(us, 28, ATT.0, &[us as f64, if off { desired } else { 0.0 }, if off { actual } else { 0.0 }, 0.0, 0.0])
+            }));
+            issue_messages(&audit_bytes(&assemble(head, phases, rows))).iter().filter(|m| m.starts_with("Attitude control")).count()
+        };
+        let copter = "ArduCopter V4.6.0 (01234567)";
+        assert_eq!(of(copter, 5.0, 0.0, 60.0, 5_000_001), 1);
+        // The same error for a plane is the roll demand of its navigation, and in ACRO or FLIP it is flown on purpose.
+        assert_eq!(of("ArduPlane V4.6.0 (01234567)", 5.0, 60.0, 0.0, 5_000_001), 0);
+        assert_eq!(of(copter, 1.0, 0.0, 60.0, 5_000_001), 0);
+        assert_eq!(of(copter, 14.0, 0.0, 60.0, 5_000_001), 0);
+        // 179° and -179° are 2° apart, and a vehicle tipped by hand after landing is not in flight.
+        assert_eq!(of(copter, 5.0, 179.0, -179.0, 5_000_001), 0);
+        assert_eq!(of(copter, 5.0, 0.0, 60.0, 12_000_001), 0);
+    }
+
+    const ATT_YAW: (&str, &str) = ("Qffffff", "TimeUS,DesRoll,Roll,DesPitch,Pitch,DesYaw,Yaw");
+
+    /// One ATT record a tenth of a second from `from` to `to` (seconds), with the given roll error.
+    fn att_rows(from: f64, to: f64, roll: f64) -> Vec<(u64, Vec<u8>)> {
+        ((from * 10.0) as u64..(to * 10.0) as u64).map(|i| {
+            let us = i * 100_000 + 1;
+            row_at(us, 28, ATT_YAW.0, &[us as f64, 0.0, roll, 0.0, 0.0, 90.0, 90.0])
+        }).collect()
+    }
+
+    /// (severity, sentence id) of each issue.
+    fn issue_ids(res: &Value) -> Vec<(String, String)> {
+        res["verdict"]["issues"].as_array().unwrap().iter().map(|i| (i["severity"].as_str().unwrap().to_string(), i["say"]["id"].as_str().unwrap().to_string())).collect()
+    }
+
+    fn ids(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(severity, id)| (severity.to_string(), id.to_string())).collect()
+    }
+
+    #[test]
+    fn thrust_error_is_one_angle_and_not_two() {
+        let of = |des: [f64; 3], act: [f64; 3]| {
+            let mut head = Vec::new();
+            push_fmt(&mut head, 28, "ATT", ATT_YAW.0, ATT_YAW.1);
+            let log = assemble(head, Vec::new(), vec![row_at(1, 28, ATT_YAW.0, &[1.0, des[0], act[0], des[1], act[1], des[2], act[2]])]);
+            let formats = parse_formats(&log);
+            let mut out = None;
+            walk_only(&log, &formats, &["ATT"], |fmt, _, values| out = thrust_error_deg(fmt, values), &mut false);
+            out.unwrap()
+        };
+        assert!((of([0.0; 3], [30.0, 0.0, 0.0]) - 30.0).abs() < 1e-3);
+        // 179° and -179° are 2° apart.
+        assert!((of([179.0, 0.0, 0.0], [-179.0, 0.0, 0.0]) - 2.0).abs() < 1e-3);
+        // Straight up, roll and yaw are the same turn: the angles differ by 90° and the thrust points the same way.
+        assert!(of([0.0, 90.0, 0.0], [90.0, 90.0, 90.0]) < 1e-3);
+        // The same lean toward another heading is another direction, and a heading alone is none.
+        assert!((of([0.0, 45.0, 0.0], [0.0, 45.0, 180.0]) - 90.0).abs() < 1e-3);
+        assert!(of([0.0; 3], [0.0, 0.0, 170.0]) < 1e-3);
+    }
+
+    #[test]
+    fn audit_tells_a_loss_of_control_the_vehicle_flew_on_from() {
+        let of = |rows: Vec<Vec<(u64, Vec<u8>)>>| {
+            let (mut head, phases) = short_flight(&[]);
+            push_fmt(&mut head, 28, "ATT", ATT_YAW.0, ATT_YAW.1);
+            push_fmt(&mut head, 23, "VIBE", "QBfffI", "TimeUS,IMU,VibeX,VibeY,VibeZ,Clip");
+            push_fmt(&mut head, 21, "CTUN", "Qf", "TimeUS,Alt");
+            let mut all = vec![msg_at(1, "ArduCopter V4.6.0 (01234567)")];
+            all.extend(rows.into_iter().flatten());
+            audit_bytes(&assemble(head, phases, all))
+        };
+        let vibe = |from: f64, to: f64, level: f64| -> Vec<(u64, Vec<u8>)> {
+            ((from * 10.0) as u64..(to * 10.0) as u64).map(|i| {
+                let us = i * 100_000 + 2;
+                row_at(us, 23, "QBfffI", &[us as f64, 0.0, level, 1.0, 1.0, 0.0])
+            }).collect()
+        };
+        // The height over the ground from 6 s on; 30 m before.
+        let heights = |after: f64| -> Vec<(u64, Vec<u8>)> {
+            (0..120u64).map(|i| {
+                let us = i * 100_000 + 3;
+                row_at(us, 21, "Qf", &[us as f64, if us < 2_000_000 { 0.0 } else if us < 6_000_000 { 30.0 } else { after }])
+            }).collect()
+        };
+        // Off its target from 4 s to 6 s, then six seconds of flight.
+        let turned = || vec![att_rows(2.0, 4.0, 1.0), att_rows(4.0, 6.0, 70.0), att_rows(6.0, 12.0, 1.0)];
+        let back = of([turned(), vec![heights(12.0)]].concat());
+        // Level on the ground with the motors on is no flight, and without a height nothing shows that it flew on.
+        for down in [of([turned(), vec![heights(0.4)]].concat()), of(turned())] {
+            assert_eq!(issue_ids(&down), ids(&[("critical", "audit.control_lost")]));
+        }
+        assert_eq!(issue_ids(&back), ids(&[("warning", "audit.control_regained")]));
+        assert_eq!(back["health"]["categories"]["crash"]["status"], json!("PASS"), "{back}");
+        // The shaking of the fall is the result of the loss, and that of the flight before it is not.
+        let fall = of(vec![att_rows(2.0, 9.0, 1.0), att_rows(9.0, 12.0, 70.0), vibe(2.0, 9.0, 10.0), vibe(9.0, 12.0, 200.0)]);
+        assert_eq!(issue_ids(&fall), ids(&[("critical", "audit.control_lost")]));
+        assert_eq!(fall["health"]["status"], json!("FAIL"));
+        let shaken = of(vec![att_rows(2.0, 9.0, 1.0), att_rows(9.0, 12.0, 70.0), vibe(2.0, 9.0, 80.0)]);
+        assert_eq!(issue_ids(&shaken), ids(&[("critical", "audit.control_lost"), ("critical", "audit.vibration")]));
+        // A crash the firmware declared is one, however the attitude looks after it.
+        let crash = of(vec![att_rows(2.0, 5.0, 1.0), att_rows(5.0, 8.0, 70.0), vec![err_at(8_000_000, 12, 1)], att_rows(8.1, 12.0, 1.0)]);
+        assert_eq!(issue_ids(&crash), ids(&[("critical", "audit.crash"), ("critical", "audit.control_lost")]));
+        // Less than a second off the target is no loss.
+        assert_eq!(issue_ids(&of(vec![att_rows(4.0, 4.8, 70.0), att_rows(4.8, 12.0, 1.0)])), ids(&[]));
+    }
+
+    #[test]
+    fn audit_judges_the_next_flight_after_a_loss_of_control() {
+        let records = [
+            (1, ControlRecord::Armed(true)), (2_000_000, ControlRecord::Error(80.0)), (4_000_000, ControlRecord::Error(80.0)),
+            (5_000_000, ControlRecord::Armed(false)), (9_000_000, ControlRecord::Armed(true)), (10_000_000, ControlRecord::Error(1.0)),
+        ];
+        let control = control_of(&records, true, false, false, |armed, _| armed);
+        assert_eq!(control.aftermath, [(2_000_000, 9_000_000)]);
+        assert!(control.after_loss(6_000_000) && !control.after_loss(9_500_000) && !control.after_loss(1_000_000));
+        assert!(!control.worst().unwrap().recovered);
+        // The desired attitude of a plane is no target it must hold.
+        let plane = control_of(&records, false, false, false, |armed, _| armed);
+        assert!(plane.worst().is_none() && plane.aftermath.is_empty());
+        assert_eq!(plane.armed_samples, 3);
+    }
+
+    #[test]
+    fn audit_reports_what_the_firmware_reported() {
+        let of = |rows: Vec<(u64, Vec<u8>)>| {
+            let (mut head, phases) = short_flight(&[]);
+            push_fmt(&mut head, 29, "MODE", "QBBB", "TimeUS,Mode,ModeNum,Rsn");
+            audit_bytes(&assemble(head, phases, rows))
+        };
+        let mode = |us: u64, mode: f64, reason: f64| row_at(us, 29, "QBBB", &[us as f64, mode, mode, reason]);
+        // The same failsafe in ERR and in the mode change that follows is one, and its end is none.
+        let battery = of(vec![err_at(5_000_000, 6, 1), mode(5_000_010, 6.0, 4.0), err_at(7_000_000, 6, 0)]);
+        assert_eq!(issue_messages(&battery), ["The battery failsafe triggered 1 time(s) in flight, first at TimeUS 5000000."]);
+        // ArduPlane writes the mode change only.
+        assert_eq!(issue_ids(&of(vec![mode(5_000_000, 11.0, 3.0)])), ids(&[("warning", "audit.fs_radio")]));
+        // A radio switched off after the landing is no fault of the flight; an internal error is one at any time.
+        assert_eq!(issue_ids(&of(vec![err_at(12_500_000, 5, 1), err_at(500_000, 30, 1)])), ids(&[("warning", "audit.internal_error")]));
+        assert_eq!(issue_ids(&of(vec![err_at(6_000_000, 19, 1)])), ids(&[("critical", "audit.cpu_failsafe")]));
+        let thrust = of(vec![err_at(4_000_000, 25, 1), msg_at(4_000_001, "Potential Thrust Loss (3)"), err_at(8_000_000, 25, 1), msg_at(8_000_001, "Potential Thrust Loss (3)")]);
+        assert_eq!(issue_ids(&thrust), ids(&[("warning", "audit.thrust_loss_motor")]));
+        assert!(issue_messages(&thrust)[0].contains("2 time(s)") && issue_messages(&thrust)[0].ends_with("The motor it drove hardest: M3 ×2."), "{thrust}");
+    }
+
+    #[test]
+    fn audit_says_why_the_vehicle_did_not_arm() {
+        let of = |texts: &[(u64, &str)]| {
+            let mut head = Vec::new();
+            push_fmt(&mut head, 26, "MSG", "QZ", "TimeUS,Message");
+            audit_bytes(&assemble(head, Vec::new(), texts.iter().map(|(us, text)| msg_at(*us, text)).collect()))
+        };
+        // The GPS had its fix long before the end: only the last reasons are told, each once.
+        let refused = of(&[(5_000_000, "PreArm: GPS 1: Bad fix"), (60_000_000, "PreArm: Compass not calibrated"), (90_000_000, "PreArm: Compass not calibrated"), (95_000_000, "Arm: Throttle too high")]);
+        assert_eq!(issue_messages(&refused), ["The vehicle did not arm in this log. The last reasons: Compass not calibrated, Throttle too high."]);
+        assert_eq!(issue_ids(&refused), ids(&[("warning", "audit.arm_refused")]));
+        assert_eq!(issue_ids(&of(&[(5_000_000, "PreArm: Compass not calibrated")])), ids(&[("info", "audit.arm_refused")]));
+        // A vehicle that armed later had its reasons met.
+        let (head, phases) = short_flight(&[]);
+        assert_eq!(issue_ids(&audit_bytes(&assemble(head, phases, vec![msg_at(500_000, "PreArm: Compass not calibrated")]))), ids(&[]));
+        let dump = of(&[(5_000_000, "CrashDump data detected")]);
+        assert_eq!(issue_ids(&dump), ids(&[("warning", "audit.crash_dump")]));
+    }
+
+    #[test]
+    fn audit_names_a_log_that_ends_in_the_air() {
+        let of = |last_alt: f64, land: Option<u64>| {
+            let mut head = Vec::new();
+            push_fmt(&mut head, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+            push_fmt(&mut head, EV_FMT.0, EV_FMT.1, EV_FMT.2, EV_FMT.3);
+            push_fmt(&mut head, 21, "CTUN", "Qf", "TimeUS,Alt");
+            let mut arm = Vec::new();
+            arm_row(&mut arm, 1_000_000, 1);
+            let mut rows = vec![(1_000_000, arm), event_at(2_000_000, 28.0)];
+            rows.extend(land.map(|us| event_at(us, 18.0)));
+            rows.extend((0..100u64).map(|i| {
+                let us = i * 100_000 + 1;
+                row_at(us, 21, "Qf", &[us as f64, if us < 2_000_000 { 100.0 } else { 100.0 + last_alt }])
+            }));
+            issue_messages(&audit_bytes(&assemble(head, Vec::new(), rows)))
+        };
+        assert_eq!(of(20.0, None), ["The log ends at TimeUS 9900001 in the air, 20 m above the takeoff point, with no landing and no disarm."]);
+        // Props spun on a bench, and a landing on a roof with the battery pulled before the disarm.
+        assert_eq!(of(0.3, None), Vec::<String>::new());
+        assert_eq!(of(20.0, Some(9_000_000)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn audit_names_a_bug_of_the_release_only_where_it_can_act() {
+        let of = |firmware: &str, text: &str, params: &[(&str, f32)]| {
+            let (head, phases) = short_flight(params);
+            issue_messages(&audit_bytes(&assemble(head, phases, vec![msg_at(1, firmware), msg_at(2, text)])))
+        };
+        let crsf = "RC Protocol: CRSF";
+        assert_eq!(of("ArduCopter V4.5.0 (01234567)", crsf, &[]), ["A damaged CRSF frame (Crossfire, ELRS) can stop the autopilot in firmware 4.5.0. Release 4.5.1 fixes it."]);
+        assert_eq!(of("ArduPlane V4.2.1 (01234567)", "RCInput: decoding CRSF", &[]).len(), 1);
+        assert_eq!(of("ArduCopter V4.5.0 (01234567)", "RC Protocol: SBUS", &[]), Vec::<String>::new());
+        assert_eq!(of("ArduCopter V4.5.1 (01234567)", crsf, &[]), Vec::<String>::new());
+        assert_eq!(of("ArduCopter V4.5.0-dev (01234567)", crsf, &[]), Vec::<String>::new());
+        assert!(of("ArduCopter V4.3.5 (01234567)", "RC Protocol: SBUS", &[("SERVO_BLH_BDMASK", 15.0)])[0].contains("71.6 minutes"));
+        assert_eq!(of("ArduCopter V4.3.5 (01234567)", "RC Protocol: SBUS", &[("SERVO_BLH_BDMASK", 0.0)]), Vec::<String>::new());
+        // The release that fixed it is one patch earlier on ArduPlane.
+        assert_eq!(of("ArduPlane V4.3.5 (01234567)", "RC Protocol: SBUS", &[("SERVO_BLH_BDMASK", 15.0)]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn audit_does_not_judge_a_battery_by_a_capacity_it_overdrew() {
+        let of = |used: f64| {
+            let (mut head, phases) = short_flight(&[("BATT_CAPACITY", 3300.0)]);
+            push_fmt(&mut head, 20, "BAT", "QBffff", "TimeUS,Inst,Volt,VoltR,Curr,CurrTot");
+            let rows = (20..120u64).map(|i| {
+                let us = i * 100_000 + 1;
+                row_at(us, 20, "QBffff", &[us as f64, 0.0, 22.0, 22.3, 150.0, used])
+            }).collect();
+            audit_bytes(&assemble(head, phases, rows))
+        };
+        assert_eq!(issue_ids(&of(3000.0)), ids(&[("warning", "audit.c_rate")]));
+        let wrong = of(8000.0);
+        assert_eq!(issue_messages(&wrong), ["Battery 1 gave 8000 mAh, but BATT_CAPACITY is 3300 mAh: the parameter or the current sensor is wrong."]);
+        assert!(wrong["power"]["batteries"][0]["peak_c_rate"].is_null(), "{wrong}");
+    }
+
+    #[test]
+    fn audit_reads_the_gps_in_use_and_only_when_the_ekf_flies_on_it() {
+        const GPS: (&str, &str) = ("QBBBfB", "TimeUS,I,Status,NSats,HDop,U");
+        let of = |params: &[(&str, f32)], lost_unit: f64| {
+            let (mut head, phases) = short_flight(params);
+            push_fmt(&mut head, 25, "GPS", GPS.0, GPS.1);
+            let mut rows = Vec::new();
+            for i in 0..150u64 {
+                let us = i * 100_000 + 1;
+                for unit in [0.0, 1.0] {
+                    let lost = unit == lost_unit && (6_000_000..8_000_000).contains(&us);
+                    let (fix, sats) = if lost { (1.0, 3.0) } else { (3.0, 14.0) };
+                    rows.push(row_at(us, 25, GPS.0, &[us as f64, unit, fix, sats, 0.8, if unit == 0.0 { 1.0 } else { 0.0 }]));
+                }
+            }
+            issue_messages(&audit_bytes(&assemble(head, phases, rows)))
+        };
+        assert_eq!(of(&[], 0.0), ["GPS had no 3D fix in flight: at its worst fix type 1 with 3 satellites, at TimeUS 6000001."]);
+        assert_eq!(of(&[], 1.0), Vec::<String>::new());
+        // Optical flow or an external position in every source set: the GPS is not what the vehicle flies on.
+        assert_eq!(of(&[("EK3_SRC1_POSXY", 0.0), ("EK3_SRC1_VELXY", 5.0)], 0.0), Vec::<String>::new());
+        assert_eq!(of(&[("EK3_SRC1_POSXY", 6.0), ("EK3_SRC1_VELXY", 6.0), ("EK3_SRC2_POSXY", 3.0)], 0.0).len(), 1);
+    }
+
+    /// Gyro batches at 1 kHz, each one line of `hz` with its amplitude (rad/s) at its time.
+    fn batches_at(batches: &[(u64, f64, f64)]) -> Vec<(u64, Vec<u8>)> {
+        let mut rows = Vec::new();
+        for (n, (us, hz, amp)) in batches.iter().enumerate() {
+            let mut b = Vec::new();
+            push_row(&mut b, 248, "QHBBHHQf", &[*us as f64, n as f64, 1.0, 0.0, 100.0, 256.0, *us as f64, 1000.0]);
+            for seq in 0..8u16 {
+                b.extend_from_slice(&[HEAD1, HEAD2, 249]);
+                b.extend_from_slice(&us.to_le_bytes());
+                b.extend_from_slice(&(n as u16).to_le_bytes());
+                b.extend_from_slice(&seq.to_le_bytes());
+                for axis in 0..3 {
+                    for k in 0..32u16 {
+                        let t = (seq as f64 * 32.0 + k as f64) / 1000.0;
+                        let sample = if axis == 0 { amp * (2.0 * std::f64::consts::PI * hz * t).sin() } else { 0.0 };
+                        b.extend_from_slice(&((sample * 100.0).round() as i16).to_le_bytes());
+                    }
+                }
+            }
+            rows.push((*us, b));
+        }
+        rows
+    }
+
+    fn batch_flight(params: &[(&str, f32)], batches: &[(u64, f64, f64)]) -> Vec<u8> {
+        let (mut head, phases) = short_flight(params);
+        push_fmt(&mut head, 248, "ISBH", "QHBBHHQf", "TimeUS,N,type,instance,mul,smp_cnt,SampleUS,smp_rate");
+        push_fmt(&mut head, 249, "ISBD", "QHHaaa", "TimeUS,N,seqno,x,y,z");
+        assemble(head, phases, batches_at(batches))
+    }
+
+    #[test]
+    fn filter_review_reads_the_gyro_in_flight_and_inside_the_interval() {
+        // Motors that idle on the ground at 40 Hz and shake harder than the flight at 100 Hz, then at 150 Hz.
+        let ground = [(1_200_000, 40.0, 20.0), (1_500_000, 40.0, 20.0), (12_500_000, 40.0, 20.0)];
+        let air = [(4_000_000, 100.0, 2.0), (5_000_000, 100.0, 2.0), (6_000_000, 100.0, 2.0), (9_000_000, 150.0, 2.0)];
+        let peak = |res: &Value| res["primary_peak_hz"].as_f64().unwrap_or_else(|| panic!("{res}"));
+        let all: Vec<(u64, f64, f64)> = ground.iter().chain(&air).copied().collect();
+        let log = batch_flight(&[], &all);
+        let res = filter_review_bytes(&log, None, None);
+        assert!((peak(&res) - 100.0).abs() < 4.0, "{res}");
+        assert!(res["source"].as_str().unwrap().contains("4 batches averaged"), "{res}");
+        let late = filter_review_bytes(&log, Some(8_000_000), Some(11_000_000));
+        assert!((peak(&late) - 150.0).abs() < 4.0, "{late}");
+        let idle = filter_review_bytes(&batch_flight(&[], &ground), None, None);
+        assert_eq!(idle["ok"], json!(false), "{idle}");
+        assert!(idle["error"].as_str().unwrap().starts_with("No gyro records in flight"), "{idle}");
+    }
+
+    #[test]
+    fn a_copter_that_only_ran_its_motors_on_the_ground_did_not_fly() {
+        // ArduCopter logs each takeoff. Armed from 1 s to 13 s with its motors idling, and no takeoff in the log.
+        let (mut head, phases) = phase_log(1_000_000, None, None, 13_000_000);
+        push_fmt(&mut head, 26, "MSG", "QZ", "TimeUS,Message");
+        push_fmt(&mut head, 21, "VIBE", "QBfffI", "TimeUS,IMU,VibeX,VibeY,VibeZ,Clip");
+        push_fmt(&mut head, 248, "ISBH", "QHBBHHQf", "TimeUS,N,type,instance,mul,smp_cnt,SampleUS,smp_rate");
+        push_fmt(&mut head, 249, "ISBD", "QHHaaa", "TimeUS,N,seqno,x,y,z");
+        let log = |firmware: &str| {
+            let mut rows = batches_at(&[(4_000_000, 60.0, 2.0), (6_000_000, 60.0, 2.0)]);
+            rows.push(msg_at(1, firmware));
+            rows.extend((0..100u64).map(|i| row_at(2_000_000 + i * 100_000, 21, "QBfffI", &[(2_000_000 + i * 100_000) as f64, 0.0, 80.0, 80.0, 80.0, 0.0])));
+            assemble(head.clone(), phases.clone(), rows)
+        };
+        let down = log("ArduCopter V4.8.0 (01234567)");
+        assert_eq!(audit_bytes(&down)["health"]["status"], json!("NOT_ASSESSED"));
+        assert!(filter_review_bytes(&down, None, None)["error"].as_str().unwrap().starts_with("No gyro records in flight"));
+        // Another vehicle does not log its takeoffs that way: its armed time is the flight.
+        let other = log("ArduPlane V4.8.0 (01234567)");
+        assert_eq!(audit_bytes(&other)["health"]["categories"]["vibrations"]["status"], json!("FAIL"));
+        assert_eq!(filter_review_bytes(&other, None, None)["ok"], json!(true));
+    }
+
+    #[test]
+    fn filter_review_proposes_a_notch_mode_the_vehicle_has() {
+        let air = [(4_000_000, 100.0, 5.0), (5_000_000, 100.0, 5.0), (6_000_000, 100.0, 5.0)];
+        let mode = |params: &[(&str, f32)]| {
+            let mut all = vec![("INS_HNTCH_ENABLE", 0.0), ("INS_GYRO_FILTER", 20.0)];
+            all.extend_from_slice(params);
+            let res = filter_review_bytes(&batch_flight(&all, &air), None, None);
+            assert_eq!(res["needs_update"], json!(true), "{res}");
+            assert!(res["simulation"]["proposed_phase_delay_ms"].as_f64().unwrap() < res["simulation"]["current_phase_delay_ms"].as_f64().unwrap(), "{res}");
+            res["proposed_params"]["INS_HNTCH_MODE"].clone()
+        };
+        // A throttle notch on a multirotor or a VTOL plane; a plane without VTOL motors gives it no throttle.
+        assert_eq!(mode(&[]), json!(1.0));
+        assert_eq!(mode(&[("RLL2SRV_TCONST", 0.5)]), json!(0.0));
+        assert_eq!(mode(&[("RLL2SRV_TCONST", 0.5), ("Q_ENABLE", 1.0)]), json!(1.0));
+    }
 
     #[test]
     fn audit_judges_a_log_that_starts_armed() {
@@ -2673,5 +3430,42 @@ mod tests {
         let messages = issue_messages(&res);
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(messages[0].starts_with("Elevated GPS HDop in flight: 3.0 held for 2 s"), "{messages:?}");
+    }
+
+    #[test]
+    fn the_response_of_a_flight_comes_from_its_pid_reviews() {
+        let call = |axis: &str, start: Option<u64>| json!({ "tool": "log_pid_review", "args": tool_args(Some(axis), start, start.map(|s| s + 10)), "ok": true });
+        let review = |pace: &str, rise: f64, overshoot: f64| json!({
+            "ok": true, "controller": "copter", "pace": pace, "metrics": { "rise_time_ms": rise, "overshoot_pct": overshoot },
+        });
+        let bare = |controller: &str, why: &str| json!({ "ok": true, "controller": controller, "pace": null, "unmeasured": why, "metrics": { "overshoot_pct": 68.0 } });
+        let of = |calls: Vec<Value>, results: Vec<(String, Value)>| responses(&json!(calls), &Value::Object(results.into_iter().collect()));
+        let key = |axis: &str, start: Option<u64>| tool_key("log_pid_review", Some(axis), start, start.map(|s| s + 10));
+
+        // The whole flight did not settle on an answer; the System ID run on that axis did.
+        let got = of(
+            vec![call("roll", None), call("pitch", None), call("yaw", None), call("pitch", Some(5))],
+            vec![
+                (key("roll", None), review("sound", 20.0, 3.0)),
+                (key("pitch", None), bare("copter", "moves")),
+                (key("yaw", None), review("slow", 126.2, 0.0)),
+                (key("pitch", Some(5)), review("swings", 16.9, 59.4)),
+            ],
+        );
+        assert_eq!(got, vec![
+            json!({ "axis": "roll", "gains": "ATC_RAT_RLL_", "pace": "sound", "zone": "good", "rise_ms": 20.0, "overshoot_pct": 3.0 }),
+            json!({ "axis": "pitch", "gains": "ATC_RAT_PIT_", "pace": "swings", "zone": "bad", "rise_ms": 16.9, "overshoot_pct": 59.4 }),
+            json!({ "axis": "yaw", "gains": "ATC_RAT_YAW_", "pace": "slow", "zone": "fair", "rise_ms": 126.2, "overshoot_pct": 0.0 }),
+        ]);
+        let got = of(vec![call("roll", None)], vec![(key("roll", None), review("sound", 20.0, 12.0))]);
+        assert_eq!(got[0]["zone"], json!("fair"));
+
+        // Nothing measured: the review says why, and the overshoot it could not establish is not passed on.
+        let got = of(vec![call("roll", None)], vec![(key("roll", None), bare("fixed wing", "gaps"))]);
+        assert_eq!(got, vec![json!({ "axis": "roll", "gains": "RLL_RATE_", "pace": null, "why": "gaps" })]);
+        let got = of(vec![call("pitch", None)], vec![(key("pitch", None), bare("quadplane VTOL", "moves"))]);
+        assert_eq!(got[0]["gains"], json!("Q_A_RAT_PIT_"));
+        // A review the assistant asked for is not one of this app's calls, and a loop not in the log has no line.
+        assert!(of(vec![call("roll", None)], vec![(key("roll", Some(7)), review("sound", 20.0, 8.0))]).is_empty());
     }
 }

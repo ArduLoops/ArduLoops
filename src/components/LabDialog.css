@@ -13,6 +13,7 @@
   .opt-body b { display: block; font-size: 13px; font-weight: 650; }
   .opt-body span { display: block; margin-top: 2px; font-size: 12px; color: var(--dim); line-height: 1.35; }
   .opt-body a { color: var(--cyan); }
+  .opt-body .support-line { display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
   .opt-val { flex: none; color: var(--dim); font-size: 13px; }
   .opt-val a { color: var(--cyan); font-weight: 650; text-decoration: none; }
   .opt-val a:hover { text-decoration: underline; }

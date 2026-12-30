@@ -6,31 +6,29 @@
 
 The buttons under the vehicle pick the physics: Quad +, X, BF X, Hexa +, Hexa X, or Octa + for a copter; conventional, flying wing, or V-tail for a plane. The physics is fixed at **Start**. Parameters do not change it. A fresh EEPROM gets the matching FRAME_CLASS and FRAME_TYPE, or the matching surface outputs, and **Init** writes them over the stand dump. When the saved frame or surfaces differ from the physics, the Frame or Airframe step says so.
 
-The collapsed **Physics** section lists every copter frame and plane model the pinned ArduPilot tree has, heli and rover aside. A plane model can add launch and airframe options, such as a catapult or a heavy airframe. The section holds the JSON model file the physics reads at **Start**. For a copter, mass and diagonal come first, then a top view of the frame: each motor at its place, cyan for counter-clockwise and amber for clockwise. Clicking a motor opens its turn, place and thrust direction. The other frame values are grouped (battery, hover point, motors and ESC, drag and inertia). For a plane the aerodynamic coefficients are grouped by the force or moment they make. An empty field keeps ArduPilot's value, shown grey; a changed field is highlighted and its × sets it back. Each group and the footer count the changes, and **Reset all** clears them. A frame value becomes the default of its `SIM_FRM_` parameter, so a stored `SIM_FRM_` value wins until **wipe**. **Import** and **Export** read and write the same JSON as `-M model:file.json`. The model file changes the simulated airframe only; the firmware mixer still follows FRAME_CLASS, FRAME_TYPE or a scripted mixer. The list and the keys come from `src/lib/sitlCatalog.json`, built by `node scripts/gen-sitl-catalog.mjs ../ardupilot`.
+The collapsed **Physics** section lists every copter frame and plane model that ArduPilot release has, heli and rover aside. A plane model can add launch and airframe options, such as a catapult or a heavy airframe. The section holds the JSON model file the physics reads at **Start**. For a copter, mass and diagonal come first, then a top view of the frame: each motor at its place, cyan for counter-clockwise and amber for clockwise. Clicking a motor opens its turn, place and thrust direction. The other frame values are grouped (battery, hover point, motors and ESC, drag and inertia). For a plane the aerodynamic coefficients are grouped by the force or moment they make. An empty field keeps ArduPilot's value, shown grey; a changed field is highlighted and its × sets it back. Each group and the footer count the changes, and **Reset all** clears them. From ArduPilot 4.8 a frame value becomes the default of its `SIM_FRM_` parameter, so a stored `SIM_FRM_` value wins until **wipe**. **Import** and **Export** read and write the same JSON as `-M model:file.json`. The model file changes the simulated airframe only; the firmware mixer still follows FRAME_CLASS, FRAME_TYPE or a scripted mixer. The list and the keys come from `src/lib/sitlCatalog.json`, built by `node scripts/gen-sitl-catalog.mjs ../ardupilot`.
 
 **All SIM_ parameters**, at the bottom of the rail, lists and edits every `SIM_` parameter of the running vehicle.
 
 The assistant has the same controls as SITL tools: it reads the status and the model-file keys, starts a model with options and a model file, and stops it. It refuses to start SITL while linked to a vehicle that is not a simulator.
 
-What **Start** launches depends on the machine:
+The simulator comes with the app, so the first **Start** needs no network. What **Start** launches depends on the machine:
 
 | OS | What runs |
 | --- | --- |
-| Windows | The Mission Planner SITL build, downloaded the first time |
-| Linux x86_64 | `arducopter` or `arduplane`, downloaded the first time |
+| Windows, macOS, Linux x86_64 | `arducopter` or `arduplane` for that system, packed into the installer |
+| Android arm64 | The same programs built with the Android NDK, packed into the APK |
 | Linux on ARM | ArduPilot SITL built as WebAssembly, in a hidden window of the app |
-| macOS | The SITL binaries packed into the release (`Copter-4.7.0`, in `src-tauri/sitl/macos`) |
-| Android arm64 | `arducopter` or `arduplane` built with the Android NDK, packed into the APK (`src-tauri/sitl/android`) |
+
+All of them are built from the latest stable ArduPilot release, now 4.7.3, so the simulator behaves like a vehicle with that firmware, the same on every platform. An app update brings the new simulator and keeps its parameters.
 
 Where a native build exists, the **WASM** switch next to **wipe** starts the WebAssembly build instead. The Android WebView gives no SharedArrayBuffer, so Android runs only the native build.
-
-The macOS and Android binaries are committed, and the release copies them into the app. To build them again, run `scripts/build-sitl-macos.sh <target>` on a Mac, or `bash scripts/build-sitl-android.sh` on Linux or in WSL (the same ArduPilot commit as the WebAssembly build).
 
 On a phone the simulation rail opens over the screen from the header's SITL button; a tap beside it closes it. **Start copter SITL** and **Start plane SITL** are also on the home page.
 
 ### WebAssembly SITL
 
-The app includes `arducopter` and `arduplane` built with `--board wasm` from ArduPilot master (`public/sitl`, about 1.5 MB each when compressed). The commit is `sitl_wasm` in `scripts/check-upstream.mjs`. To build them again on Linux or in WSL, change that commit and run `bash scripts/build-sitl-wasm.sh`.
+The app includes `arducopter` and `arduplane` built with `--board wasm` from the same ArduPilot release as the native programs (about 1.5 MB each when compressed). ArduPilot has this board from 4.8 on; for 4.7 the build adds it with `src-tauri/sitl/wasm-4.7.patch`, together with a fix from 4.8 without which this copter does not take off.
 
 The firmware runs in the app's WebView. The app makes it look like native SITL: SERIAL0 on TCP `127.0.0.1:5770` (this app), SERIAL1 on TCP 5760 (another ground station), and SERIAL2 to UDP `127.0.0.1:14550`. The WebView must give SharedArrayBuffer to a cross-origin isolated page. If it does not, **Start** shows that error.
 
@@ -45,6 +43,16 @@ On Linux the app sets `JSC_useSharedArrayBuffer=1`. Without it, WebKitGTK gives 
 While SITL is up, **Start** becomes **Stop**. **Pause** and **Reset** sit next to the speed-up. Wind, GPS, a radio failure, the motors, and the IMU are `SIM_*` parameters. **Reset** puts those back to the values from the start of the link.
 
 One TCP port takes one ground station. If the browser app is already on 5770, the desktop app needs another port, or the other way around.
+
+## How the simulator is built
+
+`src-tauri/sitl/sitl.json` names the ArduPilot release and its commit, the tag `sitl-<release>`, and the SHA-256 of each archive. The programs are not in the repository:
+
+1. Pushing that tag starts `.github/workflows/sitl.yml`. It runs `scripts/build-sitl.sh` for every platform, starts the Windows, macOS and Linux programs until they send heartbeats, and puts the archives on a pre-release of that tag. The tag starts no app release. The platforms build at the same time, and a failed download is tried three times. If a build fails for another reason, such as no free macOS machine, `gh run rerun <run id> --failed` repeats only the failed ones.
+2. `node scripts/fetch-sitl.mjs --pin` writes the SHA-256 of the new archives into `sitl.json`.
+3. `scripts/fetch-sitl.mjs` downloads the archives of one platform and checks them. `npm run dev`, `npm run build` and the release run it. What is already in place is not downloaded again.
+
+`node scripts/check-upstream.mjs` compares the release with the latest stable one and lists the steps to move to it. The list of physics models comes from the same release: `node scripts/gen-sitl-catalog.mjs ../ardupilot` reads that commit from the clone, whatever it has checked out.
 
 ## SITL you start yourself
 

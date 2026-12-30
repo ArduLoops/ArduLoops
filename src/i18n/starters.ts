@@ -56,10 +56,14 @@ const EMPTY_OFFLINE: Phrase[] = [
   { label: "WebTools check of the log", text: "Check the attached log with the WebTools that apply to it. Give each finding with its number and the parameter it points to." },
 ];
 
-/** The empty-chat starters, untranslated. */
-export function emptyStarters(frame: string | undefined, linked: boolean): Phrase[] {
+/** Any vehicle: what the changes since the last flight did. */
+const COMPARE: Phrase = { label: "Compare with the previous flight", text: "Download the newest log from the board and compare that flight with the flight before it: which parameters changed, and what got better, worse or cannot be compared (response, vibration, motor noise, hover throttle). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or fly next, and check that the next flight will be logged so it can be measured." };
+
+/** The empty-chat starters, untranslated. `newLog`: a log came from the board just now, so comparing it is the first offer. */
+export function emptyStarters(frame: string | undefined, linked: boolean, newLog = false): Phrase[] {
   if (!linked) return EMPTY_OFFLINE;
-  return EMPTY_LINKED[frame === "plane" || frame === "copter" ? frame : "other"];
+  const rest = EMPTY_LINKED[frame === "plane" || frame === "copter" ? frame : "other"];
+  return newLog ? [COMPARE, ...rest] : [...rest, COMPARE];
 }
 
 // ── Screens the assistant sees ───────────────────────────────────────────────
@@ -94,11 +98,12 @@ export function screenStarters(v: SetupView, linked: boolean, t: Tr): Phrase[] |
 
 // ── Log analysis ─────────────────────────────────────────────────────────────
 
-export type LogPreset = "review" | "incident" | "tuneQuality" | "tune" | "hardware";
+export type LogPreset = "review" | "compare" | "incident" | "tuneQuality" | "tune" | "hardware";
 
 /** The questions offered for an attached log. The order is picked from the findings in LogFindings.tsx. */
 export const LOG_PRESETS: Record<LogPreset, Phrase> = {
   review: { label: "Flight review", text: "What happened in this flight, and what in the log tool results is worth fixing? Start with the most important." },
+  compare: { label: "Compare with the previous flight", text: "Compare this flight with the flight before it of the same vehicle: which parameters changed, and what got better, worse or cannot be compared (response, vibration, motor noise, hover throttle). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or fly next, and check that the next flight will be logged so it can be measured." },
   incident: { label: "Incident", text: "Analyze what happened before and during the event: the timeline, the most likely cause (mechanics, power, failsafe, EKF, control), and what to check on the vehicle before the next flight." },
   tuneQuality: { label: "Tune quality", text: "How well is this vehicle tuned? Look at the response on each axis, filters and noise, and vibrations. Does it need a retune, and if so, of what? Prepare the vehicle for the retune." },
   tune: { label: "Tune", text: "From this log, propose parameter changes (notch, filters, PID) as a proposal, with the reason for each change. Then prepare the vehicle for the check flight." },

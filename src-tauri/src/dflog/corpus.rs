@@ -1,5 +1,6 @@
 // Log corpus dump for regression checks: every log tool on every log, one JSON file per log.
 // Ignored test; ARDULOOPS_CORPUS names the folders (label=dir;...) and ARDULOOPS_CORPUS_OUT the output folder.
+// ARDULOOPS_CORPUS_TOOLS (audit,filter_review,...) runs only those tools.
 
 #[cfg(test)]
 mod corpus_dump {
@@ -36,17 +37,26 @@ mod corpus_dump {
     fn dump(bytes: &[u8]) -> (Value, Value) {
         let mut ms = serde_json::Map::new();
         let mut out = serde_json::Map::new();
-        let mut put = |name: &str, (res, t): (Value, f64)| {
+        let only = std::env::var("ARDULOOPS_CORPUS_TOOLS").ok();
+        let mut put = |name: &str, tool: &dyn Fn() -> Value| {
+            if only.as_ref().is_some_and(|only| !only.split(',').any(|tool| tool.trim() == name)) {
+                return;
+            }
+            let (res, t) = run(tool);
             out.insert(name.into(), res);
             ms.insert(name.into(), json!((t * 10.0).round() / 10.0));
         };
-        put("audit", run(|| audit_bytes(bytes)));
-        put("filter_review", run(|| filter_review_bytes(bytes, None, None, None)));
+        put("audit", &|| audit_bytes(bytes));
+        put("filter_review", &|| filter_review_bytes(bytes, None, None));
         for axis in ["roll", "pitch", "yaw"] {
-            put(&format!("pid_review_{axis}"), run(|| pid_review_bytes(bytes, Some(axis), None, None)));
+            put(&format!("pid_review_{axis}"), &|| pid_review_bytes(bytes, Some(axis), None, None));
         }
-        put("magfit", run(|| magfit_bytes(bytes, 1, "iron", "current", true, None, None, None, None)));
-        put("motor_balance", run(|| motor_balance_bytes(bytes, None, None)));
+        put("magfit", &|| magfit_bytes(bytes, 1, "iron", "current", true, None, None, None, None));
+        put("motor_balance", &|| motor_balance_bytes(bytes, None, None));
+        put("scan", &|| {
+            let (scan, _) = scan_bytes(bytes);
+            json!({ "score": flight_score(&scan), "scan": scan })
+        });
         (Value::Object(out), Value::Object(ms))
     }
 

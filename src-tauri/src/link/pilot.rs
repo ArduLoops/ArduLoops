@@ -100,11 +100,23 @@ fn pilot_climb_ms(st: &LinkState) -> f64 {
     }
 }
 
-fn apply_d_targets(st: &mut LinkState) {
-    if let (Some(alt), Some(err)) = (st.sample.alt, st.alt_error) {
-        // NAV alt_error is D-error (target_D − pos_D). AGL = −D, so target AGL = AGL − error_D.
-        st.sample.alt_tar = Some(alt - err);
+/// Target − actual altitude from NAV_CONTROLLER_OUTPUT.alt_error, above zero below the target.
+/// ArduPilot sends it with that sign, except Copter 4.7.0 to 4.7.3: they send the error along D, which is the
+/// opposite (fixed for 4.7.4 in ArduPilot PR 34952). A copter gives nothing until its version is known.
+fn alt_below_target(st: &LinkState) -> Option<f64> {
+    let err = st.alt_error?;
+    if st.sample.frame != "copter" {
+        return Some(err);
     }
+    let [major, minor, patch, _] = st.flight_sw?.to_be_bytes();
+    Some(if (major, minor) == (4, 7) && patch < 4 { -err } else { err })
+}
+
+fn apply_d_targets(st: &mut LinkState) {
+    st.sample.alt_tar = match (st.sample.alt, alt_below_target(st)) {
+        (Some(alt), Some(err)) => Some(alt + err),
+        _ => None,
+    };
     st.sample.climb_des = Some(pilot_climb_ms(st));
 }
 

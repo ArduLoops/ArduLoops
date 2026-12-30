@@ -33,8 +33,8 @@ fn sitl_tools_into(tools: &mut Value) {
     list.push(json!({
         "name": "sitl_status",
         "description": doc!(
-            "The simulator this app runs: `running`, `phase` (download, start, run, error, idle), `detail`, vehicle, the physics `model` and its `label`, `model_arg` (the -M value with options and the model file), `model_json` (the model file of this run), and `engine` (native or WebAssembly).",
-            "Pass `model` (and `vehicle`) to get the keys that physics reads from a model file, with units and ArduPilot's value when a key is left out: frame keys with the SIM_FRM_ parameter that changes each while it runs, motor keys, and plane coefficients. For a frame it also gives `frame_motors`: each motor's angle, yaw factor and the position the physics gives it.",
+            "The simulator this app runs: `running`, `phase` (start, run, error, idle), `detail`, vehicle, the physics `model` and its `label`, `model_arg` (the -M value with options and the model file), `model_json` (the model file of this run), and `engine` (native or WebAssembly).",
+            "Pass `model` (and `vehicle`) to get the keys that physics reads from a model file, with units and ArduPilot's value when a key is left out: frame keys, motor keys, and plane coefficients. `param`, where this ArduPilot has one, is the parameter that changes the key while the simulator runs. For a frame it also gives `frame_motors`: each motor's angle, yaw factor and the position the physics gives it.",
         ),
         "parameters": {
             "type": "object",
@@ -49,7 +49,7 @@ fn sitl_tools_into(tools: &mut Value) {
         "description": doc!(
             "Start this app's simulator (ArduPilot SITL), or restart it with other physics. The app links to it once it runs. The result is the status after the start, or the phase it is still in.",
             "The physics is fixed at start; parameters do not change it. A fresh EEPROM (`wipe`, or a first start) takes the parameters that physics needs, such as FRAME_CLASS and FRAME_TYPE; a stored value stays.",
-            "`model_json` is the JSON model file ArduPilot loads with the physics. Frame keys (mass, diagonal_size, hoverThrOut…) set the defaults of the SIM_FRM_ parameters; a SIM_FRM_ value stored in the EEPROM wins. Motor keys `motorN_position` [x forward, y right, z down in metres from the centre of gravity], `motorN_vector` and `motorN_yaw` (-1 clockwise, 1 counter-clockwise) place each motor of the frame, in the frame's own motor order; a motor left out keeps the frame's place. Plane keys are the aerodynamic coefficients and `CGOffset`. A key the physics does not read, or a value that is not a number or [x, y, z], is refused and nothing starts.",
+            "`model_json` is the JSON model file ArduPilot loads with the physics. Frame keys (mass, diagonal_size, hoverThrOut…) are the frame's physics; for a key with a `param` in `sitl_status` the file sets that parameter's default, and a value stored in the EEPROM wins. Motor keys `motorN_position` [x forward, y right, z down in metres from the centre of gravity], `motorN_vector` and `motorN_yaw` (-1 clockwise, 1 counter-clockwise) place each motor of the frame, in the frame's own motor order; a motor left out keeps the frame's place. Plane keys are the aerodynamic coefficients and `CGOffset`. A key the physics does not read, or a value that is not a number or [x, y, z], is refused and nothing starts.",
             "It refuses while the app is linked to a vehicle that is not a simulator: the link would move to the simulator.",
         ),
         "parameters": {
@@ -161,7 +161,7 @@ fn sitl_start_tool(args: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Value {
     if tx.send(cmd).is_err() {
         return json!({ "ok": false, "error": "The link loop is not running." });
     }
-    // The first start downloads the firmware; report the phase it reached rather than wait for that.
+    // A start that takes longer than the wait below is reported as the phase it reached.
     // The old simulator's link stays `ok` for a few seconds after it stops: only a heartbeat newer than this start counts.
     let sent_at = now_f64();
     let started = std::time::Instant::now();

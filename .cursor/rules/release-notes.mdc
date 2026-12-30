@@ -23,7 +23,7 @@ Use this shape:
 Questions, feedback, and suggestions: [open an issue](https://github.com/ArduLoops/ArduLoops/issues/new).
 ```
 
-The links line is the same in every release. GitHub links the organisation, not one repository. Support is the last link and the only mention of it: no request in the summary or the bullets (owner, 2026-11-24).
+The links line is the same in every release. GitHub links the organisation, not one repository. Support is the last link and the only mention of it: no request in the summary or the bullets (owner, 2026-11-24). The "What's new" window adds its own line under the post (`src/components/SupportNote.tsx`): thanks for supporters, a link for the others. Do not write one in the post.
 
 The summary is one or two short sentences. Each bullet is one feature. The description uses ASD-STE100: short sentences, one idea each, simple verbs, no marketing, no extra detail.
 

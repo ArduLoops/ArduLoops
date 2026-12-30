@@ -1,0 +1,14 @@
+{
+  "release": "4.7.3",
+  "commit": "d9c5097c3d8333435712ffed86bca8ce00c4bb46",
+  "date": "2026-11-14",
+  "tag": "sitl-4.7.3",
+  "sha256": {
+    "sitl-windows-x64.tar.gz": "eb1236f71bf89b7161e26dea746e8e827b03b0bae7da3dd7982abf1abb6e69ad",
+    "sitl-linux-x64.tar.gz": "91e93a9352bdd5db5540d3448307ffe0c4ddf6e6c20ce3d27748de4d96251ae1",
+    "sitl-macos-arm64.tar.gz": "b092bbe1ff9ed64f3a61bc55536e7542ea1b3354a1c0bc35990f6f8d3e6f93c1",
+    "sitl-macos-x64.tar.gz": "b2b025c4a9ac5fb323ef477b5e259d288d61ef3924793d1ce78147103b711241",
+    "sitl-android-arm64.tar.gz": "729c99ad1adfa095678d821878967ff56750eef643bff782b0990873e980644b",
+    "sitl-wasm.tar.gz": "0e984d50e119428df77ef20e7942ca49a28aa8e6946dcf14879ec7bb28358459"
+  }
+}

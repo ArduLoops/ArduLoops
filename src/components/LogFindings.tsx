@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { useT } from "../i18n/i18n";
 import { openAssistant } from "../lib/assistantAsk";
 import { LOG_PRESETS, type LogPreset } from "../i18n/starters";
+import FINDING_TEXTS from "../lib/findingTexts.json";
+import { WHY, type AxisResponse } from "../lib/flightScore";
 import { APP_HTTP } from "../mav/link";
 import { FloatWindow } from "./FloatWindow";
 
@@ -12,10 +14,15 @@ export type Tr = (key: string, vars?: Record<string, string | number>) => string
 export type FlagKind = "crash" | "err" | "fs" | "batt" | "clip";
 export type Flag = { kind: FlagKind; count: number; at_s: number; text: string };
 export type ToolArgs = { axis?: string; start_us?: number; end_us?: number };
-/** A rule a local log tool fired on this log, in the tool's own words and numbers. */
-export type Finding = { tool: string; severity: "critical" | "warning" | "info"; kind: string; text: string; args: ToolArgs };
+/** A sentence of findingTexts.json with its numbers. `us` is a time in the log, in microseconds. */
+type Say = { id: string; vars: Record<string, SayVar> };
+type SayVar = string | number | { us: number } | Say | (string | Say)[];
+/** The colour of a finding's badge: an "info" is no fault, so it has none of the warning colours. */
+export const FINDING_COLOR = { critical: "hot", warning: "amber", info: "plain" } as const;
+/** A rule a local log tool fired on this log. `text` is the English of `say`, for the assistant. */
+export type Finding = { tool: string; severity: "critical" | "warning" | "info"; kind: string; text: string; say?: Say[]; args: ToolArgs };
 export type ToolCall = { tool: string; args: ToolArgs; ok: boolean; error?: string; skipped?: boolean };
-export type Findings = { findings: Finding[]; calls: ToolCall[] };
+export type Findings = { findings: Finding[]; calls: ToolCall[]; response: AxisResponse[] };
 
 export const FLAG_LABEL: Record<FlagKind, string> = { crash: "Crash", err: "Errors", fs: "Failsafe", batt: "Low battery", clip: "Clipping" };
 export const HOT = new Set<FlagKind>(["crash", "err"]);
@@ -35,26 +42,42 @@ export function spanText(seconds: number, t: Tr): string {
 }
 
 /** Axis and interval of a finding: "pitch · 54.0–83.0 s". */
-export function argsText(args: ToolArgs): string {
+export function argsText(args: ToolArgs, t: Tr): string {
   const parts: string[] = [];
-  if (args.axis) parts.push(args.axis);
-  if (args.start_us != null) parts.push(`${(args.start_us / 1e6).toFixed(1)}–${args.end_us != null ? (args.end_us / 1e6).toFixed(1) : "…"} s`);
+  if (args.axis) parts.push(t(args.axis));
+  if (args.start_us != null) parts.push(t("{s} s", { s: `${(args.start_us / 1e6).toFixed(1)}–${args.end_us != null ? (args.end_us / 1e6).toFixed(1) : "…"}` }));
   return parts.join(" · ");
 }
+
+function sayText(say: SayVar, t: Tr): string {
+  if (typeof say === "string" || typeof say === "number") return String(say);
+  if (Array.isArray(say)) return say.map((part) => sayText(part, t)).join(", ");
+  if ("us" in say) return spanText(say.us / 1e6, t);
+  const phrase = (FINDING_TEXTS as Record<string, string>)[say.id] ?? say.id;
+  return t(phrase, Object.fromEntries(Object.entries(say.vars).map(([name, value]) => [name, sayText(value, t)])));
+}
+
+/** What a finding says, in the language of the app. */
+export const findingText = (f: Finding, t: Tr): string => (f.say?.length ? f.say.map((say) => sayText(say, t)).join(" ") : f.text);
 
 const TUNING_TOOLS = new Set(["log_filter_review", "log_pid_review"]);
 const INCIDENT_FLAGS = new Set<FlagKind>(["crash", "fs", "err"]);
 
-/** The presets in the order this log calls for: an incident first after a crash, failsafe or errors; tuning first when tuning rules fired. */
-function presetOrder(flags: Flag[], findings: Finding[]): LogPreset[] {
+/**
+ * The presets in the order this log calls for: an incident first after a crash, failsafe or errors; then what the
+ * changes since the flight before did; tuning first when tuning rules fired. `changed`: how many parameters differ
+ * from the log before of the same board; undefined when there is none, and then there is nothing to compare with.
+ */
+function presetOrder(flags: Flag[], findings: Finding[], changed?: number): LogPreset[] {
   const incident = flags.some((f) => INCIDENT_FLAGS.has(f.kind));
   const tuning = findings.some((f) => TUNING_TOOLS.has(f.tool));
   const hardware = findings.some((f) => !TUNING_TOOLS.has(f.tool)) || flags.some((f) => f.kind === "batt" || f.kind === "clip");
   const order: LogPreset[] = [];
   if (incident) order.push("incident");
+  if (changed) order.push("compare");
   if (tuning) order.push("tuneQuality", "tune");
   if (hardware) order.push("hardware");
-  order.push("review", "incident", "tuneQuality", "tune", "hardware");
+  order.push("review", ...(changed == null ? [] : ["compare" as const]), "incident", "tuneQuality", "tune", "hardware");
   return [...new Set(order)];
 }
 
@@ -63,21 +86,38 @@ function presetOrder(flags: Flag[], findings: Finding[]): LogPreset[] {
  * The backend puts every tool call, its numbers and the findings in the assistant's context
  * (log_tool_results) while the log is attached, so the prompts carry the intent, not the data.
  */
-export function askAboutLog(id: string, t: Tr, flags: Flag[] = [], found?: Findings | null): void {
-  const starters = presetOrder(flags, found?.findings ?? []).map((key) => ({ label: t(LOG_PRESETS[key].label), text: t(LOG_PRESETS[key].text), id: LOG_PRESETS[key].label }));
+export function askAboutLog(id: string, t: Tr, flags: Flag[] = [], found?: Findings | null, changed?: number): void {
+  const starters = presetOrder(flags, found?.findings ?? [], changed).map((key) => ({ label: t(LOG_PRESETS[key].label), text: t(LOG_PRESETS[key].text), id: LOG_PRESETS[key].label }));
   openAssistant(starters, id);
+}
+
+/** Opens the assistant with the log attached and the question about the flight before it in the composer, not sent. */
+export function askToCompare(id: string, t: Tr): void {
+  openAssistant([], id, t(LOG_PRESETS.compare.text), LOG_PRESETS.compare.label);
 }
 
 type CallDetail = { tool: string; args: ToolArgs & { file?: string }; result: Record<string, any> };
 type FindingsDetail = { file: string; findings: Finding[]; calls: CallDetail[] };
+
+/** Why a tool gave nothing, by how its own message for the assistant starts. */
+function noResult(error: string | undefined, t: Tr): string {
+  if (!error) return t("no result");
+  if (/^(The log has no gyro batch|No gyro vibration data)/.test(error)) return t("the log has no gyro records for it");
+  if (error.startsWith("The log holds the gyro after the filters only")) return t("the log has the gyro only after the filters");
+  if (error.startsWith("The log has no MAG")) return t("the log has no compass records");
+  if (/^(No gyro records in flight|Insufficient armed in-flight|too few samples|no unbroken stretch)/.test(error)) return t("too few records in flight for it");
+  if (error.startsWith("No GPS or origin")) return t("the log has no GPS position");
+  if (error.startsWith("Singular matrix")) return t("too few turns to calibrate the compass by");
+  return error;
+}
 
 const r1 = (v: unknown) => (typeof v === "number" ? +v.toFixed(1) : null);
 
 /** The numbers of one tool call that the findings window shows, from the tool's own result. */
 function callNumbers(call: CallDetail, t: Tr): string {
   const r = call.result;
-  if (r.skipped) return `${t("Not run")}: ${r.error ?? ""}`;
-  if (r.ok === false) return r.not_measured || r.error || t("no result");
+  if (r.skipped) return `${t("Not run")}: ${noResult(r.error, t)}`;
+  if (r.ok === false) return noResult(r.error, t);
   const parts: string[] = [];
   const add = (label: string, value: unknown, unit = "") => {
     const n = r1(value);
@@ -110,20 +150,20 @@ function callNumbers(call: CallDetail, t: Tr): string {
     add("Coverage", r.coverage_pct, " %");
     if (r.orientation?.logged) parts.push(`COMPASS_ORIENT ${r.orientation.logged}${r.orientation.matches === false ? ` → ${r.orientation.best_fit}` : " ✓"}`);
   } else if (call.tool === "log_pid_review") {
-    if (r.not_measured) return r.not_measured;
+    const why: keyof typeof WHY | undefined = r.unmeasured;
+    if (why) return t(WHY[why]);
     const m = r.metrics ?? {};
     add("Overshoot", m.overshoot_pct, " %");
     add("Rise", m.rise_time_ms, " ms");
     add("Phase margin", m.phase_margin_deg, "°");
     add("Gain margin", m.gain_margin_db, " dB");
     add("Bandwidth", m.bandwidth_hz, " Hz");
-    if (!parts.length && r.step_response_unavailable) return r.step_response_unavailable;
   }
   return parts.join(" · ") || "—";
 }
 
 /** What the findings window shows: the stored log, its scan flags and the findings. Also the payload of its detached window. */
-export type FindingsData = { id: string; name: string; flags: Flag[]; findings: Findings | null; pending: boolean };
+export type FindingsData = { id: string; name: string; flags: Flag[]; findings: Findings | null; pending: boolean; changed?: number };
 
 /** One log's flags and findings, with the numbers of each tool call, and the way to the assistant. */
 export function FindingsWindow({ data, onClose, detached = false }: { data: FindingsData; onClose: () => void; detached?: boolean }) {
@@ -174,8 +214,8 @@ export function FindingsWindow({ data, onClose, detached = false }: { data: Find
             : !findings.length ? <p className="log-dim">{t("No rule of the log tools fired on this log.")}</p>
             : findings.map((f, i) => (
               <div className="log-pop-line" key={i}>
-                <span className={`log-flag ${f.severity === "critical" ? "hot" : "amber"}`} title={f.tool}>{toolLabel(f.tool, t)}</span>
-                <span>{argsText(f.args) ? `${argsText(f.args)} · ` : ""}{f.text}</span>
+                <span className={`log-flag ${FINDING_COLOR[f.severity]}`} title={f.tool}>{toolLabel(f.tool, t)}</span>
+                <span>{argsText(f.args, t) ? `${argsText(f.args, t)} · ` : ""}{findingText(f, t)}</span>
               </div>
             ))}
         </section>
@@ -184,7 +224,7 @@ export function FindingsWindow({ data, onClose, detached = false }: { data: Find
             <h4>{t("Tool results")}</h4>
             {detail.calls.map((c, i) => (
               <div className={`log-fd-call${c.result.ok === false ? " off" : ""}`} key={i}>
-                <span><b>{toolLabel(c.tool, t)}</b>{argsText(c.args) ? ` · ${argsText(c.args)}` : ""}<small className="mono">{c.tool}</small></span>
+                <span><b>{toolLabel(c.tool, t)}</b>{argsText(c.args, t) ? ` · ${argsText(c.args, t)}` : ""}<small className="mono">{c.tool}</small></span>
                 <span>{callNumbers(c, t)}</span>
               </div>
             ))}
@@ -193,7 +233,7 @@ export function FindingsWindow({ data, onClose, detached = false }: { data: Find
         ) : error ? <p className="log-dim">{t(error)}</p> : null}
       </div>
       <footer className="log-fd-foot">
-        <button type="button" className="log-act ai" onClick={() => askAboutLog(data.id, t, data.flags, data.findings)}>✦ {t("Analyze with the assistant")}</button>
+        <button type="button" className="log-act ai" onClick={() => askAboutLog(data.id, t, data.flags, data.findings, data.changed)}>✦ {t("Analyze with the assistant")}</button>
       </footer>
     </FloatWindow>
   );

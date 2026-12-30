@@ -20,6 +20,7 @@ with `sitl`.
 | `pid.bin` | Quad X | Stick doublets on each axis in AltHold, rate PIDs at 100 Hz | `log_pid_review` |
 | `sysid.bin` | Quad X | System ID mode chirps on the roll and pitch angle input, from Stabilize | `log_pid_review` |
 | `plane_pid.bin` | Plane | Aileron and elevator doublets in FBWA | `log_pid_review` |
+| `plane_flight.bin` | Plane | None: the flight of `plane_pid.bin` at 10 Hz | the flight score |
 
 SITL limits that the tests take into account:
 

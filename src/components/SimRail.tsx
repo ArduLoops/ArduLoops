@@ -293,7 +293,6 @@ function sitlLine(sample: Sample, t: (key: string, vars?: Record<string, string 
           ram: Math.round(sample.sitl_rss_mb || 0),
         })
       : "";
-  if (phase === "download") return t("Downloading {file}", { file: detail || "SITL" });
   if (phase === "start") return t("Starting {vehicle}…", { vehicle: t(vehicle) });
   if (phase === "run") {
     const hb = sample.frame === "plane" || sample.frame === "copter" ? sample.frame : "";
@@ -325,7 +324,7 @@ function SitlLaunch({
   const physModel = sitlModel(prefs.vehicle, prefs.models[prefs.vehicle]);
   // A model file or plane options set: the physics differs from the stock model, so the section gets a mark.
   const physicsChanged = !!physModel && (!!fileFor(physModel, prefs.files[physModel.id]) || (!!physModel.options && prefs.options.length > 0));
-  const busy = phase === "download" || phase === "start";
+  const busy = phase === "start";
   const engines = (sample.sitl_engines || []).filter((e): e is SitlEngine => e === "native" || e === "wasm");
   const canPick = engines.includes("native") && engines.includes("wasm");
   const engine: SitlEngine | undefined =

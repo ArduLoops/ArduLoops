@@ -91,7 +91,7 @@ fn pid_scan(bytes: &[u8], start_us: Option<u64>, end_us: Option<u64>) -> Option<
         // Parameters are written at the start of the log, before any interval.
         if fmt.name == "PARM" {
             if let (Some(name), Some(val)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
-                if PID_GAIN_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || PID_LOG_PARAMS.contains(&name.as_str()) {
+                if PID_GAIN_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || PID_LOG_PARAMS.contains(&name.as_str()) || name == "SCHED_LOOP_RATE" {
                     scan.parms.insert(name, val);
                 }
             }
@@ -450,8 +450,16 @@ fn pid_bin_weights(sum: &PidSum, windows: usize, top_bin: usize) -> Vec<f64> {
     }).collect()
 }
 
-/// The estimate as an impulse response over one window: lag 0 first, negative lags at the end.
-fn pid_impulse(sum: &PidSum, weights: &[f64], n: usize) -> Vec<f64> {
+/// The estimate bin by bin, as real and imaginary parts.
+fn pid_transfer(sum: &PidSum) -> Vec<(f64, f64)> {
+    (0..sum.sxx.len()).map(|k| {
+        let point = sum.point(k, k + 1, 2);
+        (point.re, point.im)
+    }).collect()
+}
+
+/// A transfer as an impulse response over one window: lag 0 first, negative lags at the end.
+fn pid_impulse(transfer: &[(f64, f64)], weights: &[f64], n: usize) -> Vec<f64> {
     let half = n / 2;
     let mut re = vec![0.0; n];
     let mut im = vec![0.0; n];
@@ -459,13 +467,13 @@ fn pid_impulse(sum: &PidSum, weights: &[f64], n: usize) -> Vec<f64> {
         if weights[k] <= 0.0 {
             continue;
         }
-        let point = sum.point(k, k + 1, 2);
-        if !point.re.is_finite() || !point.im.is_finite() {
+        let point = transfer[k];
+        if !point.0.is_finite() || !point.1.is_finite() {
             continue;
         }
-        re[k] = point.re * weights[k];
+        re[k] = point.0 * weights[k];
         if k > 0 && k < half {
-            im[k] = point.im * weights[k];
+            im[k] = point.1 * weights[k];
             re[n - k] = re[k];
             im[n - k] = -im[k];
         }
@@ -769,7 +777,41 @@ fn pid_step_metrics(step: &PidStep) -> Option<PidStepMetrics> {
 /// A curve that the blocks of the flight agree on and that ends near the target. The end of the
 /// curve is where a target that partly reacted to the vehicle bends the estimate first.
 fn pid_established(m: &PidStepMetrics) -> bool {
-    m.spread.is_some_and(|spread| spread <= 0.05) && (m.steady_state - 1.0).abs() <= 0.2
+    pid_agrees(m.spread, m.steady_state)
+}
+
+fn pid_agrees(spread: Option<f64>, steady_state: f64) -> bool {
+    spread.is_some_and(|spread| spread <= 0.05) && (steady_state - 1.0).abs() <= 0.2
+}
+
+/// What an established step response says of its rate loop. The gain proposals and the response line
+/// of a flight read the same limits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PidPace {
+    Swings,
+    Slow,
+    Sound,
+}
+
+impl PidPace {
+    fn name(self) -> &'static str {
+        match self {
+            PidPace::Swings => "swings",
+            PidPace::Slow => "slow",
+            PidPace::Sound => "sound",
+        }
+    }
+}
+
+/// A loop swings when it overshoots like a loop in the poor zone of the flight score: the same damping, the same edge.
+fn pid_pace(overshoot_pct: f64, rise_time_ms: Option<f64>, phase_margin_deg: Option<f64>) -> PidPace {
+    if overshoot_pct > overshoot(ZONE_BAD / 100.0) * 100.0 {
+        PidPace::Swings
+    } else if phase_margin_deg.is_some_and(|v| v > 52.0) && rise_time_ms.is_some_and(|v| v > 90.0) && overshoot_pct < 6.0 {
+        PidPace::Slow
+    } else {
+        PidPace::Sound
+    }
 }
 
 struct PidResponse {
@@ -787,6 +829,10 @@ struct PidResponse {
     target_rms: f64,
     bands: Vec<PidBand>,
     measured_to_hz: Option<f64>,
+    /// The window length in samples, and for each bin the estimate and how much of it enters the step response.
+    n: usize,
+    transfer: Vec<(f64, f64)>,
+    weights: Vec<f64>,
     /// Why the estimate is not the response of a loop to its target, when it is not.
     /// Then no number and no chart is read from it.
     not_measured: Option<String>,
@@ -897,7 +943,8 @@ fn pid_estimate(names: &PidNames, runs: &[PidRun], fs: f64, dt: f64, referenced:
     let len = ((step_s * fs).round() as usize + 1).min(n / 2);
     let top_bin = (measured_to_hz.unwrap_or(0.0) * n as f64 / fs).ceil() as usize;
     let weights = pid_bin_weights(&spectra.total, spectra.windows, top_bin);
-    let impulse = pid_impulse(&spectra.total, &weights, n);
+    let transfer = pid_transfer(&spectra.total);
+    let impulse = pid_impulse(&transfer, &weights, n);
     if not_measured.is_none() {
         // A rate loop answers within the step length. Another pair may be slower: a quarter window.
         let causal = pid_causal_share(&impulse, if rate_loop { len.max(4) } else { n / 4 });
@@ -922,7 +969,7 @@ fn pid_estimate(names: &PidNames, runs: &[PidRun], fs: f64, dt: f64, referenced:
                 // Jackknife: the curve again without each block in turn. How far those curves
                 // scatter is the standard error of the curve from all the blocks.
                 let curves: Vec<Vec<f64>> = spectra.groups.iter()
-                    .map(|group| pid_step_curve(&pid_impulse(&spectra.total.without(group), &weights, n), len))
+                    .map(|group| pid_step_curve(&pid_impulse(&pid_transfer(&spectra.total.without(group)), &weights, n), len))
                     .collect();
                 let blocks = curves.len() as f64;
                 let mut low = Vec::with_capacity(len);
@@ -951,6 +998,9 @@ fn pid_estimate(names: &PidNames, runs: &[PidRun], fs: f64, dt: f64, referenced:
         target_rms: spectra.target_rms,
         bands,
         measured_to_hz,
+        n,
+        transfer,
+        weights,
         not_measured,
         step,
         step_missing,
@@ -969,22 +1019,12 @@ fn pid_opt(value: Option<f64>, round: fn(f64) -> f64) -> Value {
     value.filter(|v| v.is_finite()).map(|v| json!(round(v))).unwrap_or(Value::Null)
 }
 
-/// Stick steps, the worst tracking moment, and a sustained oscillation, from RATE in deg/s.
+/// Stick steps and the worst tracking moment, from RATE in deg/s.
 #[derive(Default)]
 struct PidEvents {
     steps: usize,
     best_step: Option<(u64, u64, f64)>,
     worst_tracking: Option<(u64, f64)>,
-    oscillation: Option<(u64, u64, f64)>,
-}
-
-/// How long an oscillation of the tracking error has to hold to be reported.
-const PID_OSC_HOLD_S: f64 = 0.5;
-
-fn pid_median(values: &[f64]) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    sorted.get(sorted.len() / 2).copied().unwrap_or(0.0)
 }
 
 fn pid_events(rate_samples: &[(u64, f64, f64)]) -> PidEvents {
@@ -1020,54 +1060,6 @@ fn pid_events(rate_samples: &[(u64, f64, f64)]) -> PidEvents {
         let err = (s.1 - s.2).abs();
         if out.worst_tracking.is_none_or(|worst| err > worst.1) {
             out.worst_tracking = Some((s.0, err));
-        }
-    }
-    // An oscillation of the tracking error counts when it holds: windows of 40 samples, each with at
-    // least three cycles above 8 deg/s peak to peak between 15 and 65 Hz, back to back for at least
-    // PID_OSC_HOLD_S at one frequency (within 20%). One noisy window is not an oscillation.
-    let win_size = 40;
-    if rate_samples.len() > 60 {
-        let mut run: Option<(u64, u64, Vec<f64>)> = None;
-        let mut i = 0;
-        while i + win_size <= rate_samples.len() {
-            let win = &rate_samples[i..i + win_size];
-            let dt = (win[win_size - 1].0.saturating_sub(win[0].0)) as f64 / 1_000_000.0;
-            let mut hit = None;
-            if dt > 0.05 && dt < 0.40 {
-                let mut zero_crossings = 0;
-                let mut max_amp = 0.0f64;
-                let mut min_amp = 0.0f64;
-                for j in 1..win.len() {
-                    let e0 = win[j - 1].2 - win[j - 1].1;
-                    let e1 = win[j].2 - win[j].1;
-                    if (e0 > 0.0 && e1 < 0.0) || (e0 < 0.0 && e1 > 0.0) {
-                        zero_crossings += 1;
-                    }
-                    max_amp = max_amp.max(e1);
-                    min_amp = min_amp.min(e1);
-                }
-                let freq = (zero_crossings as f64 / 2.0) / dt;
-                if zero_crossings >= 6 && max_amp - min_amp > 8.0 && (15.0..=65.0).contains(&freq) {
-                    hit = Some(freq);
-                }
-            }
-            run = match (run, hit) {
-                (Some((start, end, mut freqs)), Some(freq))
-                    if win[0].0.saturating_sub(end) < 50_000 && (freq / pid_median(&freqs) - 1.0).abs() <= 0.2 =>
-                {
-                    freqs.push(freq);
-                    Some((start, win[win_size - 1].0, freqs))
-                }
-                (_, Some(freq)) => Some((win[0].0, win[win_size - 1].0, vec![freq])),
-                (_, None) => None,
-            };
-            if let Some((start, end, freqs)) = &run {
-                if end.saturating_sub(*start) as f64 / 1e6 >= PID_OSC_HOLD_S {
-                    out.oscillation = Some((*start, *end, pid_median(freqs)));
-                    break;
-                }
-            }
-            i += win_size;
         }
     }
     out
@@ -1168,19 +1160,22 @@ const PID_REVIEW_NOTE: &str = concat!(
     "overshoot_pct is the peak above the target, rise_time_ms is from 0.1 to 0.9, and settling_time_ms is when the curve stays within 0.1 of the target; steady_state is where it sits at the end of the curve. ",
     "windows of windows_total entered the estimate: a window where the target barely moved is left out. ",
     "spread is the standard error of the curve, in units of the step, from leaving out one block of the flight at a time. Above 0.05, or null, or with steady_state more than 0.2 from the target, the curve is not established and proposed_params stays empty. ",
+    "pace sums up an established curve: swings is an overshoot above 25.4 %, that of a loop with a damping ratio below 0.4; slow is a rise above 90 ms with less than 6 % of overshoot and more than 52° of phase margin; sound is neither. Null when the curve is not established. ",
     "The slow end of the curve is the part a gust bends first: a steady_state below 1 in a flight with little stick motion is not a finding about the I gain. ",
     "measured_to_hz is how high the estimate is a measurement. Detail faster than that is not measured. ",
     "gain_db is 0 where actual equals target. A frequency_response row with measured false is not a measurement. ",
     "phase_margin_deg, gain_margin_db, and sensitivity_peak_db are of the open loop L = T/(1-T). ",
     "That holds when the pair is Tar and Act of the PID message and the feed-forward gains are zero; margins_unavailable names the condition that failed. ",
     "A null field was not measured. It is not zero. ",
-    "current_params are the gains recorded in the log for this loop. proposed_params holds the gains this tool proposes from a measured response: changed values when a measured number supports a change, the values of current_params when the measured response supports them. Empty means no proposal could be measured: the response was not measured, not established, or this controller is not one the tool tunes; diagnosis says which and what would measure it. ",
+    "current_params are the gains recorded in the log for this loop. proposed_params holds the gains this tool proposes from a measured response: changed values for a loop that swings or is slow, the values of current_params for a sound one. Empty means there is no proposal: the response was not measured, not established, this controller is not one the tool tunes, or no change of its gains helps by calculation; diagnosis says which. ",
+    "A change is calculated, not a fixed percentage: the measured response and the logged gains give the response with other gains at every measured frequency. For a loop that swings it is the smallest cut of P and D that brings the overshoot down to 16 %, at most 30 % per gain in one step; for a slow one the largest common raise of P, I and D, up to 20 %, that keeps it under 4.6 %. ",
+    "predicted is the step response calculated for proposed_params, with the same filters and the same vehicle. It is a calculation: the next measured flight is what confirms it. predicted.reaches false means that the step limit ended the change before the overshoot was down to 16 %. ",
     "logging is the log's own logging setup: firmware is the firmware that wrote it, and sample_hz the rate the source message was written at. ",
     "attitude_fast, attitude_med, pid, and attitude_fullrate read LOG_BITMASK with the bit numbers of ArduPilot 4.x: bits 0, 1, and 12 on ArduCopter, bits 0, 1, and 20 on ArduPlane. For another firmware the bit list at docs.LOG_BITMASK is the reference, and bits_set is the raw value. ",
     "In the ArduPilot 4.x source (docs.rates), ArduCopter writes RATE and PIDR, PIDP, PIDY at the main loop rate with bit 0, and at 10 Hz with only bit 1; the PID messages also need bit 12. ArduPlane writes its rate loops at the main loop rate with bit 20, at 25 Hz with bit 0, and at 10 Hz with bit 1. ",
     "A non-zero LOG_FILE_RATEMAX, or LOG_BLK_RATEMAX on block flash (LOG_BACKEND_TYPE 4), caps the rate of each message. ",
     "gaps counts breaks in the source message longer than five sample periods, and longest_unbroken_s is the longest stretch without one. A logger that does not keep up writes gaps, not a slower rate; with many gaps, few windows enter the estimate, and not_measured then says more about the log than about the flight. ",
-    "An oscillation in diagnosis held for at least 0.5 s at one frequency. ",
+    "key_intervals.oscillation_event is one narrow line in the spectrum of the tracking error, 20 dB or more over the level on both sides of it, averaged over about 6 s; broad noise is not one, and the System ID runs are left out. swing_deg_s is its peak to peak. alias_hz, when set, is the other frequency it can be: the log is written slower than the loop runs, and the two look the same in it. ",
     "system_id_runs are the ArduCopter System ID chirps in the whole log, each with the axis it excited and its TimeUS bounds (end_us null when the log ends during the run). An interval bounded to one run holds that axis's excitation without the rest of the flight.",
 );
 
@@ -1222,7 +1217,7 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
     let (target_axis, des_col, act_col, _, _, _, _, _) = PID_AXES[index];
     let chosen = pid_loop(scan, index);
     let (pid_msg, prefix) = (chosen.pid_msg, chosen.prefix.as_str());
-    let rate_samples = chosen.rate;
+    let (rate_samples, step_s) = (chosen.rate, chosen.step_s);
     let response = match pid_response(scan, index) {
         Ok(response) => response,
         Err(error) => return json!({ "ok": false, "axis": target_axis, "error": error }),
@@ -1230,8 +1225,6 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
     let measured = response.not_measured.is_none();
 
     let param = |suffix: &str| scan.parms.get(&format!("{prefix}{suffix}")).copied();
-    // A gain is proposed only for a loop where P shapes the step response.
-    let p_rule = |value: Option<f64>| value.filter(|_| chosen.proposes);
     let (p_cur, i_cur, d_cur) = (param("P"), param("I"), param("D"));
     let ff_cur = param("FF");
     let dff_cur = param("D_FF");
@@ -1256,77 +1249,35 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
 
     let events = pid_events(rate_samples);
     let lag_samples = if rate_samples.len() >= 100 { rate_samples } else { chosen.pid };
+    // During a System ID run the steady line in the error is the test signal.
+    let test_signal: Vec<(u64, u64)> = scan.system_id.iter().map(|&(start, end, _)| (start, if end > 0 { end } else { u64::MAX })).collect();
+    let oscillation = pid_oscillation(lag_samples, &test_signal);
     let tracking_lag_ms = pid_median_dt(lag_samples).and_then(|dt| pid_tracking_lag_ms(lag_samples, dt));
 
-    let mut diagnosis = Vec::new();
-    let mut recommendations = Vec::new();
-    let mut proposed = BTreeMap::new();
-    let pm = margins.phase_margin_deg;
-    // A change is proposed only from a curve that the blocks of the flight agree on.
-    let established = pid_established;
-    match (&step_metrics, p_rule(p_cur)) {
-        (Some(m), Some(p)) if established(m) && (m.overshoot_pct > 22.0 || pm.is_some_and(|v| v < 32.0)) => {
-            let p_prop = (p * 0.85 * 10000.0).round() / 10000.0;
-            diagnosis.push(match pm {
-                Some(pm) => format!("The {target_axis} rate loop is underdamped: overshoot {:.1}%, phase margin {pm:.1}°.", m.overshoot_pct),
-                None => format!("The {target_axis} rate loop is underdamped: overshoot {:.1}%.", m.overshoot_pct),
-            });
-            recommendations.push(format!("Reduce {prefix}P from {p:.4} to {p_prop:.4}."));
-            proposed.insert(format!("{prefix}P"), json!(p_prop));
-        }
-        (Some(m), Some(p)) if established(m) && pm.is_some_and(|v| v > 52.0) && m.rise_time_ms.is_some_and(|v| v > 90.0) && m.overshoot_pct < 6.0 => {
-            let p_prop = (p * 1.20 * 10000.0).round() / 10000.0;
-            diagnosis.push(format!(
-                "The {target_axis} rate loop is slow with margin to spare: rise time {:.0} ms, overshoot {:.1}%, phase margin {:.1}°.",
-                m.rise_time_ms.unwrap_or(0.0), m.overshoot_pct, pm.unwrap_or(0.0),
-            ));
-            recommendations.push(format!("{prefix}P can rise from {p:.4} to {p_prop:.4}."));
-            proposed.insert(format!("{prefix}P"), json!(p_prop));
-            for (name, cur) in [("D", d_cur), ("I", i_cur)] {
-                if let Some(cur) = cur {
-                    proposed.insert(format!("{prefix}{name}"), json!((cur * 1.15 * 10000.0).round() / 10000.0));
-                }
-            }
-        }
-        (Some(m), _) if !established(m) => {
-            diagnosis.push(format!(
-                "The {target_axis} step response is not established (standard error {}, ends at {:.2} of the target), so no gain change follows from its overshoot of {:.1}%. More held stick inputs on this axis, a longer flight, or System ID mode on it give the blocks of the flight a response to agree on.",
-                m.spread.map(|v| format!("{v:.2}")).unwrap_or_else(|| "not measured: too few windows".into()), m.steady_state, m.overshoot_pct,
-            ));
-        }
-        (Some(m), p) => {
-            diagnosis.push(format!(
-                "The {target_axis} rate loop reaches the target in {} ms with {:.1}% overshoot. No measured number supports a gain change.",
-                m.rise_time_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "an unmeasured".into()), m.overshoot_pct,
-            ));
+    let mut proposed = serde_json::Map::new();
+    let mut advice = None;
+    // Why a loop that is not sound gets no proposal: "gains" (not in the log) or "calculation" (none helps).
+    let mut no_proposal = None;
+    // A change is proposed only from a curve that the blocks of the flight agree on, for a loop where P shapes the step.
+    let settled = step_metrics.as_ref().filter(|m| pid_established(m));
+    let pace = settled.map(|m| pid_pace(m.overshoot_pct, m.rise_time_ms, margins.phase_margin_deg));
+    if let (Some(m), Some(pace), true) = (settled, pace, chosen.proposes) {
+        if pace == PidPace::Sound {
             // Measured and sound: the gains in the log are the proposal.
-            if p.is_some() {
-                for (name, cur) in [("P", p_cur), ("I", i_cur), ("D", d_cur)] {
-                    if let Some(cur) = cur {
-                        proposed.insert(format!("{prefix}{name}"), json!(cur));
-                    }
+            for (name, cur) in [("P", p_cur), ("I", i_cur), ("D", d_cur)] {
+                if let (Some(cur), Some(_)) = (cur, p_cur) {
+                    proposed.insert(format!("{prefix}{name}"), json!(cur));
                 }
             }
-        }
-        (None, _) => {
-            let mut text = format!(
-                "No step response is measured on the {target_axis} axis: {}",
-                response.step_missing.clone().unwrap_or_else(|| "the estimate did not settle near a steady value in this interval.".into()),
-            );
-            if response.fs < PID_STEP_MIN_HZ {
-                text.push_str(if chosen.controller == "copter" {
-                    " On ArduCopter, LOG_BITMASK bit 0 writes RATE and the PID messages at the main loop rate; the PID messages also need bit 12."
-                } else {
-                    " On ArduPlane, LOG_BITMASK bit 20 writes the rate loops at the main loop rate."
-                });
-            } else if response.not_measured.is_some() {
-                text.push_str(" Sharp, held stick inputs on this axis, or System ID mode on it, give the loop a commanded motion to measure.");
+        } else if let Some((now, target_filter_hz)) = pid_logged_gains(&param, &response.source) {
+            advice = if pace == PidPace::Swings { pid_damp(&response, &now, target_filter_hz, m.overshoot_pct) } else { pid_quicken(&response, &now, target_filter_hz) };
+            for (name, to) in advice.iter().flat_map(|a| a.changes.iter()) {
+                proposed.insert(format!("{prefix}{name}"), json!(to));
             }
-            diagnosis.push(text);
+            no_proposal = advice.is_none().then_some("calculation");
+        } else {
+            no_proposal = Some("gains");
         }
-    }
-    if let Some((_, _, hz)) = events.oscillation {
-        diagnosis.push(format!("A sustained {hz:.1} Hz oscillation of the tracking error is on the {target_axis} axis."));
     }
 
     let mut key_intervals = serde_json::Map::new();
@@ -1345,11 +1296,18 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
             "max_error_deg_s": pid_r1(err),
         }));
     }
-    if let Some((start, end, hz)) = events.oscillation {
+    if let Some(line) = &oscillation {
+        // A log written slower than the loop runs shows a faster oscillation mirrored at half its rate.
+        let fs = pid_median_dt(lag_samples).map_or(0.0, |dt| 1.0 / dt);
+        let alias = scan.parms.get("SCHED_LOOP_RATE").is_some_and(|rate| *rate > fs * 1.2).then(|| pid_r1(fs - line.hz));
         key_intervals.insert("oscillation_event".into(), json!({
-            "start_us": start.saturating_sub(500_000),
-            "end_us": end + 500_000,
-            "frequency_hz": pid_r1(hz),
+            "start_us": line.start_us,
+            "end_us": line.end_us,
+            "frequency_hz": pid_r1(line.hz),
+            "swing_deg_s": pid_r1(line.swing),
+            "over_db": pid_r1(line.over_db),
+            "alias_hz": alias,
+            "sample_hz": pid_r1(fs),
         }));
     }
 
@@ -1359,8 +1317,8 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
         { "message": chart_msg, "field": chart_act, "name": "Actual" }
     ]);
     let first_us = rate_samples.first().or(chosen.pid.first()).map(|s| s.0).unwrap_or(0);
-    let (chart_title, chart_start, chart_end) = if let Some((start, end, hz)) = events.oscillation {
-        (format!("{} Control Oscillation ({hz:.1} Hz)", target_axis.to_ascii_uppercase()), start.saturating_sub(500_000), end + 500_000)
+    let (chart_title, chart_start, chart_end) = if let Some(line) = &oscillation {
+        (format!("{} Control Oscillation ({:.1} Hz)", target_axis.to_ascii_uppercase(), line.hz), line.start_us, line.end_us)
     } else if let Some((start, end, _)) = events.best_step {
         (format!("{} Rate Step", target_axis.to_ascii_uppercase()), start.saturating_sub(150_000), end + 400_000)
     } else {
@@ -1408,7 +1366,7 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
         }
     }
 
-    json!({
+    let mut out = json!({
         "ok": true,
         "axis": target_axis,
         "controller": chosen.controller,
@@ -1458,11 +1416,129 @@ fn pid_review_scan(scan: &PidScan, axis: Option<&str>) -> Value {
             "axes": [{ "label": if chart_msg == "RATE" { "deg/s" } else { "rate" }, "lines": chart_lines }],
         },
         "current_params": Value::Object(current),
-        "proposed_params": Value::Object(proposed.into_iter().collect()),
-        "diagnosis": diagnosis,
-        "recommendations": recommendations,
+        "pace": pace.map(PidPace::name),
+        "proposed_params": Value::Object(proposed),
+        "no_proposal": no_proposal,
+        "predicted": advice.as_ref().map(|a| json!({
+            "overshoot_pct": pid_r1(a.overshoot_pct),
+            "rise_time_ms": pid_opt(a.rise_time_ms, pid_r1),
+            "reaches": a.reaches,
+        })),
+        "unmeasured": if settled.is_some() { None } else { Some(pid_unmeasured(&response, step_s)) },
         "note": PID_REVIEW_NOTE,
-    })
+    });
+    let mut diagnosis: Vec<String> = pid_says(&out).iter().map(say_text).collect();
+    match &step_metrics {
+        Some(_) if settled.is_some() => {}
+        Some(m) => diagnosis.insert(0, format!(
+            "The {target_axis} step response is not established (standard error {}, ends at {:.2} of the target), so no gain change follows from its overshoot of {:.1}%. More held stick inputs on this axis, a longer flight, or System ID mode on it give the blocks of the flight a response to agree on.",
+            m.spread.map(|v| format!("{v:.2}")).unwrap_or_else(|| "not measured: too few windows".into()), m.steady_state, m.overshoot_pct,
+        )),
+        None => {
+            let mut text = format!(
+                "No step response is measured on the {target_axis} axis: {}",
+                response.step_missing.clone().unwrap_or_else(|| "the estimate did not settle near a steady value in this interval.".into()),
+            );
+            if response.fs < PID_STEP_MIN_HZ {
+                text.push_str(if chosen.controller == "copter" {
+                    " On ArduCopter, LOG_BITMASK bit 0 writes RATE and the PID messages at the main loop rate; the PID messages also need bit 12."
+                } else {
+                    " On ArduPlane, LOG_BITMASK bit 20 writes the rate loops at the main loop rate."
+                });
+            } else if response.not_measured.is_some() {
+                text.push_str(" Sharp, held stick inputs on this axis, or System ID mode on it, give the loop a commanded motion to measure.");
+            }
+            diagnosis.insert(0, text);
+        }
+    }
+    out["diagnosis"] = json!(diagnosis);
+    out
+}
+
+/// What keeps a review from an established response: "rate" (the log is too slow for it), "gaps" (the log has
+/// breaks) or "moves" (no command to measure the loop by).
+fn pid_unmeasured(response: &PidResponse, step_s: f64) -> &'static str {
+    if response.fs < PID_STEP_MIN_HZ {
+        "rate"
+    } else if response.window_s < 2.0 * step_s {
+        "gaps"
+    } else {
+        "moves"
+    }
+}
+
+/// The gains of a loop as the log names them, with the target filter that RATE's target has not passed yet.
+/// None when the log lacks one that the calculation of other gains needs.
+fn pid_logged_gains(param: &impl Fn(&str) -> Option<f64>, source: &str) -> Option<(PidGains, Option<f64>)> {
+    let on = |name: &str| param(name).is_some_and(|v| v != 0.0);
+    let (ff, d_ff) = (param("FF").unwrap_or(0.0), param("D_FF").unwrap_or(0.0));
+    let d = param("D").unwrap_or(0.0);
+    let d_filter_hz = match param("FLTD") {
+        Some(hz) => hz,
+        None if d == 0.0 => 0.0,
+        None => return None,
+    };
+    // A filter on the error is in the old and the new loop alike, so it cancels, except beside a feed-forward.
+    if (ff != 0.0 || d_ff != 0.0) && (on("FLTE") || on("NEF")) {
+        return None;
+    }
+    let target_filter_hz = if source == "RATE" {
+        if on("NTF") {
+            return None;
+        }
+        Some(param("FLTT")?).filter(|hz| *hz > 0.0)
+    } else {
+        None
+    };
+    Some((PidGains { p: param("P")?, i: param("I").unwrap_or(0.0), d, ff, d_ff, d_filter_hz }, target_filter_hz))
+}
+
+/// What a review found on its axis, as sentences with their numbers: the established response, the gains it leads
+/// to, and an oscillation. The diagnosis and the findings are the same sentences.
+fn pid_says(review: &Value) -> Vec<Value> {
+    let axis = say(match review["axis"].as_str() { Some("pitch") => "axis.pitch", Some("yaw") => "axis.yaw", _ => "axis.roll" }, json!({}));
+    let m = &review["metrics"];
+    let n = |v: &Value, digits: usize| v.as_f64().map_or("?".to_string(), |v| format!("{v:.digits$}"));
+    let changes: Vec<String> = proposed_changes(review).iter().map(change_text).collect();
+    let (then, cut) = (&review["predicted"], format!("{:.0}", PID_STEP_CUT * 100.0));
+    let mut out = Vec::new();
+    match review["pace"].as_str() {
+        Some("swings") => {
+            out.push(say("pid.swings", json!({ "axis": axis, "over": n(&m["overshoot_pct"], 0) })));
+            match (m["phase_margin_deg"].is_null(), m["gain_margin_db"].is_null()) {
+                (false, false) => out.push(say("pid.margins", json!({ "pm": n(&m["phase_margin_deg"], 0), "gm": n(&m["gain_margin_db"], 1) }))),
+                (false, true) => out.push(say("pid.margin", json!({ "pm": n(&m["phase_margin_deg"], 0) }))),
+                _ => {}
+            }
+            match review["no_proposal"].as_str() {
+                Some("gains") => out.push(say("pid.no_gains", json!({}))),
+                Some(_) => out.push(say("pid.no_cut", json!({ "cut": cut }))),
+                None if !changes.is_empty() => {
+                    out.push(say("pid.damp", json!({ "changes": changes, "over": n(&then["overshoot_pct"], 0) })));
+                    if then["reaches"] == false {
+                        out.push(say("pid.step", json!({ "cut": cut })));
+                    }
+                }
+                None => {}
+            }
+        }
+        Some("slow") => {
+            out.push(say("pid.slow", json!({ "axis": axis, "rise": n(&m["rise_time_ms"], 0), "over": n(&m["overshoot_pct"], 0), "pm": n(&m["phase_margin_deg"], 0) })));
+            if !changes.is_empty() {
+                out.push(say("pid.quicken", json!({ "changes": changes, "rise": n(&then["rise_time_ms"], 0), "over": n(&then["overshoot_pct"], 0) })));
+            }
+        }
+        Some(_) => out.push(say("pid.sound", json!({ "axis": axis, "rise": n(&m["rise_time_ms"], 0), "over": n(&m["overshoot_pct"], 0) }))),
+        None => {}
+    }
+    if let Some(wave) = review["key_intervals"].get("oscillation_event") {
+        let seconds = wave["end_us"].as_f64().unwrap_or(0.0) - wave["start_us"].as_f64().unwrap_or(0.0);
+        out.push(say("pid.wave", json!({ "axis": axis, "hz": n(&wave["frequency_hz"], 1), "swing": n(&wave["swing_deg_s"], 0), "sec": format!("{:.0}", seconds / 1e6), "at": at(wave["start_us"].as_u64().unwrap_or(0)) })));
+        if !wave["alias_hz"].is_null() {
+            out.push(say("pid.alias", json!({ "fs": n(&wave["sample_hz"], 0), "hz": n(&wave["alias_hz"], 1) })));
+        }
+    }
+    out
 }
 
 pub fn pid_review(

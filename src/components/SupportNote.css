@@ -1,0 +1,8 @@
+@layer components {
+  .support-note {
+    flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+    margin: 0; padding: 10px 20px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; line-height: 1.4;
+  }
+  .support-note button { margin: 0; padding: 2px 4px; background: transparent; color: var(--cyan); font-size: 13px; box-shadow: none; }
+  .support-note button:hover { background: transparent; text-decoration: underline; }
+}

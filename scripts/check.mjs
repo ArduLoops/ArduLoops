@@ -31,6 +31,8 @@ step("translations", node, ["scripts/check-i18n.mjs"]);
 step("release post", node, ["scripts/news.mjs"]);
 
 if (!fast) {
+  // The desktop build lists the simulator files as resources and does not compile without them.
+  step("simulator files", node, ["scripts/fetch-sitl.mjs"]);
   const cargo = [node, [join(root, "scripts", "with-cargo.mjs"), "cargo"]];
   if (process.platform === "win32") {
     const manifest = "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'";

@@ -319,10 +319,16 @@ fn save_completed_log(st: &mut LinkState, active: ActiveLogDownload) {
         log_dir_key(st)
     };
     st.sample.log_dir = key.clone();
-    let root = crate::db::data_dir().join("logs").join(key);
+    let root = crate::db::data_dir().join("logs").join(&key);
     let time_utc = st.sample.logs.iter().find(|log| log.id == active.id).map(|log| log.time_utc).unwrap_or(0);
-    let path = root.join(crate::dflog::downloaded_log_name(active.id, &active.bytes, time_utc));
+    let name = crate::dflog::downloaded_log_name(active.id, &active.bytes, time_utc);
+    let path = root.join(&name);
     let result = fs::create_dir_all(&root).and_then(|_| fs::write(&path, &active.bytes));
+    if result.is_ok() {
+        // Read at once, so the assistant's log list has its armed time and what changed since the flight before,
+        // also when the Logs table was never opened.
+        std::thread::spawn(move || crate::dflog::scan_log(&format!("{key}/{name}")));
+    }
     let (complete, path, error) = match result {
         Ok(()) => (true, path.display().to_string(), String::new()),
         Err(error) => (true, String::new(), format!("Could not save log: {error}")),

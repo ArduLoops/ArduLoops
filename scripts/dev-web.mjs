@@ -1,4 +1,4 @@
-import { execSync, spawn } from "node:child_process";
+import { execSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
@@ -186,6 +186,8 @@ console.log("ArduLoops  http://127.0.0.1:5173  (Vite HMR + Rust watch)");
 assertPortFree(5173, "Vite");
 assertPortFree(8767, "MAVLink HTTP");
 assertPortFree(8788, "ArduLoops API");
+// The simulator of this platform, downloaded once per ArduPilot commit. Without it the app starts, SITL does not.
+spawnSync(process.execPath, [join(root, "scripts", "fetch-sitl.mjs")], { stdio: "inherit" });
 apiProc = startApi();
 startBridge();
 startVite();

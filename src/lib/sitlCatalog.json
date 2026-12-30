@@ -1,5 +1,5 @@
 {
- "source": "ardupilot 5e0714da7e: Tools/autotest/pysim/vehicleinfo.json, Tools/autotest default_params and models, libraries/SITL. Regenerate with node scripts/gen-sitl-catalog.mjs ../ardupilot",
+ "source": "ardupilot d9c5097c3d: Tools/autotest/pysim/vehicleinfo, Tools/autotest default_params and models, libraries/SITL. Regenerate with node scripts/gen-sitl-catalog.mjs ../ardupilot",
  "base": {
   "copter": {
    "FRAME_TYPE": 0,
@@ -87,7 +87,6 @@
    "ROLL_LIMIT_DEG": 65,
    "LAND_PITCH_DEG": 1,
    "LAND_FLARE_SEC": 3,
-   "LAND_DISARMDELAY": 3,
    "ARSPD_USE": 1,
    "AIRSPEED_MAX": 30,
    "AIRSPEED_MIN": 10,
@@ -574,11 +573,11 @@
     ],
     [
      135,
-     -1
+     1
     ],
     [
      135,
-     1
+     -1
     ],
     [
      -135,
@@ -590,11 +589,11 @@
     ],
     [
      -45,
-     -1
+     1
     ],
     [
      -45,
-     1
+     -1
     ]
    ],
    "frame_json": true
@@ -1449,31 +1448,12 @@
   },
   {
    "vehicle": "plane",
-   "id": "plane-elevrev",
-   "model": "plane-elevrev",
-   "label": "Reversed pitch and yaw",
-   "group": "Plane",
-   "base": "plane",
-   "params": {
-    "SERVO2_REVERSED": 1,
-    "SERVO4_REVERSED": 1,
-    "RC2_REVERSED": 1,
-    "RC4_REVERSED": 1
-   },
-   "frame_json": false,
-   "aero_json": true,
-   "options": true
-  },
-  {
-   "vehicle": "plane",
    "id": "plane-redundant",
    "model": "plane-redundant",
    "label": "Redundant surfaces",
    "group": "Plane",
    "base": "plane",
    "params": {
-    "RC2_REVERSED": 1,
-    "RC4_REVERSED": 1,
     "SERVO2_REVERSED": 0,
     "SERVO9_FUNCTION": 4,
     "SERVO10_FUNCTION": 19,
@@ -1490,47 +1470,8 @@
    "model": "plane-3d",
    "label": "3D aerobatic",
    "group": "Plane",
-   "base": "plane",
-   "params": {
-    "RLL2SRV_RMAX": 75,
-    "RLL2SRV_ACCEL": 0,
-    "RLL_RATE_P": 0.253315,
-    "RLL_RATE_I": 0.039625,
-    "RLL_RATE_D": 0.005096,
-    "RLL_RATE_FF": 0.039625,
-    "RLL_RATE_FLTT": 3.183099,
-    "RLL_RATE_FLTD": 10,
-    "PTCH2SRV_TCONST": 0.75,
-    "PTCH2SRV_RMAX_UP": 75,
-    "PTCH2SRV_RMAX_DN": 75,
-    "PTCH2SRV_ACCEL": 0,
-    "PTCH_RATE_P": 0.361746,
-    "PTCH_RATE_I": 0.27131,
-    "PTCH_RATE_D": 0.007887,
-    "PTCH_RATE_FF": 0.063623,
-    "PTCH_RATE_FLTT": 2.122066,
-    "PTCH_RATE_FLTD": 10,
-    "YAW_RATE_ENABLE": 1,
-    "YAW_RATE_P": 0.6,
-    "YAW_RATE_I": 0.548437,
-    "YAW_RATE_D": 0.03,
-    "YAW_RATE_FF": 0.55,
-    "YAW_RATE_FLTT": 3.18,
-    "YAW_RATE_FLTD": 10,
-    "YAW_RATE_SMAX": 460,
-    "ACRO_ROLL_RATE": 360,
-    "ACRO_YAW_RATE": 60,
-    "ACRO_LOCKING": 2,
-    "AHRS_EKF_TYPE": 10,
-    "TRIM_THROTTLE": 30,
-    "NAVL1_PERIOD": 7,
-    "AIRSPEED_CRUISE": 24,
-    "AIRSPEED_MAX": 30,
-    "ROLL_LIMIT_DEG": 70,
-    "SCR_ENABLE": 1,
-    "SCR_HEAP_SIZE": 350000,
-    "SCR_VM_I_COUNT": 400000
-   },
+   "base": null,
+   "params": {},
    "frame_json": false,
    "aero_json": true,
    "options": true
@@ -1544,67 +1485,39 @@
    "base": "plane",
    "params": {
     "RTL_ALTITUDE": 200,
+    "AIRSPEED_MAX": 80,
+    "AIRSPEED_MIN": 25,
     "FBWB_CLIMB_RATE": 5,
+    "LAND_FLARE_SEC": 2,
     "PTCH_LIM_MAX_DEG": 20,
     "PTCH_LIM_MIN_DEG": -25,
     "ROLL_LIMIT_DEG": 70,
+    "NAVL1_PERIOD": 17,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_FF": 0.69,
+    "PTCH_RATE_I": 0.5,
+    "PTCH_RATE_P": 0.09,
+    "PTCH2SRV_RLL": 1.04,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_FF": 0.57,
+    "RLL_RATE_I": 0.5,
+    "RLL_RATE_P": 0.13,
+    "RLL2SRV_RMAX": 70,
     "SCALING_SPEED": 40,
+    "TECS_CLMB_MAX": 15,
+    "TECS_LAND_ARSPD": 30,
+    "TECS_RLL2THR": 5,
+    "TECS_SINK_MAX": 8.5,
+    "TECS_SINK_MIN": 10,
+    "THR_SLEWRATE": 30,
+    "TKOFF_ROTATE_SPD": 20,
+    "TKOFF_THR_MAX": 100,
+    "AIRSPEED_CRUISE": 40,
+    "TRIM_THROTTLE": 36,
     "WP_LOITER_RAD": 180,
     "WP_RADIUS": 140,
-    "AIRSPEED_MAX": 80,
-    "AIRSPEED_CRUISE": 40,
-    "AIRSPEED_MIN": 28,
-    "AIRSPEED_STALL": 25,
-    "TRIM_THROTTLE": 13,
-    "RLL2SRV_TCONST": 0.3,
-    "RLL2SRV_RMAX": 90,
-    "RLL_RATE_FF": 0.088015,
-    "RLL_RATE_P": 0.192931,
-    "RLL_RATE_I": 0.088015,
-    "RLL_RATE_D": 0.010484,
-    "RLL_RATE_IMAX": 0.666667,
-    "RLL_RATE_FLTT": 5.305164,
-    "RLL_RATE_FLTD": 10,
-    "PTCH2SRV_TCONST": 0.45,
-    "PTCH2SRV_RMAX_UP": 90,
-    "PTCH2SRV_RMAX_DN": 90,
-    "PTCH2SRV_RLL": 1.04,
-    "PTCH_RATE_FF": 1.387508,
-    "PTCH_RATE_P": 0.142701,
-    "PTCH_RATE_I": 1.387508,
-    "PTCH_RATE_D": 0.007158,
-    "PTCH_RATE_IMAX": 0.85,
-    "PTCH_RATE_FLTT": 3.536776,
-    "PTCH_RATE_FLTD": 10,
-    "YAW2SRV_DAMP": 0.4,
-    "YAW2SRV_INT": 0.5,
-    "YAW2SRV_SLIP": 0.5,
-    "TECS_SINK_MIN": 8,
-    "TECS_SINK_MAX": 16,
-    "TECS_CLMB_MAX": 14,
-    "TECS_PITCH_MAX": 20,
-    "TECS_PITCH_MIN": -15,
-    "TECS_RLL2THR": 8.6,
-    "TECS_TIME_CONST": 4,
-    "TECS_THR_DAMP": 0.6,
-    "TECS_PTCH_DAMP": 0.4,
-    "TECS_INTEG_GAIN": 0.2,
-    "THR_SLEWRATE": 80,
-    "NAVL1_PERIOD": 18,
-    "TKOFF_ROTATE_SPD": 26,
-    "TKOFF_THR_MAX": 100,
-    "TKOFF_THR_MIN": 25,
-    "TKOFF_OPTIONS": 1,
-    "TECS_LAND_ARSPD": 32,
-    "TECS_LAND_SPDWGT": 0,
-    "TECS_LAND_PMAX": 0,
-    "TECS_LAND_IGAIN": 0.4,
-    "TECS_LAND_DAMP": 0.8,
-    "TECS_LAND_SINK": 0.5,
-    "TECS_FLARE_HGT": 1.8,
-    "LAND_FLARE_SEC": 2,
-    "LAND_FLARE_ALT": 5.5,
-    "LAND_PITCH_DEG": 5
+    "PTCH_RATE_IMAX": 0.666667,
+    "RLL_RATE_IMAX": 0.666667
    },
    "frame_json": false,
    "aero_json": true,
@@ -1726,14 +1639,14 @@
     "FLTMODE_CH": 8,
     "WP_LOITER_RAD": 80,
     "WP_RADIUS": 50,
-    "RLL_RATE_D": 0.005096,
-    "RLL_RATE_I": 0.039625,
-    "RLL_RATE_P": 0.253315,
+    "RLL_RATE_D": 0,
+    "RLL_RATE_I": 0.15,
+    "RLL_RATE_P": 0.2,
     "RLL2SRV_RMAX": 0,
     "RLL2SRV_TCONST": 0.5,
-    "PTCH_RATE_D": 0.007887,
-    "PTCH_RATE_I": 0.27131,
-    "PTCH_RATE_P": 0.361746,
+    "PTCH_RATE_D": 0,
+    "PTCH_RATE_I": 0.15,
+    "PTCH_RATE_P": 0.2,
     "PTCH2SRV_RLL": 1,
     "NAVL1_PERIOD": 15,
     "ACRO_LOCKING": 1,
@@ -1752,9 +1665,9 @@
     "INS_GYR_CAL": 0,
     "Q_ENABLE": 1,
     "Q_FRAME_CLASS": 10,
-    "PTCH_RATE_FF": 0.063623,
+    "PTCH_RATE_FF": 0.975,
     "PTCH_RATE_IMAX": 0.666667,
-    "RLL_RATE_FF": 0.039625,
+    "RLL_RATE_FF": 0.975,
     "RLL_RATE_IMAX": 0.666667
    },
    "frame_json": false,
@@ -3105,147 +3018,140 @@
    "label": "Mass",
    "unit": "kg",
    "def": 3,
-   "param": "SIM_FRM_MASS"
+   "param": null
   },
   {
    "key": "diagonal_size",
    "label": "Motor-to-motor diagonal",
    "unit": "m",
    "def": 0.35,
-   "param": "SIM_FRM_DIAG_SZ"
+   "param": null
   },
   {
    "key": "refSpd",
    "label": "Reference speed (drag test)",
    "unit": "m/s",
    "def": 15.08,
-   "param": "SIM_FRM_REF_SPD"
+   "param": null
   },
   {
    "key": "refAngle",
    "label": "Reference tilt (drag test)",
    "unit": "°",
    "def": 45,
-   "param": "SIM_FRM_REF_ANG"
+   "param": null
   },
   {
    "key": "refVoltage",
    "label": "Battery voltage at hover",
    "unit": "V",
    "def": 12.09,
-   "param": "SIM_FRM_REF_VOLT"
+   "param": null
   },
   {
    "key": "refCurrent",
    "label": "Current at hover",
    "unit": "A",
    "def": 29.3,
-   "param": "SIM_FRM_REF_AMP"
+   "param": null
   },
   {
    "key": "refAlt",
    "label": "Altitude of the reference test",
    "unit": "m AMSL",
    "def": 593,
-   "param": "SIM_FRM_REF_ALT"
+   "param": null
   },
   {
    "key": "maxVoltage",
    "label": "Full pack voltage",
    "unit": "V",
    "def": 12.6,
-   "param": "SIM_FRM_BAT_VOLT"
+   "param": null
   },
   {
    "key": "battCapacityAh",
    "label": "Battery capacity (0 unlimited)",
    "unit": "Ah",
    "def": 0,
-   "param": "SIM_FRM_BAT_CAP"
+   "param": null
   },
   {
    "key": "refBatRes",
    "label": "Battery resistance",
    "unit": "Ω",
    "def": 0.01,
-   "param": "SIM_FRM_BAT_RES"
+   "param": null
   },
   {
    "key": "propExpo",
    "label": "Thrust curve expo (MOT_THST_EXPO)",
    "unit": "",
    "def": 0.65,
-   "param": "SIM_FRM_EXPO"
+   "param": null
   },
   {
    "key": "refRotRate",
    "label": "Yaw rate at full yaw",
    "unit": "°/s",
    "def": 120,
-   "param": "SIM_FRM_ROT_RATE"
+   "param": null
   },
   {
    "key": "hoverThrOut",
    "label": "Hover throttle output",
    "unit": "0..1",
    "def": 0.39,
-   "param": "SIM_FRM_HOVR_THR"
+   "param": null
   },
   {
    "key": "pwmMin",
    "label": "Motor PWM min",
    "unit": "µs",
    "def": 1000,
-   "param": "SIM_FRM_PWM_MIN"
+   "param": null
   },
   {
    "key": "pwmMax",
    "label": "Motor PWM max",
    "unit": "µs",
    "def": 2000,
-   "param": "SIM_FRM_PWM_MAX"
+   "param": null
   },
   {
    "key": "spin_min",
    "label": "Spin min",
    "unit": "0..1",
    "def": 0.15,
-   "param": "SIM_FRM_SPIN_MIN"
+   "param": null
   },
   {
    "key": "spin_max",
    "label": "Spin max",
    "unit": "0..1",
    "def": 0.95,
-   "param": "SIM_FRM_SPIN_MAX"
+   "param": null
   },
   {
    "key": "slew_max",
    "label": "Motor slew limit",
    "unit": "%/s",
    "def": 150,
-   "param": "SIM_FRM_SLEW_MAX"
+   "param": null
   },
   {
    "key": "disc_area",
    "label": "Total rotor disc area",
    "unit": "m²",
    "def": 0.385,
-   "param": "SIM_FRM_DISCAREA"
+   "param": null
   },
   {
    "key": "mdrag_coef",
    "label": "Momentum drag coefficient",
    "unit": "",
-   "def": null,
-   "param": "SIM_FRM_MDRAG"
-  },
-  {
-   "key": "bbdrag_coef",
-   "label": "Bluff body drag scale",
-   "unit": "",
-   "def": null,
-   "param": "SIM_FRM_BBDRAG"
+   "def": 0.2,
+   "param": null
   },
   {
    "key": "moment_inertia",

@@ -181,7 +181,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "list_logs",
             "description": doc!(
-                "Downloaded DataFlash .bin files on this computer, newest first.",
+                "Downloaded DataFlash .bin files on this computer, newest first, with how long each flight was armed and how many parameters changed before it.",
                 "An `id` from here is the `file` for the local log tools.",
             ),
             "parameters": { "type": "object", "properties": {
@@ -211,13 +211,15 @@ fn tool_schema_static() -> Value {
                 "Pass `names`, at most 40: exact spellings, or patterns with `*` such as `ATC_*`, which need no knowledge of the spelling in that release.",
                 "`off_default` true keeps only the parameters that are not at their default: with `names`, among those; without `names`, in the whole log.",
                 "A result for names also lists the other parameters of the same groups that are not at their default.",
+                "`compare` with the id of another log returns what differs between the two flights: `from` in that log, `to` in `file`. `names` narrows it.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "file": { "type": "string", "description": "An id from `list_logs`, or `local.id` from `vehicle_logs`." },
-                    "names": { "type": "array", "items": { "type": "string" }, "description": "Parameter names or `*` patterns, at most 40. Optional with `off_default`." },
-                    "off_default": { "type": "boolean", "description": "True lists only the parameters whose value in the log is not the default. Defaults to false." }
+                    "names": { "type": "array", "items": { "type": "string" }, "description": "Parameter names or `*` patterns, at most 40. Optional with `off_default` and with `compare`." },
+                    "off_default": { "type": "boolean", "description": "True lists only the parameters whose value in the log is not the default. Defaults to false." },
+                    "compare": { "type": "string", "description": "An id of another log, such as the flight before: lists only the parameters whose values differ. `off_default` is not used with it." }
                 },
                 "required": ["file"]
             }
@@ -375,15 +377,14 @@ fn tool_schema_static() -> Value {
                 "Analyzes gyro vibration noise and the harmonic notch and gyro low-pass from a DataFlash log (equivalent to ArduPilot WebTools FilterReview).",
                 "Simulates the filters batch by batch, with the notch where it tracked at that moment, for the noise left after them and their phase delay at 30 Hz.",
                 "Returns the motor line, each harmonic's level and whether a notch covers it, each motor's frequency, the measured post-filter capture when the log has one, and the settings that leave no more noise than now with the least delay.",
-                "It reads the gyro batch (`ISBH`, `ISBD`) when the log has one, else the raw IMU stream (`GYR`); `source` in the result says which records and captures the spectrum rests on.",
-                "`axis` is `all` (default), `roll`, `pitch`, or `yaw`.",
+                "It reads the gyro batch (`ISBH`, `ISBD`) when the log has one, else the raw IMU stream (`GYR`), all axes together and only the time in flight; `source` in the result says which records and captures the spectrum rests on.",
+                "A log with neither gives no result: `RATE` and `IMU` hold the gyro after the filters.",
                 "`start_us` and `end_us` bound the analyzed flight interval.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "file": { "type": "string", "description": "An id from `list_logs`, or `local.id` from `vehicle_logs`." },
-                    "axis": { "type": "string", "enum": ["all", "roll", "pitch", "yaw"], "description": "Gyro axis to analyze. Defaults to `all`." },
                     "start_us": { "type": "number", "description": "TimeUS lower bound, in microseconds. Omit it for no lower bound." },
                     "end_us": { "type": "number", "description": "TimeUS upper bound, in microseconds. Omit it for no upper bound." }
                 },
@@ -393,7 +394,8 @@ fn tool_schema_static() -> Value {
         {
             "name": "log_audit",
             "description": doc!(
-                "Checks one local log against a fixed set of rules for vibration, clipping, board voltage, battery sag, EKF, GPS, motor saturation, crash events, and failsafe parameters, as ArduPilot WebTools HardwareReport does with FlightMD and ardupilot-mcp rules.",
+                "Checks one local log against a fixed set of rules for vibration, clipping, board voltage, battery sag, EKF, GPS, motor saturation, crashes and loss of control, the failsafes and errors the autopilot reported, refused arming, known bugs of the firmware release, and failsafe parameters, as ArduPilot WebTools HardwareReport does with FlightMD and ardupilot-mcp rules.",
+                "The rules read the time in flight, the outputs that drive motors (`SERVOn_FUNCTION`), and the GPS in use.",
                 "Returns the measured extremes of each subsystem, each rule that fired as an issue with its number, a score counted from those issues, and the intervals around the worst moments.",
                 "A value the log has no records for is null.",
             ),
@@ -448,7 +450,8 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Measures how one rate loop followed its target in a DataFlash log, as ArduPilot WebTools PIDReview does.",
                 "Estimates the closed-loop response from the whole interval and returns it as a step response, with rise time, overshoot, and settling time, and as a frequency response, with bandwidth and coherence.",
-                "Returns phase margin, gain margin, and the sensitivity peak when the log supports them, and the rate gains in the log.",
+                "Returns phase margin, gain margin, and the sensitivity peak when the log supports them, the rate gains in the log, and gains calculated from the measured response with the overshoot they should give.",
+                "Names a steady oscillation of the tracking error, with its frequency and interval.",
                 "It reads the copter loops, the quadplane VTOL loops, or the fixed-wing loops, whichever the log holds more of in the interval, and names that in `controller`.",
                 "A value the log does not support is null.",
                 "`axis` is `roll` (default), `pitch`, or `yaw`.",

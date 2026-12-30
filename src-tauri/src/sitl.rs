@@ -1,13 +1,11 @@
-//! In-app SITL: Mission Planner Cygwin binaries on Windows, firmware
-//! `SITL_x86_64_linux_gnu` ELFs on Linux, and the macOS release bundle
-//! (`resources/sitl`), and on Android arm64 the programs packaged as `libarducopter.so` and
-//! `libarduplane.so` in the APK (`src-tauri/sitl/android`, `scripts/build-sitl-android.sh`). Spawn `--serial0 tcp:5770` for this app, `--serial1 tcp:5760`
-//! for another ground station, and `--serial2 udpclient:127.0.0.1:14550`.
+//! In-app SITL. The app carries arducopter and arduplane built from one ArduPilot commit
+//! (`src-tauri/sitl/sitl.json`, `scripts/build-sitl.sh`): in `resources/sitl` on Windows, macOS and Linux x86_64,
+//! and in the APK as `libarducopter.so` and `libarduplane.so`. Spawn `--serial0 tcp:5770` for this app,
+//! `--serial1 tcp:5760` for another ground station, and `--serial2 udpclient:127.0.0.1:14550`.
 //! A broadcast target drops the GCS reply, so Mission Planner never gets MISSION_COUNT.
-//! On Linux (or with `ARDULOOPS_SITL=wasm`) the WebAssembly build runs instead, in a hidden
+//! On Linux for ARM (or with `ARDULOOPS_SITL=wasm`) the WebAssembly build runs instead, in a hidden
 //! window, on the same ports (`crate::sitl_wasm`).
 use std::fs::{self, File};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -31,24 +29,6 @@ fn lan_ipv4() -> String {
         _ => String::new(),
     }
 }
-
-#[cfg(windows)]
-const MP_SITL: &str = "https://firmware.ardupilot.org/Tools/MissionPlanner/sitl/";
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
-const FW: &str = "https://firmware.ardupilot.org";
-#[cfg(windows)]
-const DLLS: &[&str] = &[
-    "cygatomic-1.dll",
-    "cyggcc_s-1.dll",
-    "cyggcc_s-seh-1.dll",
-    "cyggomp-1.dll",
-    "cygiconv-2.dll",
-    "cygintl-8.dll",
-    "cygquadmath-0.dll",
-    "cygssp-0.dll",
-    "cygstdc++-6.dll",
-    "cygwin1.dll",
-];
 
 #[derive(Clone)]
 pub struct SitlOpts {
@@ -327,7 +307,7 @@ impl SitlCtl {
                 }
             }
             g.engine = if crate::sitl_wasm::wanted(&opts.engine) { "wasm" } else { "native" }.into();
-            g.phase = "download".into();
+            g.phase = "start".into();
             g.detail = String::new();
             g.running = false;
             g.gen
@@ -574,7 +554,7 @@ fn run_job(
         }
     }
 
-    let exe = fetch_sitl(ctl, gen, latest, &root, vehicle)?;
+    let exe = install_sitl(&root, vehicle)?;
     if !ctl.alive(gen) {
         return Ok(());
     }
@@ -805,142 +785,71 @@ fn wait_wasm(ctl: &SitlCtl, gen: u64) -> Result<bool, String> {
     }
 }
 
-fn fetch_sitl(
-    ctl: &SitlCtl,
-    gen: u64,
-    latest: &Mutex<Sample>,
-    root: &Path,
-    vehicle: &str,
-) -> Result<PathBuf, String> {
-    #[cfg(windows)]
-    {
-        let (elf, exe_name) = match vehicle {
-            "plane" => ("ArduPlane.elf", "ArduPlane.exe"),
-            _ => ("ArduCopter.elf", "ArduCopter.exe"),
-        };
-        ensure_url(
-            ctl,
-            gen,
-            latest,
-            &root.join(exe_name),
-            &format!("{MP_SITL}{elf}"),
-            exe_name,
-            1_000_000,
-        )?;
-        for dll in DLLS {
-            ensure_url(
-                ctl,
-                gen,
-                latest,
-                &root.join(dll),
-                &format!("{MP_SITL}{dll}"),
-                dll,
-                4_000,
-            )?;
-        }
-        Ok(root.join(exe_name))
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        let dest = root.join(linux_bin(vehicle));
-        ensure_url(
-            ctl,
-            gen,
-            latest,
-            &dest,
-            &linux_fw_url(vehicle),
-            linux_bin(vehicle),
-            1_000_000,
-        )?;
-        chmod_exec(&dest)?;
-        Ok(dest)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (ctl, gen, latest);
-        let name = macos_bin(vehicle);
-        let src = macos_bundled(name)?;
-        let dest = root.join(name);
-        install_bundled(&src, &dest)?;
-        Ok(dest)
-    }
+/// The SITL program of this platform, ready to start. The one in the app is copied to `root` and runs from there,
+/// so that an app update can replace its own files while a simulator runs. Android starts it from the APK's folder.
+fn install_sitl(root: &Path, vehicle: &str) -> Result<PathBuf, String> {
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     {
-        let _ = (ctl, gen, latest, root);
+        let _ = root;
         android_bundled(vehicle)
     }
-    #[cfg(not(any(
-        windows,
-        target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "android", target_arch = "aarch64")
-    )))]
+    #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
     {
-        let _ = (ctl, gen, latest, root, vehicle);
-        Err("in-app SITL needs Windows, Linux x86_64, macOS or Android arm64".into())
+        let name = format!("{}{}", if vehicle == "plane" { "arduplane" } else { "arducopter" }, std::env::consts::EXE_SUFFIX);
+        let from = bundle_dirs()
+            .into_iter()
+            .find(|dir| dir.join(&name).is_file())
+            .ok_or_else(|| format!("no {name} in this build. In a source tree, run: node scripts/fetch-sitl.mjs"))?;
+        copy_program(&from, root, &name)?;
+        Ok(root.join(name))
     }
 }
 
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
-fn linux_bin(vehicle: &str) -> &'static str {
-    if vehicle == "plane" {
-        "arduplane"
-    } else {
-        "arducopter"
-    }
-}
-
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
-fn linux_fw_url(vehicle: &str) -> String {
-    let folder = if vehicle == "plane" {
-        "Plane"
-    } else {
-        "Copter"
-    };
-    format!(
-        "{FW}/{folder}/stable/SITL_x86_64_linux_gnu/{}",
-        linux_bin(vehicle)
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn macos_bin(vehicle: &str) -> &'static str {
-    if vehicle == "plane" {
-        "arduplane"
-    } else {
-        "arducopter"
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn macos_bundled(name: &str) -> Result<PathBuf, String> {
-    let mut cands = Vec::new();
+/// Where the programs of `resources/sitl` can be: the installed app, or the source tree.
+#[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+fn bundle_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("ARDULOOPS_SITL_DIR") {
-        cands.push(PathBuf::from(dir).join(name));
+        dirs.push(PathBuf::from(dir));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            cands.push(dir.join("../Resources/resources/sitl").join(name));
-            cands.push(dir.join("resources/sitl").join(name));
+    #[cfg(feature = "desktop")]
+    if let Some(app) = crate::app_handle() {
+        use tauri::Manager;
+        if let Ok(dir) = app.path().resource_dir() {
+            dirs.push(dir.join("resources").join("sitl"));
         }
     }
-    cands
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("no bundled macOS SITL ({name}). Release builds include it."))
+    dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("sitl"));
+    dirs
 }
 
-#[cfg(target_os = "macos")]
-fn install_bundled(src: &Path, dest: &Path) -> Result<(), String> {
-    let same = dest.is_file()
-        && fs::metadata(src).ok().map(|m| m.len()) == fs::metadata(dest).ok().map(|m| m.len());
-    if !same {
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+/// Copy the program and, on Windows, the Cygwin libraries beside it. Files with the same content stay.
+#[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+fn copy_program(from: &Path, to: &Path, name: &str) -> Result<(), String> {
+    let mut files = vec![name.to_string()];
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.to_ascii_lowercase().ends_with(".dll") {
+            files.push(file);
         }
-        fs::copy(src, dest).map_err(|e| format!("copy sitl: {e}"))?;
     }
-    chmod_exec(dest)
+    for file in files {
+        let dest = to.join(&file);
+        let bytes = fs::read(from.join(&file)).map_err(|e| format!("{file}: {e}"))?;
+        if fs::read(&dest).is_ok_and(|old| old == bytes) {
+            continue;
+        }
+        let new = to.join(format!("{file}.new"));
+        fs::write(&new, &bytes).map_err(|e| format!("{file}: {e}"))?;
+        #[cfg(unix)]
+        chmod_exec(&new)?;
+        // Windows does not replace a file that a running program uses, but renames it.
+        if fs::rename(&new, &dest).is_err() {
+            let _ = fs::rename(&dest, to.join(format!("{file}.old")));
+            fs::rename(&new, &dest).map_err(|e| format!("{file}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The SITL program in the APK. Android starts programs only from the app's native library folder, where
@@ -967,7 +876,7 @@ fn native_lib_dir(maps: &str) -> Option<PathBuf> {
         .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(unix, not(all(target_os = "android", target_arch = "aarch64"))))]
 fn chmod_exec(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
@@ -1030,137 +939,6 @@ fn watch_pid(ctl: &SitlCtl, gen: u64, latest: &Mutex<Sample>) {
             return;
         }
         ctl.push_latest(latest);
-    }
-}
-
-fn ensure_url(
-    ctl: &SitlCtl,
-    gen: u64,
-    latest: &Mutex<Sample>,
-    dest: &Path,
-    url: &str,
-    label: &str,
-    min_len: u64,
-) -> Result<(), String> {
-    if !ctl.alive(gen) {
-        return Ok(());
-    }
-    if dest.is_file() {
-        if let Ok(meta) = dest.metadata() {
-            if meta.len() >= min_len {
-                return Ok(());
-            }
-        }
-    }
-    ctl.set(gen, "download", label, false, None);
-    ctl.push_latest(latest);
-    download(url, dest, min_len, &mut |frac| {
-        if !ctl.alive(gen) {
-            return;
-        }
-        let pct = (frac * 100.0).round() as u32;
-        ctl.set(gen, "download", &format!("{label} {pct}%"), false, None);
-        ctl.push_latest(latest);
-    })?;
-    Ok(())
-}
-
-fn download(
-    url: &str,
-    dest: &Path,
-    min_len: u64,
-    on_frac: &mut dyn FnMut(f32),
-) -> Result<(), String> {
-    let tmp = dest.with_extension("part");
-    let ureq_err = match download_ureq(url, &tmp, on_frac) {
-        Ok(()) => None,
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Some(e)
-        }
-    };
-    if ureq_err.is_some() {
-        on_frac(0.0);
-        #[cfg(windows)]
-        download_powershell(url, &tmp)?;
-        #[cfg(unix)]
-        download_curl(url, &tmp)?;
-        #[cfg(not(any(windows, unix)))]
-        return Err(ureq_err.unwrap());
-    }
-    let len = tmp.metadata().map(|m| m.len()).unwrap_or(0);
-    if len < min_len {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("short download ({len} bytes)"));
-    }
-    let _ = fs::remove_file(dest);
-    fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-fn download_ureq(url: &str, dest: &Path, on_frac: &mut dyn FnMut(f32)) -> Result<(), String> {
-    let resp = ureq::get(url)
-        .timeout(Duration::from_secs(300))
-        .call()
-        .map_err(|e| e.to_string())?;
-    if resp.status() != 200 {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    let total = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    let mut reader = resp.into_reader();
-    let mut file = File::create(dest).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 65_536];
-    let mut got = 0u64;
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        got += n as u64;
-        if total > 0 {
-            on_frac((got as f32 / total as f32).clamp(0.0, 1.0));
-        }
-    }
-    file.flush().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn download_curl(url: &str, dest: &Path) -> Result<(), String> {
-    let status = Command::new("curl")
-        .args(["-fsSL", "--connect-timeout", "20", "-o"])
-        .arg(dest)
-        .arg(url)
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("curl {status}"))
-    }
-}
-
-#[cfg(windows)]
-fn download_powershell(url: &str, dest: &Path) -> Result<(), String> {
-    let dest_s = dest.to_string_lossy().replace('\'', "''");
-    let url_s = url.replace('\'', "''");
-    let status = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!("Invoke-WebRequest -Uri '{url_s}' -OutFile '{dest_s}' -UseBasicParsing"),
-        ])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("powershell {status}"))
     }
 }
 
@@ -1704,16 +1482,25 @@ Exiting
     }
 
     #[test]
-    fn linux_firmware_urls() {
-        assert_eq!(
-            linux_fw_url("copter"),
-            "https://firmware.ardupilot.org/Copter/stable/SITL_x86_64_linux_gnu/arducopter"
-        );
-        assert_eq!(
-            linux_fw_url("plane"),
-            "https://firmware.ardupilot.org/Plane/stable/SITL_x86_64_linux_gnu/arduplane"
-        );
-        assert_eq!(linux_bin("copter"), "arducopter");
-        assert_eq!(linux_bin("plane"), "arduplane");
+    fn a_new_build_replaces_the_program_and_its_libraries() {
+        let dir = std::env::temp_dir().join(format!("sitl-copy-{}", std::process::id()));
+        let (app, run) = (dir.join("app"), dir.join("run"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(run.join("copter")).unwrap();
+        fs::write(app.join("arducopter"), "new!").unwrap();
+        fs::write(app.join("cygwin1.dll"), "lib").unwrap();
+        fs::write(app.join("NOTICE.txt"), "notice").unwrap();
+        // The same length as the new one: the content decides.
+        fs::write(run.join("arducopter"), "old!").unwrap();
+        fs::write(run.join("copter").join("eeprom.bin"), "parameters").unwrap();
+        for _ in 0..2 {
+            copy_program(&app, &run, "arducopter").unwrap();
+            assert_eq!(fs::read_to_string(run.join("arducopter")).unwrap(), "new!");
+            assert_eq!(fs::read_to_string(run.join("cygwin1.dll")).unwrap(), "lib");
+            assert_eq!(fs::read_to_string(run.join("copter").join("eeprom.bin")).unwrap(), "parameters");
+            assert_eq!(fs::read_dir(&run).unwrap().count(), 3);
+        }
+        assert!(copy_program(&app, &run, "arduplane").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

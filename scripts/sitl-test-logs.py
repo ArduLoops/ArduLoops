@@ -13,7 +13,7 @@ commit.
              this repository.
 
 Needs pymavlink. Scenarios: healthy, notch, notch_raw, vibration, ekf_lane, gps_loss, crash, magfit, motors,
-pid, plane_pid, sysid.
+pid, plane_pid, plane_flight, sysid.
 """
 
 import argparse
@@ -197,6 +197,13 @@ SCENARIOS = {
         "keep": {"RATE", "PIDR", "PIDP", "PIDY", "ATT"},
         "flight": "plane_doublets",
         "speedup": 1,
+    },
+    # The same flight with nothing wrong, at 10 Hz: what the flight score of a plane reads.
+    "plane_flight": {
+        "vehicle": "plane",
+        "params": {"LOG_FILE_RATEMAX": 10},
+        "keep": {"ATT", "ATIS", "PIDR", "PIDP", "AETR", "STAT", "VIBE"},
+        "flight": "plane_doublets",
     },
 }
 

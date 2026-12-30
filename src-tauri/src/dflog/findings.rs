@@ -4,7 +4,10 @@
 
 /// Bump with every change to what a log tool returns for the same log: a field, a value, a rule, or the `note`.
 /// Without it a stored log keeps answering from the cache, and the change reaches no log already imported.
-const FINDINGS_VERSION: u64 = 12;
+const FINDINGS_VERSION: u64 = 17;
+
+/// Bump with every change to what a row carries. The row is made again from the cached results; no tool runs.
+const ROW_VERSION: u64 = 2;
 
 /// One writer at a time for .findings/.
 static FINDINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -67,7 +70,7 @@ fn run_tools(bytes: &[u8]) -> Vec<ToolRun> {
     let run = |tool, axis: Option<&str>, start_us, end_us, result| ToolRun { tool, axis: axis.map(str::to_string), start_us, end_us, result };
     runs.push(run("log_audit", None, None, None, audit_bytes(bytes)));
     let filter = if has_gyro_batch(bytes) {
-        filter_review_bytes(bytes, None, None, None)
+        filter_review_bytes(bytes, None, None)
     } else {
         skipped("The log has no gyro batch (ISBH, ISBD) or raw IMU (GYR). Gyro batch logging is set by INS_LOG_BAT_MASK and INS_LOG_BAT_OPT, raw IMU logging by INS_RAW_LOG_OPT; param_doc says what each does on this firmware.")
     };
@@ -126,38 +129,35 @@ fn change_text(change: &Value) -> String {
 /// Release series behind the latest stable from which the log's firmware is a finding.
 const OLD_FIRMWARE_SERIES: u64 = 2;
 
-/// The findings of one tool call, taken from the tool's own numbers and its own rules.
+/// One finding: its sentences (`say`), the same as one text for the assistant, and the numbers behind them.
+fn finding(run: &ToolRun, severity: &str, kind: &str, says: Vec<Value>, values: Value) -> Value {
+    json!({
+        "tool": run.tool,
+        "severity": severity,
+        "kind": kind,
+        "text": says.iter().map(say_text).collect::<Vec<_>>().join(" "),
+        "say": says,
+        "values": values,
+        "args": run.args(),
+    })
+}
+
+/// The findings of one tool call, taken from the tool's own numbers and its own rules. The PID reviews of a log are
+/// read together, in `pid_findings`.
 fn findings_of(run: &ToolRun) -> Vec<Value> {
     let res = &run.result;
     if res["ok"].as_bool() != Some(true) {
         return Vec::new();
     }
-    let finding = |severity: &str, kind: &str, text: String, values: Value| json!({
-        "tool": run.tool,
-        "severity": severity,
-        "kind": kind,
-        "text": text,
-        "values": values,
-        "args": run.args(),
-    });
     match run.tool {
         "log_audit" => {
             let mut out: Vec<Value> = res["verdict"]["issues"].as_array().into_iter().flatten().map(|issue| {
-                finding(
-                    issue["severity"].as_str().unwrap_or("warning"),
-                    "audit_issue",
-                    issue["message"].as_str().unwrap_or("").to_string(),
-                    json!({ "category": issue["category"] }),
-                )
+                finding(run, issue["severity"].as_str().unwrap_or("warning"), "audit_issue", vec![issue["say"].clone()], json!({ "category": issue["category"] }))
             }).collect();
             let age = &res["hardware"]["firmware_age"];
             if let Some(behind) = age["series_behind"].as_u64().filter(|n| *n >= OLD_FIRMWARE_SERIES) {
-                let text = format!(
-                    "The log was written by firmware {}, {behind} release series behind the latest stable {}.",
-                    age["version"].as_str().unwrap_or("?"),
-                    age["latest_stable"].as_str().unwrap_or("?"),
-                );
-                out.push(finding("info", "firmware_age", text, age.clone()));
+                let text = say("firmware.age", json!({ "version": age["version"].as_str().unwrap_or("?"), "n": behind, "stable": age["latest_stable"].as_str().unwrap_or("?") }));
+                out.push(finding(run, "info", "firmware_age", vec![text], age.clone()));
             }
             out
         }
@@ -166,10 +166,20 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             if changes.is_empty() {
                 return Vec::new();
             }
-            let list = changes.iter().map(|c| change_text(c)).collect::<Vec<_>>().join(", ");
-            let tracked = res["tracked_notch_hz"].as_f64().map(|hz| format!(", notch tracked at {hz} Hz")).unwrap_or_default();
-            let text = format!("Gyro noise peak at {} Hz{tracked}. proposed_params: {list}.", res["primary_peak_hz"].as_f64().unwrap_or(0.0));
-            vec![finding("warning", "filter_proposal", text, json!({
+            let list: Vec<String> = changes.iter().map(change_text).collect();
+            let peak = num_text(&res["primary_peak_hz"]);
+            let noise = if res["tracked_notch_hz"].is_null() {
+                say("filter.peak", json!({ "hz": peak }))
+            } else {
+                say("filter.peak_notch", json!({ "hz": peak, "notch": num_text(&res["tracked_notch_hz"]) }))
+            };
+            // A better setting is not a fault of this one: the same noise with less delay.
+            let sim = &res["simulation"];
+            let gain = say("filter.gain", json!({
+                "from": num_text(&sim["current_phase_delay_ms"]), "to": num_text(&sim["proposed_phase_delay_ms"]),
+                "off_from": num_text(&sim["current_attenuation_db"]), "off_to": num_text(&sim["proposed_attenuation_db"]),
+            }));
+            vec![finding(run, "info", "filter_proposal", vec![noise, say("filter.proposal", json!({ "changes": list })), gain], json!({
                 "peak_hz": res["primary_peak_hz"],
                 "tracked_notch_hz": res["tracked_notch_hz"],
                 "changes": changes,
@@ -182,17 +192,16 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             let motors: Vec<Value> = res["motors"].as_array().into_iter().flatten()
                 .map(|m| json!({ "motor": m["motor"], "diff_pct": m["diff_pct"] }))
                 .collect();
-            let list = motors.iter().map(|m| format!("M{} {:+.1} %", m["motor"], m["diff_pct"].as_f64().unwrap_or(0.0))).collect::<Vec<_>>().join(", ");
+            let list: Vec<String> = motors.iter().map(|m| format!("M{} {:+.1}%", m["motor"], m["diff_pct"].as_f64().unwrap_or(0.0))).collect();
             let b = &res["balance"];
-            let mut text = format!("Motor output against the mean: {list}.");
-            let parts: Vec<String> = ["cg_pitch_bias_pct", "cg_roll_bias_pct", "yaw_twist_pct"].iter()
-                .filter_map(|k| b[*k].as_f64().map(|v| format!("{k} {v:+.1}")))
+            let mut says = vec![say("motors.output", json!({ "motors": list }))];
+            let parts: Vec<Value> = [("cg_pitch_bias_pct", "motors.pitch"), ("cg_roll_bias_pct", "motors.roll"), ("yaw_twist_pct", "motors.yaw")].iter()
+                .filter_map(|(key, id)| b[*key].as_f64().map(|v| say(id, json!({ "v": format!("{v:+.1}") }))))
                 .collect();
             if !parts.is_empty() {
-                let frame = res["frame"]["name"].as_str().unwrap_or("");
-                text.push_str(&format!(" On the {frame} motor matrix: {}.", parts.join(", ")));
+                says.push(say("motors.bias", json!({ "frame": res["frame"]["name"].as_str().unwrap_or(""), "parts": parts })));
             }
-            vec![finding("warning", "motor_balance", text, json!({
+            vec![finding(run, "warning", "motor_balance", says, json!({
                 "motors": motors,
                 "cg_pitch_bias_pct": b["cg_pitch_bias_pct"],
                 "cg_roll_bias_pct": b["cg_roll_bias_pct"],
@@ -205,59 +214,68 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
             if o["matches"].as_bool() != Some(false) {
                 return Vec::new();
             }
-            let text = format!(
-                "COMPASS_ORIENT in the log is {}; the best-fit rotation is {} (cost_ratio {}).",
-                o["logged"].as_str().unwrap_or("?"), o["best_fit"].as_str().unwrap_or("?"), num_text(&o["cost_ratio"]),
-            );
-            vec![finding("warning", "magfit_orientation", text, json!({
+            let text = say("magfit.orientation", json!({
+                "logged": o["logged"].as_str().unwrap_or("?"), "best": o["best_fit"].as_str().unwrap_or("?"), "ratio": num_text(&o["cost_ratio"]),
+            }));
+            vec![finding(run, "warning", "magfit_orientation", vec![text], json!({
                 "logged": o["logged"],
                 "best_fit": o["best_fit"],
                 "cost_ratio": o["cost_ratio"],
-            }))]
-        }
-        "log_pid_review" => {
-            let changes = proposed_changes(res);
-            let oscillation = res["key_intervals"].get("oscillation_event").cloned();
-            if changes.is_empty() && oscillation.is_none() {
-                return Vec::new();
-            }
-            let m = &res["metrics"];
-            let diagnosis: Vec<String> = res["diagnosis"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect();
-            let mut text = diagnosis.join(" ");
-            // The margins the diagnosis does not already state.
-            let mut margins = Vec::new();
-            if let Some(pm) = m["phase_margin_deg"].as_f64().filter(|_| !text.contains("phase margin")) {
-                margins.push(format!("phase_margin_deg {}", r1(pm)));
-            }
-            if let Some(gm) = m["gain_margin_db"].as_f64().filter(|_| !text.contains("gain margin")) {
-                margins.push(format!("gain_margin_db {}", r1(gm)));
-            }
-            if !margins.is_empty() {
-                text.push_str(&format!(" {}.", margins.join(", ")));
-            }
-            if !changes.is_empty() {
-                let list = changes.iter().map(|c| change_text(c)).collect::<Vec<_>>().join(", ");
-                text.push_str(&format!(" proposed_params: {list}."));
-            }
-            let severity = if oscillation.is_some() { "warning" } else { "info" };
-            vec![finding(severity, if oscillation.is_some() { "pid_oscillation" } else { "pid_proposal" }, text.trim().to_string(), json!({
-                "axis": res["axis"],
-                "overshoot_pct": m["overshoot_pct"],
-                "phase_margin_deg": m["phase_margin_deg"],
-                "gain_margin_db": m["gain_margin_db"],
-                "oscillation_hz": oscillation.as_ref().map(|o| o["frequency_hz"].clone()),
-                "diagnosis": diagnosis,
-                "changes": changes,
             }))]
         }
         _ => Vec::new(),
     }
 }
 
+/// The review that tells how a loop answered: a System ID run comes after the review of the whole flight, so a run
+/// that measured the loop wins. None when none of them measured it.
+fn pid_measured<'a>(reviews: &[&'a Value]) -> Option<&'a Value> {
+    reviews.iter().rev().find(|review| review["pace"].is_string()).copied()
+}
+
+/// One finding per axis at most, from all the reviews of that axis: the response that was measured, when it is not
+/// sound, and a steady oscillation. A response that was not established is not a finding: it says nothing of the tune.
+fn pid_findings(runs: &[ToolRun]) -> Vec<Value> {
+    ["roll", "pitch", "yaw"].iter().filter_map(|axis| {
+        let of_axis: Vec<&ToolRun> = runs.iter()
+            .filter(|run| run.tool == "log_pid_review" && run.axis.as_deref() == Some(*axis) && run.result["ok"] == true)
+            .collect();
+        let reviews: Vec<&Value> = of_axis.iter().map(|run| &run.result).collect();
+        let measured = pid_measured(&reviews).filter(|review| review["pace"] != "sound");
+        let wave = reviews.iter().find(|review| review["key_intervals"]["oscillation_event"].is_object()).copied();
+        let shown = measured.or(wave)?;
+        let run = of_axis.iter().find(|run| std::ptr::eq(&run.result, shown))?;
+        // The sentences of both, when the response and the oscillation come from different reviews.
+        let mut of_both = shown.clone();
+        if measured.is_none() {
+            of_both["pace"] = Value::Null;
+        }
+        if let Some(wave) = wave {
+            of_both["key_intervals"] = wave["key_intervals"].clone();
+        }
+        let m = &shown["metrics"];
+        let slow = measured.is_some_and(|review| review["pace"] == "slow") && wave.is_none();
+        Some(finding(run, if slow { "info" } else { "warning" }, if measured.is_some() { "pid_response" } else { "pid_oscillation" }, pid_says(&of_both), json!({
+            "axis": axis,
+            "pace": of_both["pace"],
+            "overshoot_pct": m["overshoot_pct"],
+            "phase_margin_deg": m["phase_margin_deg"],
+            "gain_margin_db": m["gain_margin_db"],
+            "oscillation_hz": wave.map(|review| &review["key_intervals"]["oscillation_event"]["frequency_hz"]),
+            "changes": proposed_changes(shown),
+            "predicted": shown["predicted"],
+        })))
+    }).collect()
+}
+
 /// Findings and the calls made, for one log's bytes. Returns the cache document.
 fn findings_document(bytes: &[u8]) -> Value {
-    let runs = run_tools(bytes);
-    let findings: Vec<Value> = runs.iter().flat_map(findings_of).collect();
+    let mut runs = run_tools(bytes);
+    let mut findings: Vec<Value> = runs.iter().flat_map(findings_of).collect();
+    findings.extend(pid_findings(&runs));
+    for run in runs.iter_mut().filter(|run| run.tool == "log_audit") {
+        run.result = audit_for_reading(run.result.take());
+    }
     let calls: Vec<Value> = runs.iter().map(|run| {
         let mut call = json!({ "tool": run.tool, "args": run.args(), "ok": run.result["ok"].as_bool() == Some(true) });
         if let Some(error) = run.result["error"].as_str() {
@@ -274,6 +292,33 @@ fn findings_document(bytes: &[u8]) -> Value {
         results.insert(tool_key(run.tool, run.axis.as_deref(), run.start_us, run.end_us), run.result);
     }
     json!({ "version": FINDINGS_VERSION, "findings": findings, "calls": calls, "results": results })
+}
+
+/// How each rate loop answered its target in the flight, from the PID reviews this app made of the log.
+/// `zone` is that of the flight score, by the damping of a loop that overshoots so. `gains` is how the loop's gains
+/// are named: the answer holds until one of them changes. An axis with no measured answer says `why` instead.
+fn responses(calls: &Value, results: &Value) -> Vec<Value> {
+    PID_AXES.iter().filter_map(|row| {
+        let axis = row.0;
+        let reviews: Vec<&Value> = calls.as_array().into_iter().flatten()
+            .filter(|call| call["tool"] == "log_pid_review" && call["args"]["axis"] == axis)
+            .filter_map(|call| results.get(tool_key("log_pid_review", Some(axis), call["args"]["start_us"].as_u64(), call["args"]["end_us"].as_u64())))
+            .filter(|review| review["ok"] == true)
+            .collect();
+        let review = pid_measured(&reviews).or(reviews.first().copied())?;
+        let gains = match review["controller"].as_str() {
+            Some("fixed wing") => row.7.to_string(),
+            Some("quadplane VTOL") => format!("Q_A_RAT_{}_", row.3),
+            _ => format!("ATC_RAT_{}_", row.3),
+        };
+        if review["pace"].is_null() {
+            return Some(json!({ "axis": axis, "gains": gains, "pace": null, "why": review["unmeasured"] }));
+        }
+        let m = &review["metrics"];
+        let score = damping(m["overshoot_pct"].as_f64().unwrap_or(0.0) / 100.0) * 100.0;
+        let zone = if score < ZONE_BAD { "bad" } else if score < ZONE_GOOD || review["pace"] == "slow" { "fair" } else { "good" };
+        Some(json!({ "axis": axis, "gains": gains, "pace": review["pace"], "zone": zone, "rise_ms": m["rise_time_ms"], "overshoot_pct": m["overshoot_pct"] }))
+    }).collect()
 }
 
 fn findings_dir() -> PathBuf {
@@ -298,7 +343,7 @@ fn write_findings_file(hash: &str, doc: &Value) {
     }
 }
 
-/// The findings and calls of a log, without the full results: what a /logs/local row carries.
+/// The findings, the calls and the response of a log, without the full results: what a /logs/local row carries.
 /// Kept in its own small file, so the list does not parse every cached result.
 fn findings_summary(hash: &str) -> Value {
     if !is_hex16(hash) {
@@ -307,9 +352,24 @@ fn findings_summary(hash: &str) -> Value {
     fs::read(findings_dir().join(format!("{hash}.row.json")))
         .ok()
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .filter(|row| row["version"].as_u64() == Some(FINDINGS_VERSION) && row["findings"].is_array())
-        .map(|row| json!({ "findings": row["findings"], "calls": row["calls"] }))
+        .filter(|row| row["version"].as_u64() == Some(FINDINGS_VERSION) && row["row"].as_u64() == Some(ROW_VERSION) && row["findings"].is_array())
+        .map(|row| json!({ "findings": row["findings"], "calls": row["calls"], "response": row["response"] }))
         .unwrap_or(Value::Null)
+}
+
+fn write_findings_row(hash: &str, doc: &Value) {
+    let row = json!({
+        "version": FINDINGS_VERSION,
+        "row": ROW_VERSION,
+        "findings": doc["findings"],
+        "calls": doc["calls"],
+        "response": responses(&doc["calls"], &doc["results"]),
+    });
+    let path = findings_dir().join(format!("{hash}.row.json"));
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, row.to_string()).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
 }
 
 /// Runs the tools on one stored log and caches the document under its hash. False when the log
@@ -323,7 +383,10 @@ fn analyze_log(id: &str) -> bool {
         digest.update(&bytes);
         hex_prefix(&digest.finalize())
     });
-    if read_findings_file(&hash).is_some_and(|doc| doc["findings"].is_array()) && !findings_summary(&hash).is_null() {
+    if let Some(doc) = read_findings_file(&hash).filter(|doc| doc["findings"].is_array()) {
+        if findings_summary(&hash).is_null() {
+            write_findings_row(&hash, &doc);
+        }
         return true;
     }
     let doc = findings_document(&bytes);
@@ -339,12 +402,7 @@ fn analyze_log(id: &str) -> bool {
     merged["findings"] = doc["findings"].clone();
     merged["calls"] = doc["calls"].clone();
     write_findings_file(&hash, &merged);
-    let row = json!({ "version": FINDINGS_VERSION, "findings": doc["findings"], "calls": doc["calls"] });
-    let path = findings_dir().join(format!("{hash}.row.json"));
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, row.to_string()).is_ok() {
-        let _ = fs::rename(&tmp, &path);
-    }
+    write_findings_row(&hash, &doc);
     true
 }
 
@@ -476,7 +534,7 @@ fn result_digest(tool: &str, res: &Value) -> Value {
         "log_filter_review" => &["sample_rate_hz", "primary_peak_hz", "tracked_notch_hz", "motor_hz", "motor_spread_hz", "estimated_hover_throttle", "harmonics", "current_params", "proposed_params", "simulation", "measured_post_filter", "needs_update"],
         "log_motor_balance" => &["hover_interval", "motors_count", "overall_avg_pwm", "motors", "balance", "issues"],
         "log_magfit" => &["compass", "fit_type", "samples", "coverage_pct", "orig_error_mgauss", "fit_error_mgauss", "reduction_pct", "orientation", "params", "within_limits", "outside_limits", "coordinates", "analyzed_interval"],
-        "log_pid_review" => &["axis", "controller", "source", "reference", "sample_hz", "logging", "system_id_runs", "windows", "windows_total", "not_measured", "measured_to_hz", "step_response_unavailable", "metrics", "margins_unavailable", "current_params", "proposed_params", "diagnosis", "key_intervals"],
+        "log_pid_review" => &["axis", "controller", "source", "reference", "sample_hz", "logging", "system_id_runs", "windows", "windows_total", "not_measured", "measured_to_hz", "step_response_unavailable", "metrics", "margins_unavailable", "pace", "unmeasured", "current_params", "proposed_params", "predicted", "diagnosis", "key_intervals"],
         _ => &[],
     };
     let mut out = serde_json::Map::new();
@@ -514,9 +572,13 @@ fn proposed_changes(res: &Value) -> Vec<Value> {
 }
 
 pub fn findings_context(id: &str) -> Option<String> {
-    let body = findings_detail(id, true)?;
+    let mut body = findings_detail(id, true)?;
+    // `say` is the finding's text once more, in parts for the app to translate.
+    for finding in body["findings"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        finding.remove("say");
+    }
     Some(format!(
-        "ArduLoops ran the local log tools on this file when it was stored. calls lists each call with its arguments and the numbers it returned; the chart and curve samples are left out. Calls without start_us and end_us cover the whole file and do not isolate a single phase or brief event such as takeoff or landing; inspect that interval with log_inspect and log_query or log_compute when the question is about a specific moment. The same call with the same arguments returns the full cached result. A call with skipped true was not made, and error says why. log_magfit ran with its defaults: compass 1, fit_type iron, motor_comp none. findings lists the rules those results fired, in the tools' own words and numbers; an empty list means none fired. current_params in a result are the logged settings that tool read. proposed_params is what that tool proposes from a measurement: a value equal to current_params is one the measurement supports, and an empty proposed_params means nothing was measured to propose from; that result says why. notes has each tool's own reading of its fields.\n{body}"
+        "ArduLoops ran the local log tools on this file when it was stored. calls lists each call with its arguments and the numbers it returned; the chart and curve samples are left out. Calls without start_us and end_us cover the whole file and do not isolate a single phase or brief event such as takeoff or landing; inspect that interval with log_inspect and log_query or log_compute when the question is about a specific moment. The same call with the same arguments returns the full cached result. A call with skipped true was not made, and error says why. log_magfit ran with its defaults: compass 1, fit_type iron, motor_comp none. findings lists the rules those results fired, in the tools' own words and numbers; an empty list means none fired. current_params in a result are the logged settings that tool read. proposed_params is what that tool proposes from a measurement: a value equal to current_params is one the measurement supports, and an empty proposed_params means that the tool has no proposal; that result says why. notes has each tool's own reading of its fields.\n{body}"
     ))
 }
 
@@ -552,6 +614,7 @@ pub fn findings_detail(id: &str, analyze: bool) -> Option<Value> {
         "tool": f["tool"],
         "severity": f["severity"],
         "text": f["text"],
+        "say": f["say"],
         "args": f["args"],
     })).collect();
     Some(json!({ "file": id, "findings": findings, "calls": calls, "notes": notes }))
@@ -628,6 +691,7 @@ mod findings_tests {
         let filter = notch["findings"].as_array().unwrap().iter().find(|f| f["kind"] == json!("filter_proposal")).expect("filter finding");
         assert!(filter["values"]["changes"].as_array().unwrap().iter().any(|c| c["name"] == json!("INS_HNTCH_FREQ")), "{filter}");
         assert!(filter["text"].as_str().unwrap().contains("INS_HNTCH_FREQ 60 → "), "{filter}");
+        assert_eq!(filter["say"][0]["id"], json!("filter.peak_notch"), "{filter}");
 
         assert!(has(&findings_document(&sitl("vibration")), "audit_issue", "vibration"));
         assert!(has(&findings_document(&sitl("ekf_lane")), "audit_issue", "ekf"));
@@ -636,14 +700,47 @@ mod findings_tests {
         let crash = findings_document(&sitl("crash"));
         let lost = crash["findings"].as_array().unwrap().iter().find(|f| f["values"]["category"] == json!("crash")).expect("crash finding");
         assert_eq!(lost["severity"], json!("critical"), "{lost}");
+        // The assistant's copy of the audit has the sentence once.
+        let audit = &crash["results"][tool_key("log_audit", None, None, None).as_str()];
+        assert!(audit["verdict"]["issues"][0]["message"].is_string() && audit["verdict"]["issues"][0].get("say").is_none(), "{}", audit["verdict"]);
 
-        // The PID finding carries the tool's margins and its proposal, with the axis it was read on.
+        // The PID finding carries the tool's margins, its proposal and what that is calculated to give.
         let pid = findings_document(&sitl("pid"));
         let tune = pid["findings"].as_array().unwrap().iter().find(|f| f["tool"] == json!("log_pid_review")).expect("pid finding");
-        assert!(tune["values"]["phase_margin_deg"].is_number(), "{tune}");
-        assert!(tune["args"]["axis"].is_string(), "{tune}");
+        assert_eq!(tune["kind"], json!("pid_response"), "{tune}");
+        assert!(tune["values"]["phase_margin_deg"].is_number() && tune["args"]["axis"].is_string(), "{tune}");
         assert!(!tune["values"]["changes"].as_array().unwrap().is_empty(), "{tune}");
-        assert!(tune["text"].as_str().unwrap().contains("proposed_params"), "{tune}");
+        assert!(tune["values"]["predicted"]["overshoot_pct"].as_f64() < tune["values"]["overshoot_pct"].as_f64(), "{tune}");
+    }
+
+    #[test]
+    fn one_pid_finding_per_axis_from_the_review_that_measured_it() {
+        let run = |axis: &str, start: Option<u64>, result: Value| ToolRun { tool: "log_pid_review", axis: Some(axis.into()), start_us: start, end_us: start.map(|s| s + 10), result };
+        let wave = json!({ "oscillation_event": { "start_us": 1_000_000, "end_us": 9_000_000, "frequency_hz": 14.1, "swing_deg_s": 22.0, "sample_hz": 100.0, "alias_hz": 85.9 } });
+        let runs = vec![
+            // The whole flight did not settle on an answer; its overshoot is no finding.
+            run("roll", None, json!({ "ok": true, "axis": "roll", "pace": null, "metrics": { "overshoot_pct": 70.0 }, "key_intervals": {} })),
+            run("pitch", None, json!({ "ok": true, "axis": "pitch", "pace": null, "metrics": { "overshoot_pct": 70.0 }, "key_intervals": wave })),
+            run("yaw", None, json!({ "ok": true, "axis": "yaw", "pace": "sound", "metrics": { "overshoot_pct": 3.0 }, "key_intervals": {} })),
+            run("pitch", Some(5), json!({
+                "ok": true, "axis": "pitch", "pace": "swings", "key_intervals": {},
+                "metrics": { "overshoot_pct": 59.4, "phase_margin_deg": 22.2, "gain_margin_db": 3.1 },
+                "current_params": { "ATC_RAT_PIT_P": 0.06, "ATC_RAT_PIT_D": 0.005 }, "proposed_params": { "ATC_RAT_PIT_D": 0.0035 },
+                "predicted": { "overshoot_pct": 27.0, "rise_time_ms": 18.0, "reaches": false },
+            })),
+        ];
+        let found = pid_findings(&runs);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["args"]["start_us"], json!(5), "{}", found[0]);
+        assert_eq!(found[0]["kind"], json!("pid_response"));
+        assert_eq!(found[0]["severity"], json!("warning"));
+        let text = found[0]["text"].as_str().unwrap();
+        for part in ["overshoots its target by 59%", "Phase margin 22°, gain margin 3.1 dB", "ATC_RAT_PIT_D 0.005 → 0.0035", "27%", "14.1 Hz", "85.9 Hz"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("70"), "{text}");
+        // The app builds the same text from the sentences.
+        assert_eq!(found[0]["say"].as_array().unwrap().iter().map(say_text).collect::<Vec<_>>().join(" "), text);
     }
 
     #[test]

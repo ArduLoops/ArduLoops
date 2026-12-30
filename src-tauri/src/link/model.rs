@@ -802,7 +802,10 @@ struct LinkState {
     rc_in_thr: i32,
     angle_max: f64,
     have_att_target: bool,
+    /// NAV_CONTROLLER_OUTPUT.alt_error as it came; `alt_below_target` gives it one sign.
     alt_error: Option<f64>,
+    /// flight_sw_version of AUTOPILOT_VERSION; `None` until it arrives.
+    flight_sw: Option<u32>,
     target_system: u8,
     target_component: u8,
     active_log_download: Option<ActiveLogDownload>,
@@ -873,6 +876,7 @@ impl LinkState {
             angle_max: 30.0,
             have_att_target: false,
             alt_error: None,
+            flight_sw: None,
             target_system: 1,
             target_component: 1,
             active_log_download: None,

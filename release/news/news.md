@@ -1,10 +1,8 @@
-### What's new in 2.22.0
+### What's new in 2.23.0
 
-Move a Betaflight or iNav board to ArduPilot together with the assistant, and see what it does at every step.
+Did the last change make your vehicle fly better? The flights of each board are now on one graph.
 
-- **Move to ArduPilot** — connect the board to your computer over USB. The assistant finds the matching ArduPilot board, writes the firmware once you approve it, and carries over the settings that can be carried over. The old firmware is saved on the computer first.
-- **Plan and steps** — see what the assistant is doing now, what is done and what is left.
-- **Notes while it works** — write at any moment: the assistant reads your message before its next step.
-- **New cards** — the old and the new value side by side. Take out what you don't want written, then approve the rest.
-- **Chat archive** — put old chats away, bring them back, or clear several at once.
-- **Formulas** — calculations in the answers now read as formulas.
+- **Flights** — in Logs, every flight is a point on a graph: good, fair or poor. Next to it you see what you changed before the flight and which flight was the best. The table of logs is still there.
+- **Compare with the previous flight** — the assistant names the changed parameters and says what got better and what got worse. If the flight got worse, it proposes the old values.
+- **Log findings** — the checks of PID, filters and hardware are more accurate, and their explanations are now in Ukrainian too.
+- **Simulator** — the same ArduPilot 4.7.3 on a computer and on a phone. There is no separate download any more.

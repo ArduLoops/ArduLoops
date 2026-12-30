@@ -1156,6 +1156,49 @@ mod boot_identity_tests {
 }
 
 #[cfg(test)]
+mod alt_target_tests {
+    use super::*;
+    use mavlink::dialects::ardupilotmega::{AUTOPILOT_VERSION_DATA, GLOBAL_POSITION_INT_DATA, NAV_CONTROLLER_OUTPUT_DATA};
+
+    /// The altitude target the app shows at 20 m, when the vehicle reports this version and alt_error.
+    fn target(frame: &str, version: Option<[u8; 4]>, alt_error: f32) -> Option<f64> {
+        let mut st = LinkState::new();
+        st.sample.frame = frame.into();
+        let hdr = MavHeader { system_id: 1, component_id: st.target_component, sequence: 0 };
+        handle_msg(&mut st, &hdr, MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA { relative_alt: 20_000, ..Default::default() }));
+        handle_msg(&mut st, &hdr, MavMessage::NAV_CONTROLLER_OUTPUT(NAV_CONTROLLER_OUTPUT_DATA { alt_error, ..Default::default() }));
+        if let Some(v) = version {
+            let flight_sw_version = u32::from_be_bytes(v);
+            handle_msg(&mut st, &hdr, MavMessage::AUTOPILOT_VERSION(AUTOPILOT_VERSION_DATA { flight_sw_version, ..Default::default() }));
+        }
+        apply_d_targets(&mut st);
+        st.sample.alt_tar
+    }
+
+    const STABLE: u8 = 255;
+    const BETA: u8 = 128;
+
+    #[test]
+    fn a_target_above_the_vehicle_is_above_it() {
+        // 5 m below the target. Copter 4.7.0 to 4.7.3 say it with a minus.
+        for v in [[4, 7, 0, BETA], [4, 7, 0, STABLE], [4, 7, 3, STABLE]] {
+            assert_eq!(target("copter", Some(v), -5.0), Some(25.0), "{v:?}");
+        }
+        for v in [[4, 5, 7, STABLE], [4, 6, 3, STABLE], [4, 7, 4, BETA], [4, 7, 4, STABLE], [4, 8, 0, 0], [5, 7, 0, STABLE]] {
+            assert_eq!(target("copter", Some(v), 5.0), Some(25.0), "{v:?}");
+        }
+        for v in [None, Some([4, 6, 3, STABLE]), Some([4, 7, 0, STABLE]), Some([4, 7, 3, STABLE]), Some([4, 8, 0, 0])] {
+            assert_eq!(target("plane", v, 5.0), Some(25.0), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_copter_of_unknown_version_shows_no_target() {
+        assert_eq!(target("copter", None, 5.0), None);
+    }
+}
+
+#[cfg(test)]
 mod log_dir_tests {
     use super::*;
 

@@ -7,9 +7,10 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "./Assistant.css";
-import { ai, type AiStatus, type Chat, type CloudDoc, type LiveTurn, type LocalLog, type Msg, type Proposal } from "../assistant/api";
+import { ai, type AiAccount, type AiStatus, type Chat, type CloudDoc, type LiveTurn, type LocalLog, type Msg, type Proposal } from "../assistant/api";
 import { DEFAULT_MODELS, formatCredits, formatTokens, formatUsd, loadCachedModels, syncModelsDev } from "../assistant/models";
 import { IMAGES_PER_MESSAGE, imageFiles, shrinkImage } from "../assistant/images";
+import { AccountRow } from "./AccountRow";
 import { ConnectStrip, Disconnected } from "./Disconnected";
 import { ProfileCard } from "./ProfileForm";
 import { TurnRate } from "./TurnRate";
@@ -28,8 +29,10 @@ import { ASK_ASSISTANT, takeFocusRequest, type AskDetail } from "../lib/assistan
 import { useNavParam } from "../lib/nav";
 import { emptyStarters, screenStarters } from "../i18n/starters";
 import { cardError } from "../lib/cardError";
+import { CAN_SUPPORT, openSupport, shownDate, supportState } from "../lib/support";
 import { toolFace, type ToolKind } from "../lib/toolLabels";
 import { noteAgentMissionUpload } from "../lib/missionPlan";
+import { useLogQueue } from "../lib/logQueue";
 import { getAskStarters, getSetupView, getViewOff, sentView, setAskStarters, setViewOff, setWaitingCards, subscribeSetupView, viewLabel, type SetupView } from "../lib/setupView";
 import { getLuaQuote, quoteLabel, setLuaQuote, subscribeLuaQuote, type LuaQuote } from "../luaQuote";
 import { subscribe } from "../mav/store";
@@ -1381,6 +1384,7 @@ export function Assistant({
   const provider = status?.active?.provider || "";
   // On Cloud the station uses one model; there is nothing to pick.
   const cloud = Boolean(status?.account?.signed_in && status.active?.storage === "hosted");
+  const cloudAccount = cloud ? status?.account ?? null : null;
   const models = cloud ? [] : (dynamicModels[provider] || MODELS[provider] || []);
   // A turn on Cloud names no model: the server picks it. One left from the user's own key is dropped.
   useEffect(() => {
@@ -1466,6 +1470,8 @@ export function Assistant({
             cloud={cloud}
             bench={status?.bench || null}
             quota={hostedQuota(status)}
+            account={cloudAccount}
+            onOptions={onOpenOptions}
             onPick={pickChat}
             onDraft={draftFrom}
             onModel={setModel}
@@ -1580,6 +1586,8 @@ export function Assistant({
               cloud={cloud}
               bench={status?.bench || null}
               quota={hostedQuota(status)}
+              account={cloudAccount}
+              onOptions={onOpenOptions}
               compact={!detached || narrow}
               onPick={pickChat}
               onDraft={draftFrom}
@@ -1700,7 +1708,7 @@ function PlusIcon({ d }: { d: string }) {
 }
 
 function ChatPane({
-  t, chats, chatId, messages, proposals, draft, busy, followUser, note, model, models, cloud, bench, quota, compact,
+  t, chats, chatId, messages, proposals, draft, busy, followUser, note, model, models, cloud, bench, quota, account, onOptions, compact,
   onPick, onDraft, onModel, onSend, onRetry, onDecision, onCancelWait, onOpenWizard, wizardOpenId, onNew, onBench, onStop,
   query, onQuery, reasoning, onReasoning, provider, onRename, onMove, onCancel,
   logs, logId, onLog, images, onImages, onImported, onContinue, drone, live, flow, home,
@@ -1720,6 +1728,9 @@ function ChatPane({
   cloud: boolean;
   bench: { left_s: number } | null;
   quota: { left: number; limit: number; credits: number | null } | null;
+  /** The signed-in Cloud account; null on the user's own key. */
+  account: AiAccount | null;
+  onOptions: () => void;
   compact?: boolean;
   /** The full-page chat on Home: while nothing is linked, the empty chat offers the ways to link. */
   home?: boolean;
@@ -1812,6 +1823,7 @@ function ChatPane({
   const [importNote, setImportNote] = useState("");
   const [importDone, setImportDone] = useState("");
   const pickedLog = logs.find((item) => item.id === logId);
+  const newLog = !!useLogQueue().saved;
   const [renaming, setRenaming] = useState("");
   const [scope, setScope] = useState<"all" | "drone" | "archive">("drone");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -1981,6 +1993,8 @@ function ChatPane({
                     {block.msg.at === -1 ? <StreamReply text={block.msg.body} /> : <FailureNotice
                       body={block.msg.body}
                       t={t}
+                      account={index === held.length - 1 ? account : null}
+                      onOptions={onOptions}
                       onRetry={index === held.length - 1 && !busy && lastAsk ? () => onRetry(lastAsk.text, lastAsk.images) : undefined}
                     />}
                     {block.msg.body && !failureParts(block.msg.body) && !TURN_NOTICES.includes(block.msg.body) ? (
@@ -2242,11 +2256,16 @@ function ChatPane({
             {droneOnly ? <button type="button" onClick={() => setScope("all")}>{t("Show all chats")}</button> : null}
           </p>
         ) : null}
-        {moved ? (
-          <p className="ai-moved" role="status">
-            <span>{moved.text}</span>
-            {moved.undo ? <button type="button" onClick={() => moveChats(moved.undo!, "restore")}>{t("Undo")}</button> : null}
-          </p>
+        {moved || account ? (
+          <div className="ai-chats-foot">
+            {moved ? (
+              <p className="ai-moved" role="status">
+                <span>{moved.text}</span>
+                {moved.undo ? <button type="button" onClick={() => moveChats(moved.undo!, "restore")}>{t("Undo")}</button> : null}
+              </p>
+            ) : null}
+            {account ? <AccountRow account={account} onOpen={onOptions} /> : null}
+          </div>
         ) : null}
       </aside>
       )}
@@ -2348,7 +2367,7 @@ function ChatPane({
                 <div className="ai-prompts">
                   {((viewOn || logId) && askStarters.length
                     ? askStarters.map((s) => (typeof s === "string" ? { label: s, text: s } : s))
-                    : (viewOn && setupView && screenStarters(setupView, drone.ok, t)) || emptyStarters(drone.frame, drone.ok)).map((s) => (
+                    : (viewOn && setupView && screenStarters(setupView, drone.ok, t)) || emptyStarters(drone.frame, drone.ok, newLog)).map((s) => (
                     <button type="button" key={s.text} title={s.label === s.text ? undefined : t(s.text)} onClick={() => { onDraft(t(s.text), ("id" in s && s.id) || s.label); box.current?.focus(); }}>{t(s.label)}</button>
                   ))}
                 </div>
@@ -2827,15 +2846,47 @@ function failureParts(body: string): { kind: string; said: string; raw: string }
   return { kind, said: provider ? `${provider[1]}: ${text}` : text, raw: rest.trim() };
 }
 
-function FailureNotice({ body, t, onRetry }: { body: string; t: (k: string) => string; onRetry?: () => void }) {
+const OUT_OF_CREDITS = "The AI budget for this period is used up.";
+
+function FailureNotice({ body, t, account, onOptions, onRetry }: {
+  body: string;
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  /** The Cloud account, for the latest notice only: it says what to do when the credits ran out. */
+  account: AiAccount | null;
+  onOptions: () => void;
+  onRetry?: () => void;
+}) {
   const parts = failureParts(body);
   if (!parts) return <AssistantMarkdown text={shownNotice(body, t)} />;
-  const kind = t(parts.kind);
+  // Nothing broke when the credits ran out: the notice is calm and says what comes next.
+  const spent = parts.kind === OUT_OF_CREDITS;
+  const kind = spent ? t("The AI credits are used up.") : t(parts.kind);
+  // Credits added since then: Retry is all that is needed.
+  const empty = spent && account?.credits != null && account.credits.left <= 0;
+  const supported = supportState(account) !== "none";
   return (
     <>
-      <div className="ai-fail" role="alert">
+      <div className={spent ? "ai-fail calm" : "ai-fail"} role={spent ? "status" : "alert"}>
         <b>{kind.charAt(0).toUpperCase() + kind.slice(1)}</b>
         {parts.said ? <p>{parts.said}</p> : null}
+        {empty ? (
+          <>
+            <p>
+              {account.periodEnd
+                ? t("New monthly credits come on {date}.", { date: shownDate(account.periodEnd) })
+                : [
+                  supported ? "" : t("Free credits are given once."),
+                  !CAN_SUPPORT ? t("To go on, connect your own API key.")
+                    : supported ? t("To go on, add credits or connect your own API key.")
+                      : t("To go on, support the project or connect your own API key."),
+                ].filter(Boolean).join(" ")}
+            </p>
+            <p className="ai-fail-next">
+              {CAN_SUPPORT ? <button type="button" onClick={openSupport}>{supported ? t("Add credits") : t("Support the project")}</button> : null}
+              <button type="button" onClick={onOptions}>{t("Use my own key")}</button>
+            </p>
+          </>
+        ) : null}
         {parts.raw ? (
           <details>
             <summary>{t("Details")}</summary>

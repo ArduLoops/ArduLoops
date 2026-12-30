@@ -14,6 +14,17 @@ struct MotorStat {
     count_curr: usize,
 }
 
+/// The motor, from 1, that an output with this SERVOn_FUNCTION drives (SRV_Channel.h): k_motor1..8 are 33..40,
+/// k_motor9..12 are 82..85, k_motor13..32 are 160..179. 41 to 44 are other functions.
+fn motor_of(function: f64) -> Option<u32> {
+    match function as u32 {
+        f @ 33..=40 => Some(f - 32),
+        f @ 82..=85 => Some(f - 73),
+        f @ 160..=179 => Some(f - 147),
+        _ => None,
+    }
+}
+
 pub fn motor_balance_bytes(
     bytes: &[u8],
     start_us: Option<u64>,
@@ -40,13 +51,10 @@ pub fn motor_balance_bytes(
 
     // Determine number of active motors and mapping
     let mut motor_channels = Vec::new();
-    for i in 1..=12 {
-        let key = format!("SERVO{}_FUNCTION", i);
-        if let Some(&fn_val) = parms.get(&key) {
-            let f = fn_val as u32;
-            if (33..=44).contains(&f) {
-                motor_channels.push((f - 32, i)); // (motor_idx, servo_channel)
-            }
+    // RCOU holds outputs 1 to 14.
+    for i in 1..=14 {
+        if let Some(motor) = parms.get(&format!("SERVO{i}_FUNCTION")).and_then(|f| motor_of(*f)) {
+            motor_channels.push((motor, i)); // (motor_idx, servo_channel)
         }
     }
     motor_channels.sort_by_key(|m| m.0);

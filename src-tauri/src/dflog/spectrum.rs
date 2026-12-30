@@ -206,6 +206,11 @@ fn gyro_batch_fft_bytes(bytes: &[u8]) -> Value {
 }
 
 fn scan_gyro(bytes: &[u8]) -> GyroScan {
+    scan_gyro_in(bytes, &|_| true)
+}
+
+/// The scan over the batches and raw windows that `keep` takes by their time.
+fn scan_gyro_in(bytes: &[u8], keep: &dyn Fn(u64) -> bool) -> GyroScan {
     let formats = parse_formats(bytes);
     let mut batches: BTreeMap<u16, GyroBatch> = BTreeMap::new();
     let mut throttle = Vec::new();
@@ -247,7 +252,7 @@ fn scan_gyro(bytes: &[u8]) -> GyroScan {
                 parts: BTreeMap::new(),
             });
         } else if fmt.name == "CTUN" {
-            if let (Some(t), Some(v)) = (time_us(fmt, values), field_f64(fmt, values, "ThO")) {
+            if let (Some(t), Some(v)) = (time_us(fmt, values), throttle_out(fmt, values)) {
                 if v.is_finite() {
                     throttle.push((t, v));
                 }
@@ -299,6 +304,12 @@ fn scan_gyro(bytes: &[u8]) -> GyroScan {
         windows = raw_windows(&raw, &mut source);
     }
     drop(raw);
+    let found = windows.len();
+    windows.retain(|window| keep(window.time_us));
+    if source.kind == "raw" && windows.len() < found {
+        let first = windows.first().map(|window| window.instance);
+        source.seconds = windows.iter().filter(|window| Some(window.instance) == first).map(|window| (RAW_WINDOW / 2) as f64 / window.rate).sum();
+    }
     source.windows = windows.len();
     let mut groups: BTreeMap<u64, GyroGroup> = BTreeMap::new();
     for batch in &windows {

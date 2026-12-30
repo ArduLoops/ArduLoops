@@ -203,6 +203,12 @@ fn field_f64(fmt: &Fmt, values: &[Value], label: &str) -> Option<f64> {
     values.get(idx)?.as_f64().or_else(|| values.get(idx)?.as_u64().map(|n| n as f64)).or_else(|| values.get(idx)?.as_i64().map(|n| n as f64))
 }
 
+/// CTUN.ThO as a share, 0..1. ArduPlane writes it in percent; its CTUN is the one with NavRoll.
+fn throttle_out(fmt: &Fmt, values: &[Value]) -> Option<f64> {
+    let percent = fmt.labels.iter().any(|l| l == "NavRoll");
+    field_f64(fmt, values, "ThO").map(|v| if percent { v / 100.0 } else { v })
+}
+
 /// Unit names recorded beside the message. An empty result means this file named none.
 fn column_units(bytes: &[u8], message: &str) -> BTreeMap<String, String> {
     let formats = parse_formats(bytes);

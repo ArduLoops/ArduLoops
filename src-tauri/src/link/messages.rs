@@ -1178,6 +1178,7 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
                 st.sample.log_dir = log_dir_key(st);
             }
             log::info!("params: AUTOPILOT_VERSION ftp={:?}", st.ftp_capable);
+            st.flight_sw = Some(v.flight_sw_version);
             // Docs and source lookups follow this firmware.
             crate::research::note_board_firmware(&st.sample.frame, v.flight_sw_version);
         }

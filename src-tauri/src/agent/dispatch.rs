@@ -775,7 +775,7 @@ pub(crate) fn list_logs_brief(mut listed: Value, args: &Value) -> Value {
     let count = matched.len();
     let logs: Vec<Value> = matched.into_iter().take(limit).map(|row| {
         let mut item = serde_json::Map::new();
-        for key in ["id", "bytes", "saved_at", "flight_utc", "board", "original_name"] {
+        for key in ["id", "bytes", "saved_at", "flight_utc", "armed_s", "params_changed", "board", "original_name", "note"] {
             if !row[key].is_null() {
                 item.insert(key.into(), row[key].clone());
             }
@@ -791,6 +791,9 @@ pub(crate) fn list_logs_brief(mut listed: Value, args: &Value) -> Value {
         "An id is {vehicle}/{sha256_16}_{flight stamp}_{onboard_id}.bin: the vehicle's boot uid (or imported), the hash of the contents, ",
         "the flight time in UTC, and the number the vehicle gave it. ",
         "`flight_utc` is the first GPS time in the file and `board` the board in its startup line; they are left out when the file has none. ",
+        "`armed_s` is how long the vehicle was armed; 0 is a log of the bench. It is left out when the log does not show its arming, or the app has not read that log yet. ",
+        "`params_changed` counts the parameters that differ from the log before it of the same vehicle, a bench log included; it is left out when there is none before it. ",
+        "`note` is what the user wrote about that flight. ",
         "This is not the on-board list; that is vehicle_logs.",
     ));
     if logs.iter().any(|row| row["source"] == "cloud") {
@@ -1161,7 +1164,7 @@ fn run_tool(
             json!({ "limit": n, "lines": lines })
         }
         "propose_param" | "set_param" => set_param_tool(args, sample, c, chat),
-        "list_logs" => list_logs_brief(crate::dflog::list_logs_with_cloud(), args),
+        "list_logs" => list_logs_brief(crate::dflog::list_logs_for_assistant(), args),
         "log_inspect" => log_inspect_tool(args, file),
         "log_params" => log_params_tool(args, file),
         "log_schema" => log_schema_tool(args, file),
@@ -1858,6 +1861,9 @@ fn log_params_tool(args: &Value, file: &str) -> Value {
         return json!({ "ok": false, "error": "file is required. file is an id from list_logs, or local.id from vehicle_logs." });
     }
     let names = arg_strings(args, "names", "name", 40);
+    if let Some(other) = args["compare"].as_str().map(str::trim).filter(|other| !other.is_empty()) {
+        return crate::dflog::log_params_between(file, other, &names);
+    }
     crate::dflog::log_params(file, &names, args["off_default"].as_bool().unwrap_or(false))
 }
 
@@ -2024,10 +2030,9 @@ fn log_filter_review_tool(args: &Value, file: &str) -> Value {
     if file.is_empty() {
         return json!({ "ok": false, "error": "file is required. file is an id from list_logs, or local.id from vehicle_logs." });
     }
-    let axis = args.get("axis").and_then(|v| v.as_str());
     let start_us = args.get("start_us").and_then(|v| v.as_u64());
     let end_us = args.get("end_us").and_then(|v| v.as_u64());
-    let val = crate::dflog::cached_tool(file, "log_filter_review", axis, start_us, end_us, || crate::dflog::filter_review(file, axis, start_us, end_us));
+    let val = crate::dflog::cached_tool(file, "log_filter_review", None, start_us, end_us, || crate::dflog::filter_review(file, start_us, end_us));
     with_log_hash(file, val)
 }
 

@@ -233,8 +233,6 @@ fn sample_keys(m: &Model) -> String {
     keys.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")
 }
 
-/// The model file fields, for the assistant: what each key is, its unit, and the SIM_FRM_ parameter that changes it
-/// while the simulator runs.
 /// Where the physics puts each motor the model file leaves out: SIM_Motor places it at its table angle, `diagonal_size`
 /// from the centre (`SIM_Motor.cpp` setup_params), with the table's yaw factor.
 pub fn frame_motors(m: &Model) -> Option<Value> {
@@ -252,6 +250,8 @@ pub fn frame_motors(m: &Model) -> Option<Value> {
     Some(serde_json::json!({ "diagonal_size": diag, "motors": rows }))
 }
 
+/// The model file fields, for the assistant: what each key is, its unit, and the SIM_FRM_ parameter (ArduPilot 4.8
+/// and later) that changes it while the simulator runs.
 pub fn fields_json(m: &Model) -> Value {
     let row = |f: &Field| {
         let mut v = serde_json::json!({ "key": f.key, "what": f.label });

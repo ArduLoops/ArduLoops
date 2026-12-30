@@ -178,6 +178,8 @@ mod link_wait_tests {
             {"id": "B1/bb_20261115162926_2.bin", "bytes": 20, "saved_at": "2026-11-15T16:29:26Z", "board": "DAKEFPVH743"},
         ]));
         assert!(!out["note"].as_str().unwrap().contains("cloud:"), "the cloud sentence comes only with a cloud row");
+        let flown = list_logs_brief(json!({"logs": [{"id": "B1/dd.bin", "bytes": 5, "source": "downloaded", "armed_s": 127.0, "params_changed": 3, "note": "new props"}]}), &json!({}));
+        assert_eq!(flown["logs"][0], json!({"id": "B1/dd.bin", "bytes": 5, "armed_s": 127.0, "params_changed": 3, "note": "new props"}));
         let cloud = list_logs_brief(listed, &json!({"query": "dakef"}));
         assert_eq!(cloud["count"], 1);
         let cloud = list_logs_brief(json!({"logs": [{"id": "cloud:cc", "bytes": 30, "source": "cloud", "vehicle": "B2", "flight_utc": null}]}), &json!({}));

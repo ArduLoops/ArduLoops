@@ -13,13 +13,21 @@ export type SentStarter = { id: string; edited: boolean };
 export type AiAccount = {
   signed_in: boolean;
   email?: string;
+  /** Set by the user in the cabinet; empty: none. Read it through lib/support.ts shownName. */
+  name?: string;
   plan?: string;
-  /** Bought a Big or Biggest support pack, or supports monthly. */
+  /** The supporter badge is on. Read it through lib/support.ts, which knows an older API. */
   supporter?: boolean;
+  /** monthly: pays each month. active: the badge is on until `until` (0: no end). past: has paid before. */
+  support?: { state: "monthly" | "active" | "past" | "none"; until: number };
+  /** When the credits of the period start again, ms. 0: they do not, free credits are given once. */
+  periodEnd?: number;
   used?: number | null;
   limit?: number | null;
   /** AI credits (one cent of model spend each). left is what this period, rollover, and bought credits leave. */
   credits?: { left: number; budget: number; rollover: number; extra: number } | null;
+  /** AI credits of a typical request. The server follows the model and its price. */
+  typicalCredits?: number;
   models?: Record<string, string[]>;
 };
 
@@ -169,7 +177,7 @@ export const ai = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  filterReview: (body: { file: string; axis?: "all" | "roll" | "pitch" | "yaw"; start_us?: number; end_us?: number }) =>
+  filterReview: (body: { file: string; start_us?: number; end_us?: number }) =>
     json<Record<string, unknown>>("/logs/filter_review", {
       method: "POST",
       body: JSON.stringify(body),

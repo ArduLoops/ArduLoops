@@ -14,8 +14,8 @@ function walk(dir) {
   return out;
 }
 
-// uk_starters.ts, uk_mission.ts, uk_sitl.ts and uk_tools.ts are merged into uk (uk.ts), so their keys count as uk keys.
-const ukSrc = ["uk.ts", "uk_starters.ts", "uk_mission.ts", "uk_sitl.ts", "uk_tools.ts"].map((f) => readFileSync(join(root, "i18n", f), "utf8")).join("\n");
+// uk_starters.ts, uk_mission.ts, uk_sitl.ts, uk_tools.ts and uk_findings.ts are merged into uk (uk.ts), so their keys count as uk keys.
+const ukSrc = ["uk.ts", "uk_starters.ts", "uk_mission.ts", "uk_sitl.ts", "uk_tools.ts", "uk_findings.ts"].map((f) => readFileSync(join(root, "i18n", f), "utf8")).join("\n");
 const ukKeys = new Set();
 {
   const re = /(?:^|\n)\s*(?:(\w+)|"((?:\\.|[^"\\])*)")\s*:/g;
@@ -26,7 +26,7 @@ const ukKeys = new Set();
 const used = new Set();
 const tRe = /\bt\(\s*"((?:\\.|[^"\\])*)"/g;
 for (const file of walk(root)) {
-  if (/i18n\/uk(_starters|_mission|_sitl|_tools)?\.ts$/.test(file.replace(/\\/g, "/"))) continue;
+  if (/i18n\/uk(_starters|_mission|_sitl|_tools|_findings)?\.ts$/.test(file.replace(/\\/g, "/"))) continue;
   const src = readFileSync(file, "utf8");
   tRe.lastIndex = 0;
   let m;
@@ -101,6 +101,11 @@ for (const rel of ["cascade.ts", "mav/axis.ts", "plane/cascade.ts"]) {
   for (const m of cat.models) if (m.vehicle === "plane") { used.add(m.label); used.add(m.group); }
   for (const o of cat.plane_options) used.add(o.label);
   for (const f of [...cat.frame_fields, ...cat.motor_fields, ...cat.aero_fields]) used.add(f.label);
+}
+
+{
+  // Findings of the local log tools: the backend names a sentence of this catalog and gives its numbers.
+  for (const text of Object.values(JSON.parse(readFileSync(join(root, "lib/findingTexts.json"), "utf8")))) used.add(text);
 }
 
 {

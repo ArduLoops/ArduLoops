@@ -32,6 +32,8 @@ tools:
 | LAND_PITCH_CD | LAND_PITCH_DEG | ×0.01, cdeg to deg | Plane 4.5 | libraries/AP_Landing/AP_Landing.cpp |
 | ARSPD_FBW_MIN | AIRSPEED_MIN | same value | Plane 4.2 | ArduPlane/Parameters.cpp |
 | ARSPD_FBW_MAX | AIRSPEED_MAX | same value | Plane 4.2 | ArduPlane/Parameters.cpp |
+| Q_YAW_RATE_MAX | Q_PLT_Y_RATE | same value | Plane 4.3 | ArduPlane/quadplane.cpp |
+| ARSPD_TUBE_ORDER | ARSPD_TUBE_ORDR | same value | 4.4 | libraries/AP_Airspeed/AP_Airspeed.cpp |
 | RNGFNDn_MIN_CM | RNGFNDn_MIN | ×0.01, cm to m | 4.7 | libraries/AP_RangeFinder/AP_RangeFinder_Params.cpp |
 | RNGFNDn_MAX_CM | RNGFNDn_MAX | ×0.01, cm to m | 4.7 | libraries/AP_RangeFinder/AP_RangeFinder_Params.cpp |
 | RNGFNDn_GNDCLEAR | RNGFNDn_GNDCLR | ×0.01, cm to m | 4.7 | libraries/AP_RangeFinder/AP_RangeFinder_Params.cpp |

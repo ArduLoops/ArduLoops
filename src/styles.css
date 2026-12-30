@@ -38,6 +38,7 @@
     --cyan-bg: #0f2230;
     --cyan-fill: #15516a;
     --violet: #c4b5fd;
+    --heart: #ff5470;
     --hot-ink: #f4a3a2;
     /* Stacking of app-wide fixed layers (local popovers keep small numbers). */
     --z-fab: 40;

@@ -1,0 +1,498 @@
+The wasm board of ArduPilot 4.8 (https://github.com/ArduPilot/ardupilot/pull/34206, commits 640c74e76c to 9f79100d84)
+on ArduPilot 4.7, and the fix that lets a copter without ESC telemetry take off (https://github.com/ArduPilot/ardupilot/pull/34070,
+commit 3dd9542a08). scripts/build-sitl.sh applies it when the pinned release has no such board. GPLv3, as ArduPilot.
+Remove this file when src-tauri/sitl/sitl.json is at 4.8 or later.
+
+diff --git a/ArduCopter/takeoff_check.cpp b/ArduCopter/takeoff_check.cpp
+index ce20f56c0ff1..97ce24234e82 100644
+--- a/ArduCopter/takeoff_check.cpp
++++ b/ArduCopter/takeoff_check.cpp
+@@ -7,13 +7,15 @@
+ // detects if the vehicle should be allowed to takeoff or not and sets the motors.blocked flag
+ void Copter::takeoff_check()
+ {
+-#if HAL_WITH_ESC_TELEM && FRAME_CONFIG != HELI_FRAME
++#if FRAME_CONFIG != HELI_FRAME
+     // if motors have become unblocked return immediately
+     // this ensures the motors can only be blocked immediately after arming
+     uint32_t now_ms = AP_HAL::millis();
+     if (!motors->get_spoolup_block()) {
+         takeoff_check_warning_ms = now_ms;
++#if HAL_WITH_ESC_TELEM
+         takeoff_check_state.warning_ms = now_ms;
++#endif
+         return;
+     }
+ 
+@@ -25,8 +27,13 @@ void Copter::takeoff_check()
+         return;
+     }
+ 
++#if HAL_WITH_ESC_TELEM
+     // Run the common motor checks (called early so it can clear its warning timer when disarmed)
+     const bool motor_check_passed = motors_takeoff_check(g2.takeoff_rpm_min, g2.takeoff_rpm_max);
++#else
++    // without ESC telemetry there is nothing to check so the motors always pass
++    const bool motor_check_passed = true;
++#endif
+ 
+     // Check system load
+     float avg_load, peak_load;
+@@ -51,5 +58,5 @@ void Copter::takeoff_check()
+             gcs().send_text(MAV_SEVERITY_CRITICAL, "%s CPU overload (%4.1f%%)", prefix_str, avg_load);
+         }
+     }
+-#endif
++#endif  // FRAME_CONFIG != HELI_FRAME
+ }
+diff --git a/Tools/ardupilotwaf/boards.py b/Tools/ardupilotwaf/boards.py
+index b1d6681..95636a2 100644
+--- a/Tools/ardupilotwaf/boards.py
++++ b/Tools/ardupilotwaf/boards.py
+@@ -328,7 +328,7 @@ class Board:
+             ("clang" not in cfg.env.COMPILER_CC and "clang" in cfg.env.COMPILER_CXX)):
+             cfg.fatal("Compiler mismatch; set CC and CXX to matching compilers (eg. CXX=clang++-19 CC=clang-19")
+ 
+-        if 'clang' in cfg.env.COMPILER_CC:
++        if 'clang' in cfg.env.COMPILER_CC or cfg.env.TOOLCHAIN == 'emscripten':
+             env.CFLAGS += [
+                 '-fcolor-diagnostics',
+                 '-Wno-gnu-designator',
+@@ -432,7 +432,7 @@ class Board:
+         ]
+ 
+         use_prefix_map = False
+-        if 'clang++' in cfg.env.COMPILER_CXX:
++        if 'clang++' in cfg.env.COMPILER_CXX or cfg.env.TOOLCHAIN == 'emscripten':
+             env.CXXFLAGS += [
+                 '-fcolor-diagnostics',
+ 
+@@ -849,7 +849,7 @@ class SITLBoard(Board):
+             '-Werror=missing-declarations',
+         ]
+ 
+-        if not cfg.options.disable_networking and not 'clang' in cfg.env.COMPILER_CC:
++        if not cfg.options.disable_networking and 'clang' not in cfg.env.COMPILER_CC and cfg.env.TOOLCHAIN != 'emscripten':
+             # lwip doesn't build with clang
+             env.CXXFLAGS += ['-DAP_NETWORKING_ENABLED=1']
+         
+@@ -1591,3 +1591,45 @@ class QURT(Board):
+         # get name of class
+         return self.__class__.__name__
+     
++
++class WASMBoard(SITLBoard):
++    name = 'wasm'
++
++    def __init__(self):
++        super().__init__()
++        self.with_can = False
++        self.with_littlefs = False
++
++    def configure(self, cfg):
++        super().configure(cfg)
++        cfg.env.LINKFLAGS += ['-Wl,--wrap,malloc']
++
++    def configure_env(self, cfg, env):
++        super().configure_env(cfg, env)
++
++        # SITLBoard.configure_env() adds this on non-Darwin hosts, but configure
++        # probes do not link AP_Common's __wrap_malloc implementation.
++        if '-Wl,--wrap,malloc' in env.LINKFLAGS:
++            env.LINKFLAGS.remove('-Wl,--wrap,malloc')
++
++        # Emscripten does not support trapping floating-point math.
++        env.CFLAGS.remove('-ftrapping-math')
++        env.CXXFLAGS.remove('-ftrapping-math')
++
++        # Enable compile-time pthread support for atomics and bulk-memory operations.
++        env.CFLAGS += ['-pthread']
++        env.CXXFLAGS += ['-pthread']
++
++        # Output a .js ES module (the paired .wasm is emitted automatically)
++        env.cxxprogram_PATTERN = '%s.js'
++
++        env.LINKFLAGS += [
++            '-sPROXY_TO_PTHREAD=1',
++            '-sPTHREAD_POOL_SIZE=4', # Emscripten creates additional workers when this initial pool is exhausted.
++            '-sEXPORT_ES6=1',
++            '-sINCOMING_MODULE_JS_API=["arguments","locateFile","mainScriptUrlOrBlob","preRun","print","printErr","wasmBinary","wasmMemory"]',
++            '-sEXPORTED_RUNTIME_METHODS=["cwrap","HEAPU8","FS"]',
++            '-sALLOW_MEMORY_GROWTH=1',
++        ]
++
++
+diff --git a/Tools/ardupilotwaf/cxx_checks.py b/Tools/ardupilotwaf/cxx_checks.py
+index 90a17d7..9760d97 100644
+--- a/Tools/ardupilotwaf/cxx_checks.py
++++ b/Tools/ardupilotwaf/cxx_checks.py
+@@ -149,6 +149,9 @@ def check_librt(cfg, env):
+     if cfg.env.DEST_OS == 'darwin':
+         return True
+ 
++    if cfg.env.TOOLCHAIN == 'emscripten':
++        return True
++
+     ret = cfg.check(
+         compiler='cxx',
+         fragment='''
+diff --git a/Tools/ardupilotwaf/toolchain.py b/Tools/ardupilotwaf/toolchain.py
+index ca94197..e792057 100644
+--- a/Tools/ardupilotwaf/toolchain.py
++++ b/Tools/ardupilotwaf/toolchain.py
+@@ -143,6 +143,18 @@ def configure(cfg):
+ 
+         return
+ 
++    if cfg.env.TOOLCHAIN == 'emscripten':
++        cc = cfg.find_program('emcc', var='CC')
++        # Waf's probe requires EMSCRIPTEN; restore CC afterwards so it is not defined during compilation.
++        cfg.env.CC = cc + ['-DEMSCRIPTEN=1']
++        cfg.load('c_emscripten')
++        cfg.env.CC = cc
++        cfg.env.cstlib_PATTERN = 'lib%s.a'
++        cfg.env.cxxstlib_PATTERN = 'lib%s.a'
++        # Waf adds this PE/COFF option, which wasm-ld does not support.
++        cfg.env.LINKFLAGS = [f for f in cfg.env.LINKFLAGS if f != '-Wl,--enable-auto-import']
++        return
++
+     _set_pkgconfig_crosscompilation_wrapper(cfg)
+     if sys.platform.startswith("cygwin"):
+         # on cygwin arm-none-eabi-ar doesn't support the @FILE syntax for splitting long lines
+diff --git a/libraries/AP_Common/missing/fenv.h b/libraries/AP_Common/missing/fenv.h
+index 6c9b2ef..db4afef 100644
+--- a/libraries/AP_Common/missing/fenv.h
++++ b/libraries/AP_Common/missing/fenv.h
+@@ -3,7 +3,24 @@
+ #include_next <fenv.h>
+ 
+ #ifndef HAVE_FEENABLEEXCEPT
+-#if defined(__APPLE__) && defined(__MACH__)
++#if defined(__EMSCRIPTEN__)
++
++#define FE_DIVBYZERO 0
++#define FE_INEXACT 0
++#define FE_INVALID 0
++#define FE_OVERFLOW 0
++
++inline int feenableexcept(unsigned int)
++{
++    return 0;
++}
++
++inline int fedisableexcept(unsigned int)
++{
++    return 0;
++}
++
++#elif defined(__APPLE__) && defined(__MACH__)
+ #if defined __i386__ || defined __x86_64__
+ 
+ // Public domain polyfill for feenableexcept on OS X
+diff --git a/libraries/AP_Filesystem/posix_compat.h b/libraries/AP_Filesystem/posix_compat.h
+index 2168ed5..a167b49 100644
+--- a/libraries/AP_Filesystem/posix_compat.h
++++ b/libraries/AP_Filesystem/posix_compat.h
+@@ -109,7 +109,7 @@ int apfs_rename(const char *oldpath, const char *newpath);
+ #define ftell(stream) apfs_ftell(stream)
+ #define freopen(pathname, mode, stream) apfs_freopen(pathname, mode, stream)
+ #define rename(oldpath, newpath) apfs_rename(oldpath, newpath)
+-#if !defined(__APPLE__)
++#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+ #define remove(pathname) apfs_remove(pathname)
+ int sprintf(char *str, const char *format, ...);
+ #endif
+diff --git a/libraries/AP_HAL/board/sitl.h b/libraries/AP_HAL/board/sitl.h
+index bd45322..3a9c438 100644
+--- a/libraries/AP_HAL/board/sitl.h
++++ b/libraries/AP_HAL/board/sitl.h
+@@ -88,6 +88,10 @@
+ #define HAL_CAN_DRIVER_DEFAULT 0
+ #endif
+ 
++#ifndef HAL_SITL_WASM_ENABLED
++#define HAL_SITL_WASM_ENABLED 0
++#endif
++
+ #ifndef AP_UART_MONITOR_ENABLED
+ #define AP_UART_MONITOR_ENABLED 1
+ #endif
+diff --git a/libraries/AP_HAL_SITL/HAL_SITL_Class.cpp b/libraries/AP_HAL_SITL/HAL_SITL_Class.cpp
+index dde5270..9682ebc 100644
+--- a/libraries/AP_HAL_SITL/HAL_SITL_Class.cpp
++++ b/libraries/AP_HAL_SITL/HAL_SITL_Class.cpp
+@@ -316,8 +316,13 @@ void HAL_SITL::run(int argc, char * const argv[], Callbacks* callbacks) const
+ 
+ void HAL_SITL::actually_reboot()
+ {
++#if HAL_SITL_WASM_ENABLED
++    // Emscripten cannot exec; terminate so the host can recreate the Worker.
++    abort();
++#else
+     execv(new_argv[0], new_argv);
+     AP_HAL::panic("PANIC: REBOOT FAILED: %s", strerror(errno));
++#endif
+ }
+ 
+ static HAL_SITL hal_sitl_inst;
+diff --git a/libraries/AP_HAL_SITL/SITL_State.cpp b/libraries/AP_HAL_SITL/SITL_State.cpp
+index 08e78f3..f75ff9e 100644
+--- a/libraries/AP_HAL_SITL/SITL_State.cpp
++++ b/libraries/AP_HAL_SITL/SITL_State.cpp
+@@ -36,7 +36,7 @@ using namespace HALSITL;
+  */
+ void SITL_State::_sitl_setup()
+ {
+-#if !defined(__CYGWIN__) && !defined(__CYGWIN64__)
++#if !defined(__CYGWIN__) && !defined(__CYGWIN64__) && !defined(__EMSCRIPTEN__)
+     _parent_pid = getppid();
+ #endif
+ 
+@@ -88,9 +88,11 @@ void SITL_State::_fdm_input_step(void)
+     _fdm_input_local();
+ 
+     /* make sure we die if our parent dies */
++#if !defined(__EMSCRIPTEN__) // No parent process for Emscripten
+     if (kill(_parent_pid, 0) != 0) {
+         exit(1);
+     }
++#endif
+ 
+     if (_scheduler->interrupts_are_blocked() || _sitl == nullptr) {
+         return;
+diff --git a/libraries/AP_HAL_SITL/Scheduler.cpp b/libraries/AP_HAL_SITL/Scheduler.cpp
+index 329617d..312884c 100644
+--- a/libraries/AP_HAL_SITL/Scheduler.cpp
++++ b/libraries/AP_HAL_SITL/Scheduler.cpp
+@@ -385,7 +385,7 @@ bool Scheduler::thread_create(AP_HAL::MemberProc proc, const char *name, uint32_
+         goto failed;
+     }
+ 
+-#if !defined(__APPLE__) && !defined(__OpenBSD__)
++#if !defined(__APPLE__) && !defined(__OpenBSD__) && !defined(__EMSCRIPTEN__)
+     pthread_setname_np(thread, name);
+ #endif
+ 
+diff --git a/libraries/AP_HAL_SITL/UARTDriver.cpp b/libraries/AP_HAL_SITL/UARTDriver.cpp
+index 358fb61..5172282 100644
+--- a/libraries/AP_HAL_SITL/UARTDriver.cpp
++++ b/libraries/AP_HAL_SITL/UARTDriver.cpp
+@@ -37,6 +37,9 @@
+ #include <termios.h>
+ #include <sys/time.h>
+ #include <arpa/inet.h>
++#if HAL_SITL_WASM_ENABLED
++#include <emscripten/emscripten.h>
++#endif
+ 
+ #include "UARTDriver.h"
+ #include "SITL_State.h"
+@@ -96,6 +99,7 @@ void UARTDriver::_begin(uint32_t baud, uint16_t rxSpace, uint16_t txSpace)
+              sim:ParticleSensor_SDS021:
+              file:/tmp/my-device-capture.BIN
+              logic_async_csv:/tmp/logic_async.csv:
++             wasm
+          */
+         char *saveptr = nullptr;
+         char *s = strdup(path);
+@@ -150,6 +154,11 @@ void UARTDriver::_begin(uint32_t baud, uint16_t rxSpace, uint16_t txSpace)
+                 ::printf("UDP multicast connection %s:%u\n", ip, port);
+                 _udp_start_multicast(ip, port);
+             }
++#if HAL_SITL_WASM_ENABLED
++        } else if (strcmp(devtype, "wasm") == 0) {
++            _connected = true;
++            _wasm = true;
++#endif
+         } else if (strcmp(devtype,"none") == 0) {
+             // skipping port
+             ::printf("Skipping port %s\n", args1);
+@@ -241,6 +250,12 @@ bool UARTDriver::_discard_input(void)
+ 
+ void UARTDriver::_flush(void)
+ {
++#if HAL_SITL_WASM_ENABLED
++    if (_wasm) {
++        return;
++    }
++#endif
++
+     // flush the write buffer - but don't fail and don't
+     // infinitely-loop.  This is not a good definition of "flush", but
+     // it was judged that we had to return from this function even if
+@@ -819,6 +834,12 @@ uint16_t UARTDriver::read_from_async_csv(uint8_t *buffer, uint16_t space)
+ 
+ void UARTDriver::handle_writing_from_writebuffer_to_device()
+ {
++#if HAL_SITL_WASM_ENABLED
++    if (_wasm) {
++        return;
++    }
++#endif
++
+     WITH_SEMAPHORE(write_mtx);
+     if (!_connected) {
+         _check_reconnect();
+@@ -882,6 +903,12 @@ void UARTDriver::handle_writing_from_writebuffer_to_device()
+ 
+ void UARTDriver::handle_reading_from_device_to_readbuffer()
+ {
++#if HAL_SITL_WASM_ENABLED
++    if (_wasm) {
++        return;
++    }
++#endif
++
+     if (!_connected) {
+         _check_reconnect();
+         return;
+@@ -1006,6 +1033,11 @@ uint64_t UARTDriver::receive_time_constraint_us(uint16_t nbytes)
+ 
+ ssize_t UARTDriver::get_system_outqueue_length() const
+ {
++#if HAL_SITL_WASM_ENABLED
++    if (_wasm) {
++        return 0;
++    }
++#endif
+     if (!_connected) {
+         return 0;
+     }
+@@ -1036,6 +1068,70 @@ uint32_t UARTDriver::bw_in_bytes_per_second() const
+     return bitrate/10; // convert bits to bytes minus overhead
+ };
+ 
++#if HAL_SITL_WASM_ENABLED
++size_t UARTDriver::wasm_write(const uint8_t *buf, size_t len)
++{
++    if (!_wasm) {
++        return 0;
++    }
++    const size_t written = _readbuffer.write(buf, len);
++    if (written > 0) {
++        _receive_timestamp = AP_HAL::micros64();
++    }
++    return written;
++}
++
++size_t UARTDriver::wasm_read(uint8_t *buf, size_t max_len)
++{
++    return _wasm ? _writebuffer.read(buf, max_len) : 0;
++}
++
++size_t UARTDriver::wasm_read_available() const
++{
++    return _wasm ? _writebuffer.available() : 0;
++}
++
++static UARTDriver *wasm_serial(uint32_t serial_num)
++{
++    if (serial_num >= AP_HAL::HAL::num_serial) {
++        return nullptr;
++    }
++    return static_cast<UARTDriver *>(AP_HAL::get_HAL_mutable().serial(serial_num));
++}
++
++extern "C" {
++
++EMSCRIPTEN_KEEPALIVE size_t ardupilot_serial_write(uint32_t serial_num, const uint8_t *buf, size_t len)
++{
++    UARTDriver *uart = wasm_serial(serial_num);
++    return uart == nullptr ? 0 : uart->wasm_write(buf, len);
++}
++
++EMSCRIPTEN_KEEPALIVE size_t ardupilot_serial_read(uint32_t serial_num, uint8_t *buf, size_t max_len)
++{
++    UARTDriver *uart = wasm_serial(serial_num);
++    return uart == nullptr ? 0 : uart->wasm_read(buf, max_len);
++}
++
++EMSCRIPTEN_KEEPALIVE size_t ardupilot_serial_read_available(uint32_t serial_num)
++{
++    UARTDriver *uart = wasm_serial(serial_num);
++    return uart == nullptr ? 0 : uart->wasm_read_available();
++}
++
++EMSCRIPTEN_KEEPALIVE void *ardupilot_malloc(size_t size)
++{
++    return malloc(size);
++}
++
++EMSCRIPTEN_KEEPALIVE void ardupilot_free(void *ptr)
++{
++    free(ptr);
++}
++
++} // extern "C"
++#endif
++
+ #if HAL_UART_STATS_ENABLED
+ // request information on uart I/O for @SYS/uarts.txt for this uart
+ void UARTDriver::uart_info(ExpandingString &str, StatsTracker &stats, const uint32_t dt_ms)
+diff --git a/libraries/AP_HAL_SITL/UARTDriver.h b/libraries/AP_HAL_SITL/UARTDriver.h
+index 4fc517d..88ba064 100644
+--- a/libraries/AP_HAL_SITL/UARTDriver.h
++++ b/libraries/AP_HAL_SITL/UARTDriver.h
+@@ -68,6 +68,12 @@ public:
+ 
+     uint32_t get_baud_rate() const override { return _uart_baudrate; }
+ 
++#if HAL_SITL_WASM_ENABLED
++    size_t wasm_write(const uint8_t *buf, size_t len);
++    size_t wasm_read(uint8_t *buf, size_t max_len);
++    size_t wasm_read_available() const;
++#endif
++
+ #if HAL_UART_STATS_ENABLED
+     // request information on uart I/O
+     void uart_info(ExpandingString &str, StatsTracker &stats, const uint32_t dt_ms) override;
+@@ -83,6 +89,9 @@ private:
+     uint8_t _portNumber;
+     bool _connected = false; // true if a client has connected
+     bool _use_send_recv = false;
++#if HAL_SITL_WASM_ENABLED
++    bool _wasm = false;
++#endif
+     int _listen_fd;  // socket we are listening on
+     int _serial_port;
+     static bool _console;
+diff --git a/libraries/AP_HAL_SITL/UART_utils.cpp b/libraries/AP_HAL_SITL/UART_utils.cpp
+index 33ca14c..ff17b66 100644
+--- a/libraries/AP_HAL_SITL/UART_utils.cpp
++++ b/libraries/AP_HAL_SITL/UART_utils.cpp
+@@ -19,7 +19,7 @@
+ 
+ #include "UARTDriver.h"
+ 
+-#if defined(__CYGWIN__) || defined(__CYGWIN64__) || defined(__APPLE__) || defined(__OpenBSD__)
++#if defined(__CYGWIN__) || defined(__CYGWIN64__) || defined(__APPLE__) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__)
+ #define USE_TERMIOS
+ #endif
+ 
+diff --git a/libraries/AP_HAL_SITL/hwdef/wasm/hwdef.dat b/libraries/AP_HAL_SITL/hwdef/wasm/hwdef.dat
+new file mode 100644
+index 0000000..09ee3eb
+--- /dev/null
++++ b/libraries/AP_HAL_SITL/hwdef/wasm/hwdef.dat
+@@ -0,0 +1,8 @@
++include ../sitl/hwdef.dat
++
++env TOOLCHAIN emscripten
++AUTOBUILD_TARGETS None
++
++define HAL_SITL_WASM_ENABLED 1
++define AP_NETWORKING_ENABLED 0
++define AP_RCPROTOCOL_UDP_ENABLED 0
+diff --git a/libraries/AP_Networking/wscript b/libraries/AP_Networking/wscript
+index 06b441a..6fa8810 100644
+--- a/libraries/AP_Networking/wscript
++++ b/libraries/AP_Networking/wscript
+@@ -6,7 +6,7 @@ import platform
+ 
+ def configure(cfg):
+ 
+-    if not cfg.env.BOARD_CLASS in ['SITL', 'LINUX', 'ChibiOS']:
++    if not cfg.env.BOARD_CLASS in ['SITL', 'LINUX', 'ChibiOS'] or cfg.env.TOOLCHAIN == 'emscripten':
+         return
+ 
+     # networking doesn't build with clang unless using macOS

@@ -666,10 +666,9 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
         }
         let args = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or(serde_json::json!({}));
         let id = args.get("file").or_else(|| args.get("id")).and_then(|v| v.as_str()).unwrap_or("");
-        let axis = args.get("axis").and_then(|v| v.as_str());
         let start_us = args.get("start_us").and_then(|v| v.as_u64());
         let end_us = args.get("end_us").and_then(|v| v.as_u64());
-        let res = crate::dflog::filter_review(id, axis, start_us, end_us);
+        let res = crate::dflog::filter_review(id, start_us, end_us);
         let mut socket = reader.into_inner();
         let bytes = serde_json::to_vec(&res)?;
         return reply(&mut socket, 200, "application/json", &bytes);

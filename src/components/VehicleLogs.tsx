@@ -1,7 +1,9 @@
 import "./VehicleLogs.css";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useT } from "../i18n/i18n";
-import { argsText, askAboutLog, FindingsWindow, FLAG_LABEL, HOT, spanText, toolLabel, type Finding, type Findings, type Flag } from "./LogFindings";
+import { argsText, askAboutLog, askToCompare, findingText, FINDING_COLOR, FindingsWindow, FLAG_LABEL, HOT, spanText, toolLabel, type Finding, type Findings, type Flag } from "./LogFindings";
+import { FlightHistory, type Flight } from "./FlightHistory";
+import type { Change, FlightScore } from "../lib/flightScore";
 import { pokeCloud, resumeUploads, uploadLog, useCloudSync, useCloudUploads } from "../lib/cloudSync";
 import { boardTitle, boardsChanged, onBoardsChanged, fetchBoards, fetchBoardSync, setBoardSync, type BoardSync } from "../lib/boards";
 import { joinNote, splitNote } from "../lib/vehicleHeader";
@@ -20,8 +22,7 @@ type Tr = (key: string, vars?: Record<string, string | number>) => string;
 
 type OnboardLog = { id: number; size: number; time_utc: number; num_logs?: number; last_log_num?: number };
 type LogBrief = { id: number; size: number; firmware: string; frame: string; start_utc: string; duration_us: number; error: string; head_hash?: string };
-type Scan = { firmware: string; frame: string; start_utc: string; duration_us: number; armed_s: number | null; flights: number | null; flags: Flag[] };
-type Change = { since: string; since_onboard: number | null; count: number; params: { name: string; from: number; to: number }[]; firmware: { from: string; to: string } | null };
+type Scan = { firmware: string; frame: string; start_utc: string; duration_us: number; armed_s: number | null; flights: number | null; flags: Flag[]; measures?: { air_s: number; autotune?: boolean } | null };
 type LocalLog = {
   id: string;
   bytes: number;
@@ -38,6 +39,11 @@ type LocalLog = {
   star: boolean;
   note: string;
   changes?: Change;
+  /** This log stands for one flight of its board, the nth: a log with no flight, or a shorter copy, has none. */
+  flight?: { n: number; stamp?: string; saved_at?: string | null };
+  /** `changes`, but against the flight before. */
+  flight_changes?: Change;
+  score?: FlightScore | null;
   /** The local log tools' findings, null until they ran; `findings_pending` while they run. */
   findings?: Findings | null;
   findings_pending?: boolean;
@@ -63,7 +69,7 @@ type Row = {
 };
 type Filter = "all" | "star" | "board" | "pc" | "cloud" | "missing";
 type SortKey = "log" | "date" | "armed" | "size";
-type Status = { tone: "" | "ok" | "bad" | "amber"; text: string; action?: { label: string; run: () => void }; sticky?: boolean } | null;
+type Status = { tone: "" | "ok" | "bad" | "amber"; text: string; action?: { label: string; run: () => void }; ask?: { label: string; run: () => void }; sticky?: boolean } | null;
 type Dialog =
   | null
   | { kind: "erase" }
@@ -88,18 +94,22 @@ const FILTERS: { id: Filter; label: string }[] = [
 function Marks({ flags, findings, compact }: { flags: Flag[]; findings: Finding[]; compact: boolean }) {
   const t = useT();
   if (!flags.length && !findings.length) return <i className="log-nil">—</i>;
-  const hot = flags.some((f) => HOT.has(f.kind)) || findings.some((f) => f.severity === "critical");
-  if (compact) return <span className={`log-flag ${hot ? "hot" : "amber"}`}>{flags.length + findings.length}</span>;
+  const worst = FINDING_COLOR[(["critical", "warning"] as const).find((severity) => findings.some((f) => f.severity === severity)) ?? "info"];
+  if (compact) return <span className={`log-flag ${flags.some((f) => HOT.has(f.kind)) ? "hot" : flags.length && worst === "plain" ? "amber" : worst}`}>{flags.length + findings.length}</span>;
   return (
     <>
       {flags.map((f) => <span key={f.kind} className={`log-flag ${HOT.has(f.kind) ? "hot" : "amber"}`}>{t(FLAG_LABEL[f.kind])}{f.count > 1 ? ` ${f.count}` : ""}</span>)}
-      {findings.length ? <span className={`log-flag ${findings.some((f) => f.severity === "critical") ? "hot" : "amber"}`}>✦ {findings.length}</span> : null}
+      {findings.length ? <span className={`log-flag ${worst}`}>✦ {findings.length}</span> : null}
     </>
   );
 }
 
 const LAST_BOARD = "arduloops.logs.lastBoard";
+const VIEW = "arduloops.logs.view";
+type View = "flights" | "table";
 const STATUS_MS = 6000;
+/** A hop shorter than this has no stretch to compare. */
+const FLOWN_S = 10;
 
 function sizeLabel(bytes: number): string {
   if (bytes <= 0) return "0 B";
@@ -136,12 +146,13 @@ function stampDate(stamp: string | undefined): Date | null {
   return m ? dateOf(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`) : null;
 }
 
-/** Armed time and flights, or never armed. Short: the time only. */
+/** Armed time and flights, "no takeoff" for motors run on the ground, or never armed. Short: the time only. */
 function armedText(row: Row, t: Tr, short: boolean): string {
   const scan = row.scan;
   if (!scan || scan.armed_s == null) return "";
-  if (!scan.flights) return t("never armed");
+  if (!scan.armed_s && !scan.flights) return t("never armed");
   const time = spanText(scan.armed_s, t);
+  if (!scan.flights) return short ? time : `${time} · ${t("no takeoff")}`;
   return short ? time : `${time} · ${t(scan.flights === 1 ? "{n} flight" : "{n} flights", { n: scan.flights })}`;
 }
 
@@ -179,6 +190,15 @@ function readLastBoard(): string {
     return localStorage.getItem(LAST_BOARD) || "";
   } catch {
     return "";
+  }
+}
+
+function readView(): View | null {
+  try {
+    const raw = localStorage.getItem(VIEW);
+    return raw === "flights" || raw === "table" ? raw : null;
+  } catch {
+    return null;
   }
 }
 
@@ -311,6 +331,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: "log", down: true });
   const [search, setSearch] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
+  const [pickedView, setPickedView] = useState<View | null>(readView);
   const [editing, setEditing] = useState<{ key: string; draft: string } | null>(null);
   const [status, setStatusRaw] = useState<Status>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -471,6 +492,8 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   // ---------- downloads (queue) ----------
 
   const lastDone = useRef(queue.done);
+  /** The log that came last, until its scan says whether it can be compared with a flight before it. */
+  const fresh = useRef("");
   useEffect(() => {
     if (queue.done === lastDone.current) return;
     lastDone.current = queue.done;
@@ -488,9 +511,31 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
         void saveMeta(copy, pend);
       }
       setStatus({ tone: "ok", text: t("Log {id} saved", { id: saved.id }), action: copy ? { label: t("Show"), run: () => void reveal(copy.id) } : undefined });
+      fresh.current = copy?.id ?? "";
     }).catch(() => {});
     // saveMeta and reveal are stable enough for this one-shot reaction.
   }, [queue.done]);
+
+  // The new log is scanned a moment later. When it is a flight with one before it, the question about both is one
+  // click away, and stays until the next message.
+  useEffect(() => {
+    const file = fresh.current ? local.find((item) => item.id === fresh.current) : undefined;
+    if (!file?.scan) return;
+    if (!file.scan.flights || (file.scan.armed_s ?? 0) < FLOWN_S) {
+      fresh.current = "";
+      return;
+    }
+    // The other logs of the board may still be waiting for their scan; the first flight of a board has none to compare with.
+    if (!local.some((item) => item.id !== file.id && item.vehicle === file.vehicle && item.scan?.flights)) return;
+    fresh.current = "";
+    setStatus({
+      tone: "ok",
+      text: t("Log {id} saved", { id: file.onboard_id ?? "" }),
+      action: { label: t("Show"), run: () => void reveal(file.id) },
+      ask: { label: t("Compare with the previous flight"), run: () => askToCompare(file.id, t) },
+      sticky: true,
+    });
+  }, [local]);
 
   useEffect(() => {
     if (queue.error) setStatus({ tone: "bad", text: `${t("Log {id}", { id: queue.error.id })}: ${t(queue.error.text)}` });
@@ -697,7 +742,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   function ask(row: Row) {
     const id = row.file ? row.file.id : row.cloud?.stored ? `cloud:${row.cloud.hash}` : "";
     if (!id) return;
-    askAboutLog(id, t, row.file?.scan?.flags ?? [], row.file?.findings);
+    askAboutLog(id, t, row.file?.scan?.flags ?? [], row.file?.findings, row.changes?.count);
   }
 
   // ---------- rows ----------
@@ -788,6 +833,48 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
     counts.forEach((n) => { total += n; });
     return { list, total };
   }, [local, cloud.logs, key, pick, boardNames, t]);
+
+  // The flights view is about one board: with every board shown, the one that flew last.
+  const flightBoard = useMemo(() => {
+    if (shownBoard !== "all") return shownBoard;
+    const flown = rows.filter((row) => row.file?.flight).sort((a, b) => Number(a.board === "imported") - Number(b.board === "imported") || (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0));
+    return flown[0]?.board ?? "";
+  }, [rows, shownBoard]);
+  const flights = useMemo<Flight[]>(() => rows
+    .filter((row) => row.file?.flight && row.board === flightBoard)
+    .sort((a, b) => (flightBoard === "imported" ? (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0) : 0) || b.file!.flight!.n - a.file!.flight!.n)
+    .map((row) => {
+      const file = row.file!;
+      const scan = row.scan;
+      return {
+        key: row.key,
+        num: row.num,
+        at: dateOf(scan?.start_utc) ?? dateOf(file.flight_utc) ?? stampDate(file.flight?.stamp) ?? dateOf(file.flight?.saved_at),
+        airS: scan?.measures?.air_s ?? null,
+        autotune: !!scan?.measures?.autotune,
+        scorable: !scan?.firmware || /ArduCopter|ArduPlane/.test(scan.firmware),
+        score: file.score ?? null,
+        change: file.flight_changes,
+        flags: scan?.flags ?? [],
+        findings: file.findings ?? null,
+        pending: !!file.findings_pending,
+        star: row.star,
+        note: row.note,
+        about: [t("Log {id}", { id: row.num ?? row.name }), sizeLabel(row.size), scan?.frame, scan?.firmware].filter(Boolean).join(" · "),
+      };
+    }), [rows, flightBoard, t]);
+  // Until a view is picked, a board with no flights on this computer opens as the table: there is something to download.
+  const view: View = pickedView ?? (rows.length && !flights.length ? "table" : "flights");
+  function showView(next: View) {
+    setPickedView(next);
+    setSel(new Set());
+    setPop(null);
+    try {
+      localStorage.setItem(VIEW, next);
+    } catch {
+      /* private window */
+    }
+  }
 
   const queuedIds = new Set(queue.waiting.map((w) => w.id));
   const missing = rows.filter((row) => row.log && !row.file);
@@ -1003,6 +1090,30 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
     return <i className="log-nil">—</i>;
   }
 
+  const notices = (
+    <>
+      {storageFull ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board's log storage is full: new flights are not recorded. Download the logs you need, then erase the board.")}</span></div> : null}
+      {indexBroken ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board cannot find where its last log ends, so this list is wrong. Reboot the flight controller: it scans its log storage again at boot.")}</span></div> : null}
+    </>
+  );
+  const downloadAll = () => enqueueDownloads([...fetchable].reverse().map((row) => ({ id: row.log!.id, size: row.log!.size })));
+
+  /** What the feed of flights leaves out, with the way to it. */
+  function flightsFoot(): ReactNode {
+    const here = rows.filter((row) => row.board === flightBoard);
+    const unread = here.filter((row) => row.file && !row.scan).length;
+    const ground = here.filter((row) => row.scan && !row.scan.flights).length;
+    const onBoard = here.filter((row) => fetchable.includes(row)).length;
+    return (
+      <>
+        {unread ? <span>{t("Reading the logs, {n} left…", { n: unread })}</span> : null}
+        {onBoard ? <span>{t("Only on the board: {n}", { n: onBoard })}<button type="button" className="log-link" disabled={!link.ok || link.armed || erasing} onClick={downloadAll}>{t("Download")}</button></span> : null}
+        {ground ? <span>{t("Logs without a flight: {n}", { n: ground })}<button type="button" className="log-link" onClick={() => showView("table")}>{t("Show in the table")}</button></span> : null}
+      </>
+    );
+  }
+  const byKey = (k: string) => rows.find((row) => row.key === k);
+
   return (
     <div className="log-view" ref={viewRef}>
       {selected.length ? (
@@ -1018,6 +1129,11 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
         </div>
       ) : (
         <div className="log-bar">
+          <div className="log-seg log-views" role="tablist" aria-label={t("How to show the logs")}>
+            <button type="button" role="tab" aria-selected={view === "flights"} className={view === "flights" ? "on" : ""} onClick={() => showView("flights")}>{t("Flights")}</button>
+            <button type="button" role="tab" aria-selected={view === "table"} className={view === "table" ? "on" : ""} onClick={() => showView("table")}>{t("Table")}</button>
+          </div>
+          {view === "table" ? <>
           <div className="log-seg" role="tablist" aria-label={t("Log filters")}>
             {FILTERS.map(({ id, label }) => (
               <button key={id} type="button" role="tab" aria-selected={filter === id} className={`${filter === id ? "on" : ""} f-${id}`} onClick={() => setFilter(id)}>
@@ -1032,9 +1148,10 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
             <span aria-hidden="true">⌕</span>
             <input type="search" value={search} placeholder={t("Search number, note, firmware")} aria-label={t("Search logs")} onChange={(ev) => setSearch(ev.target.value)} />
           </label>
+          </> : null}
           {opened ? null : (
-            <select className="log-scope" aria-label={t("Which board")} value={shownBoard} onChange={(ev) => setPick(ev.target.value)}>
-              <option value="all">{t("All boards")} · {boardChoices.total}</option>
+            <select className="log-scope" aria-label={t("Which board")} value={view === "table" ? shownBoard : flightBoard} onChange={(ev) => setPick(ev.target.value)}>
+              {view === "table" ? <option value="all">{t("All boards")} · {boardChoices.total}</option> : null}
               {boardChoices.list.map(({ vehicle, n, label }) => (
                 <option key={vehicle} value={vehicle}>{vehicle === key ? t("{name} · on the link", { name: label }) : label} · {n}</option>
               ))}
@@ -1045,13 +1162,15 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
               {shown?.tone === "amber" && erasing ? <i className="log-spin" aria-hidden="true"><b /></i> : null}
               {shown?.text}
               {shown?.action ? <button type="button" className="log-link" onClick={shown.action.run}>{shown.action.label}</button> : null}
+              {shown?.ask ? <button type="button" className="log-link ai" onClick={shown.ask.run}>✦ {shown.ask.label}</button> : null}
             </span>
           </span>
+          <span className="log-grow" />
           <button
             type="button"
             className="log-act get wide"
             disabled={!fetchable.length || !link.ok || link.armed || erasing}
-            onClick={() => enqueueDownloads([...fetchable].reverse().map((row) => ({ id: row.log!.id, size: row.log!.size })))}
+            onClick={downloadAll}
           >
             {fetchable.length ? t("Download all · {n}", { n: fetchable.length }) : t("Download all")}
           </button>
@@ -1059,7 +1178,29 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
         </div>
       )}
 
-      <div className="log-table" role="table" aria-label={t("Logs")}>
+      {view === "flights" ? (
+        <>
+          {storageFull || indexBroken ? <div className="log-notices">{notices}</div> : null}
+          {flights.length ? (
+            <FlightHistory
+              flights={flights}
+              mixed={flightBoard === "imported"}
+              foot={flightsFoot()}
+              editor={(k) => { const row = editing?.key === k ? byKey(k) : undefined; return row ? details(row) : null; }}
+              onAsk={(k) => { const row = byKey(k); if (row) ask(row); }}
+              onCompare={(k) => { const file = byKey(k)?.file; if (file) askToCompare(file.id, t); }}
+              onFindings={setFindingsKey}
+              onMenu={(ev, k) => (menu?.kind === "row" && menu.key === k ? setMenu(null) : openMenu(ev, { kind: "row", key: k }))}
+            />
+          ) : (
+            <div className="fh">
+              <p className="fh-empty">{loading && !rows.length ? t("Refreshing…") : t("No flights of this board on this computer yet. A flight shows here once its log is downloaded.")}</p>
+              <div className="fh-foot">{flightsFoot()}</div>
+            </div>
+          )}
+        </>
+      ) : null}
+      {view === "table" ? <div className="log-table" role="table" aria-label={t("Logs")}>
         <div className="log-head" role="row">
           <span className="c-sel" role="columnheader">
             <input type="checkbox" aria-label={t("Select all")} checked={visible.length > 0 && visible.every((row) => sel.has(row.key))} onChange={(ev) => setSel(ev.target.checked ? new Set(visible.map((row) => row.key)) : new Set())} />
@@ -1076,8 +1217,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
           <span role="columnheader" aria-hidden="true" />
         </div>
         <div className="log-body">
-          {storageFull ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board's log storage is full: new flights are not recorded. Download the logs you need, then erase the board.")}</span></div> : null}
-          {indexBroken ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board cannot find where its last log ends, so this list is wrong. Reboot the flight controller: it scans its log storage again at boot.")}</span></div> : null}
+          {notices}
           {gap ? <div className="log-gap">{ICON.board}<span>{gap}</span></div> : null}
           {visible.length === 0 ? <p className="log-empty">{loading && !logs.length ? t("Refreshing…") : emptyText}</p> : visible.map((row) => {
             const other = shownBoard === "all" && !!row.board && row.board !== key;
@@ -1133,7 +1273,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
             );
           })}
         </div>
-      </div>
+      </div> : null}
 
       {menu?.kind === "bar" ? (
         <div className="log-menu" style={{ right: `calc(100% - ${menu.x}px)`, top: menu.y + 4 }} onPointerDown={(ev) => ev.stopPropagation()}>
@@ -1199,8 +1339,8 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
               ))}
               {(popRow.file?.findings?.findings ?? []).map((f, i) => (
                 <div className="log-pop-line" key={i}>
-                  <span className={`log-flag ${f.severity === "critical" ? "hot" : "amber"}`}>{toolLabel(f.tool, t)}</span>
-                  <span>{argsText(f.args) ? `${argsText(f.args)} · ` : ""}{f.text}</span>
+                  <span className={`log-flag ${FINDING_COLOR[f.severity]}`}>{toolLabel(f.tool, t)}</span>
+                  <span>{argsText(f.args, t) ? `${argsText(f.args, t)} · ` : ""}{findingText(f, t)}</span>
                 </div>
               ))}
               <span className="log-dim">{t("Click for the details and to analyze with the assistant.")}</span>
@@ -1222,7 +1362,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
 
       {findingsRow?.file ? (
         <FindingsWindow
-          data={{ id: findingsRow.file.id, name: String(findingsRow.num ?? findingsRow.name), flags: findingsRow.scan?.flags ?? [], findings: findingsRow.file.findings ?? null, pending: !!findingsRow.file.findings_pending }}
+          data={{ id: findingsRow.file.id, name: String(findingsRow.num ?? findingsRow.name), flags: findingsRow.scan?.flags ?? [], findings: findingsRow.file.findings ?? null, pending: !!findingsRow.file.findings_pending, changed: findingsRow.changes?.count }}
           onClose={() => setFindingsKey("")}
         />
       ) : null}
@@ -1501,8 +1641,8 @@ function CleanDialog({ rows, allLocal, board, signedIn, onClose, onClean }: { ro
     const why: string[] = [];
     const days = row.at ? (now - row.at.getTime()) / 86_400_000 : 0;
     if (age !== "any" && days > Number(age)) why.push(t("older than {n} days", { n: age }));
-    if (never && row.scan && row.scan.armed_s != null && !row.scan.flights) why.push(t("never armed"));
-    if (short && row.scan?.flights && (row.scan.armed_s ?? 0) < shortS) why.push(t("armed {s} s", { s: row.scan.armed_s ?? 0 }));
+    if (never && row.scan && row.scan.armed_s === 0) why.push(t("never armed"));
+    if (short && row.scan?.armed_s && row.scan.armed_s < shortS) why.push(t("armed {s} s", { s: row.scan.armed_s }));
     if (unreadable && row.file && !row.scan) why.push(t("header unreadable"));
     if (dupes && row.file && dupeIds.has(row.file.id)) why.push(t("duplicate"));
     const anyRule = age !== "any" || never || short || unreadable || dupes;

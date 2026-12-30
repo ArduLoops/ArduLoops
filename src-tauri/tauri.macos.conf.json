@@ -1,8 +1,7 @@
 {
   "bundle": {
     "resources": [
-      "resources/sitl/arducopter",
-      "resources/sitl/arduplane"
+      "resources/sitl/*"
     ]
   }
 }

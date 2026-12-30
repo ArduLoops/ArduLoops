@@ -1,17 +1,21 @@
 // Hardware report, crash detection and flight safety diagnostics from DataFlash logs.
 
 /// Summary of an identified safety issue.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct AuditIssue {
     pub severity: String, // "critical", "warning", "info"
     pub category: String, // "vibration", "power", "ekf", "crash", "hardware", "gps", "motors", "safety"
-    pub message: String,
+    /// The sentence with its numbers (`say`).
+    pub say: Value,
     pub recommendation: String,
 }
 
-/// Attitude error that counts as control lost: ArduPilot's crash check angle, held for this long.
-const ATT_LOST_DEG: f64 = 30.0;
-const ATT_LOST_S: f64 = 1.0;
+/// The records of one lane switch (the EKF3 text, the AHRS text and ERR 24) are written within this time.
+const LANE_RECORDS_US: u64 = 1_000_000;
+/// The time before a lane switch in which its cause is looked for.
+const LANE_CAUSE_US: u64 = 2_000_000;
+/// A yaw reset and the EKF's text about it are written within this time.
+const YAW_TEXT_US: u64 = 1_000_000;
 
 /// LogEvent ids of ArduCopter's land detector (Copter::set_land_complete logs each change).
 const EV_LAND_COMPLETE: u64 = 18;
@@ -29,7 +33,8 @@ const CLIP_WARN: u64 = 100;
 /// measurement is rejected. Copter's EKF check acts on 1 s of bad variances
 /// (EKF_CHECK_ITERATIONS_MAX 10 at 10 Hz); a shorter rejection is reported as info.
 const EKF_REJECT_HELD_S: f64 = 1.0;
-/// nav_filter_status bit 14 (gps_glitching) in XKF4.SS.
+/// nav_filter_status bit 14 (gps_glitching) in XKF4.SS: gpsAccuracyGood is false while the EKF flies on GPS. That is a
+/// GPS speed accuracy worse than 1.5 m/s, or innovations that failed for 1 s (NavEKF3_core::calcGpsGoodForFlight).
 const EKF_SS_GPS_GLITCHING: u64 = 1 << 14;
 /// NavFilterFaultBit 0 and 1 in XKF4.FS: attitude or velocity estimate is NaN.
 const EKF_FS_NAN: u64 = 1 | 2;
@@ -47,11 +52,88 @@ const POWER_OVERCURRENT: u64 = 8 | 16;
 const SAG_WARN_PER_CELL: f64 = 0.5;
 const SAG_CRIT_PER_CELL: f64 = 1.0;
 const C_RATE_WARN: f64 = 30.0;
+/// The charge drawn since the start over BATTn_CAPACITY from which that parameter is not the pack's capacity, as FlightMD
+/// takes it: no pack gives half more than its rated charge.
+const CAPACITY_OVERDRAWN: f64 = 1.5;
 /// The highest voltage of a charged cell (high-voltage LiPo). The cell count is at least the
 /// resting voltage over this: a 10.5 V pack cannot be 2S.
 const CELL_MAX_V: f64 = 4.35;
 /// GPS HDop is judged on its median over 2 s, as FlightMD does, so one sample is not the level.
 const HDOP_HELD_US: u64 = 2_000_000;
+
+/// One change of the primary EKF core in flight, and the highest test ratios of the core left in the time before it:
+/// velocity, position, height, compass.
+struct LaneSwitch {
+    us: u64,
+    core: u64,
+    ratios: [f64; 4],
+}
+
+/// Takes one record of a lane switch. The same switch is written up to three times: "EKF3 lane switch 1",
+/// "EKF3 primary changed:1" and ERR 24 with the core as its code.
+fn take_lane_switch(list: &mut Vec<LaneSwitch>, recent: &std::collections::VecDeque<(u64, [f64; 4])>, us: u64, core: u64) {
+    if list.iter().any(|seen| seen.core == core && us.abs_diff(seen.us) <= LANE_RECORDS_US) {
+        return;
+    }
+    let mut ratios = [0.0f64; 4];
+    for (_, row) in recent.iter().filter(|(at, _)| us.saturating_sub(*at) <= LANE_CAUSE_US) {
+        for (kept, value) in ratios.iter_mut().zip(row) {
+            *kept = kept.max(*value);
+        }
+    }
+    list.push(LaneSwitch { us, core, ratios });
+}
+
+/// The core number at the end of a lane switch text.
+fn lane_of(msg: &str) -> Option<u64> {
+    let tail = msg.split_once("lane switch ").or_else(|| msg.split_once("primary changed:"))?.1;
+    tail.trim().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// What the EKF wrote about a yaw reset.
+#[derive(Clone, Copy, PartialEq)]
+enum YawText {
+    /// The first alignment, or one to a source other than the compass.
+    Aligned,
+    /// The compass field near the ground differed from the field higher up.
+    GroundAnomaly,
+    /// The heading did not fit the GPS velocity, and the EKF took it from GPS.
+    Emergency,
+}
+
+fn yaw_text(msg: &str) -> Option<YawText> {
+    if msg.contains("emergency yaw reset") {
+        Some(YawText::Emergency)
+    } else if msg.contains("yaw re-aligned") {
+        Some(YawText::GroundAnomaly)
+    } else if msg.contains("yaw alignment complete") || msg.contains("yaw aligned") {
+        Some(YawText::Aligned)
+    } else {
+        None
+    }
+}
+
+/// ArduCopter logs each takeoff, and a landing when it disarms in the air (Copter::set_land_complete). A log with a
+/// disarm and neither of them is from the ground.
+fn copter_stayed_down(copter: bool, has_disarm: bool, has_land_event: bool) -> bool {
+    copter && has_disarm && !has_land_event
+}
+
+/// The outputs that drive the motors of a multirotor, by SERVOn_FUNCTION. None for a log without those parameters.
+fn motor_outputs(parms: &BTreeMap<String, f64>) -> Option<Vec<u32>> {
+    let functions: Vec<(u32, f64)> = (1..=32).filter_map(|i| Some((i, *parms.get(&format!("SERVO{i}_FUNCTION"))?))).collect();
+    (!functions.is_empty()).then(|| functions.into_iter().filter(|(_, f)| motor_of(*f).is_some()).map(|(i, _)| i).collect())
+}
+
+/// The PWM of a motor at full thrust: MOT_SPIN_MAX of the way from MOT_PWM_MIN to MOT_PWM_MAX
+/// (AP_MotorsMulticopter::output_to_pwm, Thrust_Linearization::thrust_to_actuator). Q_M_ on a quadplane.
+fn full_thrust_pwm(parms: &BTreeMap<String, f64>) -> f64 {
+    let get = |name: &str, low: f64, high: f64, default: f64| {
+        ["MOT_", "Q_M_"].iter().find_map(|prefix| parms.get(&format!("{prefix}{name}"))).copied().filter(|v| (low..=high).contains(v)).unwrap_or(default)
+    };
+    let (min, max) = (get("PWM_MIN", 500.0, 1500.0, 1000.0), get("PWM_MAX", 1100.0, 2200.0, 2000.0));
+    min + (max - min) * get("SPIN_MAX", 0.5, 1.0, 0.95)
+}
 
 /// The `p`th percentile of `values`, interpolated between neighbours (as numpy's default).
 fn percentile_lerp(values: &[f64], p: f64) -> Option<f64> {
@@ -103,6 +185,8 @@ struct BatSeen {
     current: Vec<(u64, f64)>,
     max_rest_v: f64,
     max_res: f64,
+    /// BAT.CurrTot, mAh since the start.
+    used_mah: f64,
 }
 
 /// XKF4 / NKF4 of the primary core while armed.
@@ -225,18 +309,62 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut first_land_event: Option<bool> = None;
     // true when the first arming record is an arm, false when it is a disarm.
     let mut first_arm_event: Option<bool> = None;
+    let mut has_disarm = false;
+    let mut copter = false;
+    // The parameters the log starts with. A log that opens in flight writes its first outputs before them.
+    let mut first_parms: BTreeMap<String, f64> = BTreeMap::new();
     let mut incomplete = false;
-    walk_only(bytes, &formats, &["ARM", "EV"], |fmt, _, values| {
-        if fmt.name == "ARM" {
+    // The attitude error and what decides whether it counts, for `control_of`.
+    let mut control_records: Vec<(u64, ControlRecord)> = Vec::new();
+    let mut other_vehicle = false;
+    walk_only(bytes, &formats, &["ARM", "ATT", "CTUN", "ERR", "EV", "MODE", "MSG", "PARM", "VER"], |fmt, _, values| {
+        let us = time_us(fmt, values).unwrap_or(0);
+        if fmt.name == "ATT" {
+            if let Some(deg) = thrust_error_deg(fmt, values).filter(|_| us > 0) {
+                control_records.push((us, ControlRecord::Error(deg)));
+            }
+        } else if fmt.name == "CTUN" {
+            if let Some(height) = field_f64(fmt, values, "Alt").filter(|height| height.is_finite()) {
+                control_records.push((us, ControlRecord::Height(height)));
+            }
+        } else if fmt.name == "MODE" {
+            if let Some(mode) = field_u64(fmt, values, "Mode").or_else(|| field_u64(fmt, values, "ModeNum")) {
+                control_records.push((us, ControlRecord::Mode(mode)));
+            }
+        } else if fmt.name == "ERR" {
+            let sub = field_u64(fmt, values, "Subsys").or_else(|| field_u64(fmt, values, "SubSys"));
+            if sub == Some(12) && field_u64(fmt, values, "ECode") != Some(0) {
+                control_records.push((us, ControlRecord::Crash));
+            }
+        } else if fmt.name == "VER" {
+            other_vehicle |= field_str(fmt, values, "FWS").is_some_and(|fws| names_other_vehicle(&fws));
+        } else if fmt.name == "PARM" {
+            if let (Some(name), Some(value)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
+                first_parms.entry(name).or_insert(value);
+            }
+        } else if fmt.name == "MSG" {
+            if let Some(msg) = field_str(fmt, values, "Message") {
+                copter |= msg.starts_with("ArduCopter");
+                other_vehicle |= names_other_vehicle(&msg);
+            }
+        } else if fmt.name == "ARM" {
             if let Some(state) = field_u64(fmt, values, "ArmState") {
+                control_records.push((us, ControlRecord::Armed(state == 1)));
                 has_arming = true;
+                has_disarm |= state != 1;
                 first_arm_event.get_or_insert(state == 1);
             }
         } else {
             match field_u64(fmt, values, "Id") {
+                Some(id @ (EV_LAND_COMPLETE | EV_NOT_LANDED)) => control_records.push((us, ControlRecord::Landed(id == EV_LAND_COMPLETE))),
+                Some(id @ (10 | 11 | 15)) => control_records.push((us, ControlRecord::Armed(id != 11))),
+                _ => {}
+            }
+            match field_u64(fmt, values, "Id") {
                 Some(id @ (10 | 11 | 15)) => {
                     has_arming = true;
                     if id != 15 {
+                        has_disarm |= id == 11;
                         first_arm_event.get_or_insert(id == 10);
                     }
                 }
@@ -247,8 +375,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         }
     }, &mut incomplete);
     // The land detector logs only changes: before its first event the vehicle was in the other state.
-    let land_known = first_land_event.is_some();
-    let mut landed = first_land_event.is_some_and(|first| !first);
+    let never_flew = copter_stayed_down(copter, has_disarm, first_land_event.is_some());
+    let land_known = first_land_event.is_some() || never_flew;
+    let mut landed = first_land_event.is_some_and(|first| !first) || never_flew;
     let in_air = |armed: bool, landed: bool| !has_arming || (armed && !(land_known && landed));
     let mut in_air_since: Option<u64> = None;
     let mut in_air_total_us = 0u64;
@@ -263,6 +392,12 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // of it is a disarm started while the vehicle was armed, for example a log file that a long
     // flight rotated.
     let armed_from_start = first_arm_event == Some(false);
+    // ArduPlane's desired roll is a navigation demand that the roll loop follows at its own rate: a quick stick reversal
+    // puts it 100° ahead of a healthy plane. ArduPilot has this check on ArduCopter only.
+    let control = control_of(&control_records, !other_vehicle, armed_from_start, landed, in_air);
+    drop(control_records);
+    let mut reports = Reports::default();
+    let mut armed_by_force: Option<u64> = None;
     let mut is_armed = false;
     let mut first_armed_us = 0u64;
     let mut last_disarmed_us = 0u64;
@@ -295,9 +430,11 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut max_batt_curr = 0.0f64;
     let mut batteries: BTreeMap<usize, BatSeen> = BTreeMap::new();
 
-    // GPS (tracked overall and in-flight while armed)
+    // GPS (tracked overall and in-flight while armed), of the receiver in use
     let mut overall_lowest_fix = 10u64;
     let mut armed_min_fix = 10u64;
+    // The worst moment in flight: fix, satellites then, and when.
+    let mut worst_fix: Option<(u64, u64, u64)> = None;
     let mut armed_min_sats = 100u64;
     let mut hdop_samples: Vec<(u64, f64)> = Vec::new();
     let mut gps_samples = 0usize;
@@ -314,18 +451,16 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut max_ekf_pos = 0.0f64;
     let mut max_ekf_hgt = 0.0f64;
     let mut max_ekf_mag = 0.0f64;
-    let mut ekf_lane_switches = Vec::new();
+    let mut ekf_lanes: Vec<LaneSwitch> = Vec::new();
+    let mut ekf_recent: std::collections::VecDeque<(u64, [f64; 4])> = std::collections::VecDeque::new();
     let mut ekf_errors = 0usize;
     let mut ekf_failsafes = 0usize;
+    let mut first_ekf_failsafe_us = 0u64;
     let mut ekf_yaw_resets = 0usize;
-    // EKF3 aligns its yaw once in flight after takeoff ("in-flight yaw alignment complete"); the
-    // EKFYawReset event at that moment is that alignment, not a reset away from a wrong heading.
+    // The EKFYawReset event says only that the yaw estimate jumped. The EKF's text at that moment says why: its first
+    // alignment after takeoff, an anomaly near the ground, or an emergency. A lane switch writes the event too.
     let mut yaw_reset_us: Vec<u64> = Vec::new();
-    let mut yaw_alignment_us: Vec<u64> = Vec::new();
-    // Attitude error while armed: ATT actual against desired, as ArduPilot's crash check measures it.
-    let mut att_err_since: Option<u64> = None;
-    let mut att_err_max = 0.0f64;
-    let mut control_lost: Option<(u64, f64, f64)> = None;
+    let mut yaw_texts: Vec<(u64, YawText)> = Vec::new();
     let mut ekf_alt_resets = 0usize;
 
     // Motors & actuators
@@ -335,13 +470,15 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // The throttle the controller asked for (CTUN.ThO, 0..1) at the saturated samples, in any mode: outputs at their
     // ceiling under a full throttle demand are that demand, and under a demand near hover they are a missing margin.
     let mut last_pilot_throttle: Option<f64> = None;
-    // An output counts as saturated within 50 us of the log's own MOT_PWM_MAX; 2000 us where the log does not set one.
-    let mut saturation_pwm = 1950.0f64;
+    // The motor outputs, and their PWM at full thrust: 1949 and 1950 are both that for 1950, as the output is cut to
+    // whole microseconds. A log that does not name the
+    // functions of its outputs is judged on the first eight.
+    let motor_columns: Vec<String> = motor_outputs(&first_parms).unwrap_or_else(|| (1..=8).collect()).into_iter().map(|i| format!("C{i}")).collect();
+    let saturation_pwm = full_thrust_pwm(&first_parms).round() - 1.0;
     let (mut saturation_throttle_sum, mut saturation_throttle_count) = (0.0f64, 0usize);
     let mut hover_throttle_sum = 0.0f64;
     let mut hover_throttle_count = 0usize;
     let mut rcou_samples = 0usize;
-    let mut att_armed_samples = 0usize;
     let mut mot_thh = None;
 
     // Crash & Watchdog
@@ -359,7 +496,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // As for GPS: the figures before the first arming are dropped at that arming.
     let mut imu_armed_from_start = false;
 
-    walk_only(bytes, &formats, &["ARM", "ATT", "BAT", "CTUN", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCOU", "VER", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
+    walk_only(bytes, &formats, &["ARM", "BAT", "CTUN", "EKF4", "ERR", "EV", "GPS", "IMU", "IMU2", "IMU3", "MODE", "MOT", "MSG", "NKF4", "PARM", "PM", "POWR", "RCO2", "RCO3", "RCOU", "VER", "VIBE", "WDOG", "XKF4"], |fmt, _, values| {
         let us = time_us(fmt, values).unwrap_or(0);
         last_us = last_us.max(us);
         if armed_from_start && first_armed_us == 0 && us > 0 {
@@ -370,8 +507,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 in_air_since = Some(us);
             }
         }
-        let flying = in_air(is_armed, landed);
-        let armed_or_unknown = is_armed || !has_arming;
+        // What the records say after control was lost is its result, and no cause.
+        let judged = !control.after_loss(us);
+        let flying = in_air(is_armed, landed) && judged;
+        let armed_or_unknown = (is_armed || !has_arming) && judged;
 
         if fmt.name.starts_with("IMU") {
             // IMU.I is the instance; a log from before 4.1 writes IMU2 and IMU3 instead.
@@ -384,7 +523,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 imu_armed_from_start = true;
                 imu_seen = [ImuSeen::default(); INS_INSTANCES];
             }
-            if inst < INS_INSTANCES && (is_armed || first_armed_us == 0) {
+            if inst < INS_INSTANCES && judged && (is_armed || first_armed_us == 0) {
                 let seen = &mut imu_seen[inst];
                 seen.samples += 1;
                 if let Some(t) = field_f64(fmt, values, "T") {
@@ -413,12 +552,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 if frame_type.is_empty() && (msg.contains("Frame") || msg.contains("QUAD") || msg.contains("HEXA") || msg.contains("OCTA") || msg.contains("HELI") || msg.contains("PLANE") || msg.contains("ROVER")) {
                     frame_type = msg.clone();
                 }
-                if msg.contains("yaw alignment complete") {
-                    yaw_alignment_us.push(us);
+                if let Some(text) = yaw_text(&msg) {
+                    yaw_texts.push((us, text));
                 }
-                if msg.contains("lane switch") || msg.contains("primary changed") {
-                    ekf_errors += 1;
-                    ekf_lane_switches.push(json!({ "time_us": us, "text": msg }));
+                reports.take_text(us, flying, &msg);
+                // On the ground after disarming the EKF goes back to its first core: that is not a fault.
+                if let (true, Some(core)) = (flying, lane_of(&msg)) {
+                    take_lane_switch(&mut ekf_lanes, &ekf_recent, us, core);
                     if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
                 }
                 if messages.len() < 30 {
@@ -431,6 +571,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             }
         } else if fmt.name == "ARM" {
             if let Some(state) = field_u64(fmt, values, "ArmState") {
+                if state == 1 && field_u64(fmt, values, "Forced") == Some(1) {
+                    armed_by_force.get_or_insert(us);
+                }
                 if state == 1 && !is_armed {
                     is_armed = true;
                     last_armed_start_us = us;
@@ -481,11 +624,6 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                     gps_glitches += 1;
                     "LostGPS"
                 },
-                24 => {
-                    crash_detected = true;
-                    crash_time_us = Some(us);
-                    "CrashDetected"
-                },
                 25 => "SetHome",
                 EV_NOT_LANDED => {
                     landed = false;
@@ -505,12 +643,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 },
                 62 => {
                     ekf_yaw_resets += 1;
-                    // A reset on the ground before or between flights is not an in-flight one.
-                    if is_armed {
+                    // A reset on the ground before or between flights is not an in-flight one. A log without arming
+                    // records does not say which this is, and the first one after boot is the alignment.
+                    if flying && has_arming {
                         yaw_reset_us.push(us);
-                    }
-                    if first_ekf_spike_us == 0 && us > 0 {
-                        first_ekf_spike_us = us;
+                        if first_ekf_spike_us == 0 && us > 0 {
+                            first_ekf_spike_us = us;
+                        }
                     }
                     "EKFYawReset"
                 },
@@ -593,12 +732,19 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                     bat.max_rest_v = bat.max_rest_v.max(volt);
                 }
                 bat.max_res = bat.max_res.max(field_f64(fmt, values, "Res").unwrap_or(0.0));
+                bat.used_mah = bat.used_mah.max(field_f64(fmt, values, "CurrTot").unwrap_or(0.0));
             }
         } else if fmt.name == "GPS" {
             // GPS.Status is the fix type since ArduPilot 3.x. FixType is read for an older log.
             let f = field_u64(fmt, values, "Status").or_else(|| field_u64(fmt, values, "FixType")).unwrap_or(0);
             let s = field_u64(fmt, values, "NSats").unwrap_or(0);
             let h = field_f64(fmt, values, "HDop").unwrap_or(99.0);
+            // GPS.U marks the receiver in use; a second one without a fix says nothing about the flight. A log from
+            // before that field is read by its first receiver.
+            let in_use = field_u64(fmt, values, "U").map_or_else(|| field_u64(fmt, values, "I").unwrap_or(0) == 0, |u| u != 0);
+            if !in_use {
+                return;
+            }
             if f > 0 { overall_lowest_fix = overall_lowest_fix.min(f); }
 
             // GPS quality in flight only: the fix being acquired on the pad is not a fault. A log
@@ -606,7 +752,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             gps_had_3d |= f >= 3;
             if flying && (has_arming || gps_had_3d) {
                 gps_samples += 1;
-                if f > 0 { armed_min_fix = armed_min_fix.min(f); }
+                // Status 0 is no receiver: a loss when this one had a fix before.
+                if f > 0 || gps_had_3d {
+                    armed_min_fix = armed_min_fix.min(f);
+                    if worst_fix.is_none_or(|(fix, sats, _)| (f, s) < (fix, sats)) {
+                        worst_fix = Some((f, s, us));
+                    }
+                }
                 if s > 0 { armed_min_sats = armed_min_sats.min(s); }
                 // 99.99 and above are "no estimate"; HDop without a 3D fix is not judged.
                 if f >= 3 && h > 0.0 && h < 50.0 { hdop_samples.push((us, h)); }
@@ -621,11 +773,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             // ERR.Subsys in ArduPilot logs; SubSys is read too for a log that spells it so.
             let sub = field_u64(fmt, values, "Subsys").or_else(|| field_u64(fmt, values, "SubSys")).unwrap_or(0);
             let code = field_u64(fmt, values, "ECode").unwrap_or(0);
+            reports.take_err(us, flying, sub, code);
 
             let sub_name = match sub {
                 1 => "Main",
                 2 => "Radio",
                 3 => "Compass",
+                4 => "OptFlow",
                 5 => "Failsafe_Radio",
                 6 => "Failsafe_Batt",
                 7 => "Failsafe_GPS",
@@ -633,20 +787,29 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 9 => "Failsafe_Fence",
                 10 => "Flight_Mode",
                 11 => "GPS",
-                12 => {
+                12 if code != 0 => {
                     crash_detected = true;
                     if crash_time_us.is_none() { crash_time_us = Some(us); }
                     "Crash_Check"
                 },
+                12 => "Crash_Check",
+                13 => "Flip",
+                14 => "AutoTune",
                 15 => "Parachutes",
+                // Code 0 is the end of a failure, not one more of it.
                 16 => {
-                    ekf_errors += 1;
-                    if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
+                    if code != 0 && flying {
+                        ekf_errors += 1;
+                        if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
+                    }
                     "EKF_Check"
                 },
                 17 => {
-                    ekf_failsafes += 1;
-                    if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
+                    if code != 0 && flying {
+                        ekf_failsafes += 1;
+                        if first_ekf_failsafe_us == 0 { first_ekf_failsafe_us = us; }
+                        if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
+                    }
                     "Failsafe_EKF_INAV"
                 },
                 18 => "Baro",
@@ -654,16 +817,22 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 20 => "Failsafe_ADSB",
                 21 => "Terrain",
                 22 => "Navigation",
+                23 => "Failsafe_Terrain",
+                // Here the code is the new core, and 0 is a core too.
                 24 => {
-                    ekf_errors += 1;
-                    if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
-                    ekf_lane_switches.push(json!({ "time_us": us, "new_core": code }));
+                    if flying {
+                        take_lane_switch(&mut ekf_lanes, &ekf_recent, us, code);
+                        if first_ekf_spike_us == 0 && us > 0 { first_ekf_spike_us = us; }
+                    }
                     "EKF_Primary"
                 },
                 25 => "Thrust_Loss_Check",
                 26 => "Failsafe_Sensors",
+                27 => "Failsafe_Leak",
+                28 => "Pilot_Input",
                 29 => "Failsafe_Vibe",
                 30 => "Internal_Error",
+                31 => "Failsafe_DeadReckon",
                 _ => "Other",
             };
 
@@ -691,6 +860,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             };
             if armed_or_unknown && is_primary {
                 let ratio = sv.max(sp).max(sh).max(sm);
+                ekf_recent.push_back((us, [sv, sp, sh, sm]));
+                while ekf_recent.front().is_some_and(|(at, _)| us.saturating_sub(*at) > LANE_CAUSE_US) {
+                    ekf_recent.pop_front();
+                }
                 ekf_seen.entry(fmt.name.clone()).or_default()
                     .add(us, ratio, field_u64(fmt, values, "SS"), field_u64(fmt, values, "FS"));
                 if ratio > 1.0 && first_ekf_spike_us == 0 && us > 0 {
@@ -700,16 +873,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 // Disarmed: a rejection still open ends here.
                 seen.close_run(us);
             }
-        } else if fmt.name == "RCOU" {
-            // Motor saturation and hover throttle in flight: spool-up on the ground is not hover.
+        } else if fmt.name == "RCOU" || fmt.name == "RCO2" || fmt.name == "RCO3" {
+            // Motor saturation and hover throttle in flight: spool-up on the ground is not hover. Only the outputs that
+            // drive motors count: a servo or a gimbal at its end stop is not a motor without margin.
             if flying {
-                rcou_samples += 1;
-                saturation_pwm = parms.get("MOT_PWM_MAX").copied().filter(|max| (1100.0..=2200.0).contains(max)).unwrap_or(2000.0) - 50.0;
                 let mut sum_pwm = 0.0f64;
                 let mut active_count = 0usize;
-                for i in 1..=8 {
-                    let col = format!("C{}", i);
-                    if let Some(v) = field_f64(fmt, values, &col) {
+                for col in &motor_columns {
+                    if let Some(v) = field_f64(fmt, values, col) {
                         if v > 900.0 && v < 2200.0 {
                             if v >= saturation_pwm {
                                 motor_saturation_count += 1;
@@ -727,6 +898,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                         }
                     }
                 }
+                if active_count > 0 { rcou_samples += 1; }
                 if active_count >= 3 {
                     let avg = sum_pwm / active_count as f64;
                     if avg > 1150.0 {
@@ -743,28 +915,16 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 }
             }
             if fmt.name == "CTUN" {
-                if let Some(thi) = field_f64(fmt, values, "ThO") {
+                if let Some(thi) = throttle_out(fmt, values) {
                     last_pilot_throttle = Some(thi);
                 }
             }
         } else if fmt.name == "WDOG" {
             watchdog_reset = true;
-        } else if fmt.name == "ATT" {
-            let err = |a: &str, d: &str| Some((field_f64(fmt, values, a)? - field_f64(fmt, values, d)?).abs());
-            let e = err("Roll", "DesRoll").unwrap_or(0.0).max(err("Pitch", "DesPitch").unwrap_or(0.0));
-            if is_armed { att_armed_samples += 1; }
-            if is_armed && e > ATT_LOST_DEG && us > 0 {
-                let since = *att_err_since.get_or_insert(us);
-                att_err_max = att_err_max.max(e);
-                let held = us.saturating_sub(since) as f64 / 1e6;
-                if held >= ATT_LOST_S && control_lost.map_or(true, |(_, _, max)| att_err_max > max) {
-                    control_lost = Some((since, held, att_err_max));
-                }
-            } else {
-                att_err_since = None;
-                att_err_max = 0.0;
-            }
         } else if fmt.name == "MODE" {
+            if let Some(reason) = field_u64(fmt, values, "Rsn") {
+                reports.take_mode_reason(us, flying, reason);
+            }
             // MODE.Mode is the mode number; the name is resolved after the walk, when the vehicle is known.
             let mode = field_str(fmt, values, "Mode")
                 .or_else(|| field_u64(fmt, values, "Mode").or_else(|| field_u64(fmt, values, "ModeNum")).map(|n| format!("#{n}")));
@@ -788,24 +948,19 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     if let Some(since) = in_air_since {
         in_air_total_us += last_us.saturating_sub(since);
     }
+    // Only ArduCopter's land detector tells the air from the ground.
+    let ends_above = control.ends_above.filter(|_| land_known && has_arming);
 
-    // Finalize armed time
+    // Finalize armed time: a log that ends armed (power lost, a cut file) was armed to its end.
     if is_armed && last_armed_start_us > 0 {
-        armed_time_total_us += last_disarmed_us.max(last_armed_start_us).saturating_sub(last_armed_start_us);
+        armed_time_total_us += last_us.saturating_sub(last_armed_start_us);
     }
 
     // Identify servo functions; outputs 17 to 32 exist only with SERVO_32_ENABLE
     let mut servo_motors = Vec::new();
     let num_outputs = if parms.get("SERVO_32_ENABLE").is_some_and(|v| *v > 0.0) { 32 } else { 16 };
     for i in 1..=num_outputs {
-        let key = format!("SERVO{}_FUNCTION", i);
-        if let Some(&fn_val) = parms.get(&key) {
-            let motor = match fn_val as i64 {
-                f @ 33..=40 => f - 32,
-                f @ 82..=85 => f - 73,
-                f @ 160..=167 => f - 147,
-                _ => continue,
-            };
+        if let Some(motor) = parms.get(&format!("SERVO{i}_FUNCTION")).and_then(|f| motor_of(*f)) {
             servo_motors.push(json!({ "channel": i, "motor": motor }));
         }
     }
@@ -834,32 +989,72 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "critical".into(),
             category: "crash".into(),
-            message: format!("Crash detected by autopilot at TimeUS {}.", crash_time_us.unwrap_or(0)),
+            say: say("audit.crash", json!({ "at": at(crash_time_us.unwrap_or(0)) })),
             recommendation: "Inspect log leading up to this timestamp for motor failure, battery brownout, or EKF disorientation.".into(),
         });
     }
 
-    if let Some((since, held, max)) = control_lost {
+    let control_lost = control.worst();
+    if let Some(loss) = control_lost {
         issues.push(AuditIssue {
-            severity: "critical".into(),
+            severity: if loss.recovered { "warning" } else { "critical" }.into(),
             category: "crash".into(),
-            message: format!("Attitude control lost at TimeUS {since}: angle error up to {max:.0}° against the desired attitude for {held:.1} s."),
+            say: say(if loss.recovered { "audit.control_regained" } else { "audit.control_lost" }, json!({ "at": at(loss.since), "deg": format!("{:.0}", loss.deg), "sec": format!("{:.1}", loss.held_s) })),
             recommendation: "The vehicle did not follow its desired attitude. Look at the motor outputs, the battery, and the events just before this time.".into(),
         });
     }
+    let control_lost = control_lost.filter(|loss| !loss.recovered);
+    if let Some(height) = ends_above {
+        issues.push(AuditIssue {
+            severity: "warning".into(),
+            category: "hardware".into(),
+            say: say("audit.ends_in_air", json!({ "at": at(last_us), "height": format!("{height:.0}") })),
+            recommendation: "Either the flight controller lost its power or stopped there, or the file is not the whole log: a download that broke off, or a log read while the vehicle flew. The next log of the board says which: WDOG, or a start in the air.".into(),
+        });
+    }
+
+    // What the firmware reported by itself
+    let where_flying = say(if !has_arming { "where.log_unarmed" } else if land_known { "where.flight" } else { "where.armed" }, json!({}));
+    issues.extend(reports.issues(&where_flying));
+    let refusals = if has_arming { Vec::new() } else { reports.last_refusals() };
+    if !refusals.is_empty() {
+        issues.push(AuditIssue {
+            // An attempt that failed is what the log is about; the checks of a vehicle that only stood there are a note.
+            severity: if reports.arm_refused { "warning" } else { "info" }.into(),
+            category: "safety".into(),
+            say: say("audit.arm_refused", json!({ "reasons": refusals })),
+            recommendation: "The texts are the firmware's own (MSG). \"Arm:\" answers an attempt to arm, \"PreArm:\" is repeated while the vehicle stands.".into(),
+        });
+    }
+    if let Some(us) = armed_by_force {
+        issues.push(AuditIssue {
+            severity: "info".into(),
+            category: "safety".into(),
+            say: say("audit.arm_forced", json!({ "at": at(us) })),
+            recommendation: "A forced arming skips the arming checks (ARM.Forced). What they would have said is not in the log.".into(),
+        });
+    }
+    if reports.crash_dump {
+        issues.push(AuditIssue {
+            severity: "warning".into(),
+            category: "hardware".into(),
+            say: say("audit.crash_dump", json!({})),
+            recommendation: "The firmware stopped in an earlier start, and the dump of that moment is still on the board as @SYS/crash_dump.bin. The arming checks refuse to arm while it is there, unless ARMING_CRSDP_IGN is 1. The ArduPilot developers can read the cause from it.".into(),
+        });
+    }
+    issues.extend(known_bug_issues(&firmware_version, &parms, &reports));
 
     // 2. Watchdog
     if watchdog_reset {
         issues.push(AuditIssue {
             severity: "critical".into(),
             category: "hardware".into(),
-            message: "Watchdog reset (WDOG) logged during operation.".into(),
-            recommendation: "Firmware hung or high-priority task starved CPU. Check CPU load, loop times and update firmware.".into(),
+            say: say("audit.watchdog", json!({})),
+            recommendation: "The firmware stopped answering and the watchdog restarted the board. The WDOG record names the task and the line (Task, IE, IEL, FL): search for them with the firmware version, and update the firmware.".into(),
         });
     }
 
     // 3. Vibrations & Clipping, in flight
-    let where_flying = if !has_arming { "in the log (it has no arming)" } else if land_known { "in flight" } else { "while armed" };
     let total_clips: u64 = clips.values().sum();
     for (&imu, &n) in &clips {
         if n == 0 { continue; }
@@ -867,7 +1062,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: if hard { "warning" } else { "info" }.into(),
             category: "vibration".into(),
-            message: format!("IMU {} accelerometer clipped {n} time(s) {where_flying} (VIBE clip counter{}).", imu + 1, if hard { format!(", {CLIP_WARN} or more is not a hard landing alone") } else { String::new() }),
+            say: say(if hard { "audit.clips_many" } else { "audit.clips" }, json!({ "imu": imu + 1, "n": n, "where": where_flying, "limit": CLIP_WARN })),
             recommendation: "The accelerometer reached its range limit, which corrupts the attitude and height estimate. Look for a loose propeller, a damaged motor bell or a hard impact, and check the flight controller's damping mount.".into(),
         });
     }
@@ -882,10 +1077,10 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: if critical { "critical" } else { "warning" }.into(),
             category: "vibration".into(),
-            message: format!(
-                "IMU {} vibration {level:.1} m/s² {where_flying} (95th percentile of VIBE's worst axis; ArduPilot's limit is {VIBE_WARN} m/s², above {VIBE_CRIT} it is nearly always a problem). Peak {:.1} m/s².",
-                imu + 1, vibe_levels[&imu].iter().cloned().fold(0.0, f64::max),
-            ),
+            say: say("audit.vibration", json!({
+                "imu": imu + 1, "level": format!("{level:.1}"), "where": where_flying, "warn": format!("{VIBE_WARN}"), "crit": format!("{VIBE_CRIT}"),
+                "peak": format!("{:.1}", vibe_levels[&imu].iter().cloned().fold(0.0, f64::max)),
+            })),
             recommendation: if critical {
                 "Inspect the propellers for balance and damage, and check the motor bell screws, the frame arm bolts and the flight controller's damping mount before the next flight."
             } else {
@@ -899,15 +1094,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let vcc_low = count_vcc > 0 && vbus_min > 0.0 && min_vcc < vbus_min;
     let vcc_high = count_vcc > 0 && max_vcc > VBUS_MAX;
     if vcc_low || vcc_high {
-        let (v, at) = if vcc_low { (min_vcc, min_vcc_us) } else { (max_vcc, max_vcc_us) };
+        let (v, us) = if vcc_low { (min_vcc, min_vcc_us) } else { (max_vcc, max_vcc_us) };
         issues.push(AuditIssue {
             severity: "critical".into(),
             category: "power".into(),
-            message: format!(
-                "Board voltage {} {v:.2} V at TimeUS {at} while armed, outside the {}..{VBUS_MAX} V that ArduPilot's arming check accepts (BRD_VBUS_MIN to 5.8 V). Range while armed {min_vcc:.2}..{max_vcc:.2} V.",
-                if vcc_low { "fell to" } else { "rose to" },
-                if vbus_min > 0.0 { format!("{vbus_min:.1}") } else { "0".to_string() },
-            ),
+            say: say(if vcc_low { "audit.vcc_low" } else { "audit.vcc_high" }, json!({
+                "v": format!("{v:.2}"), "at": at(us), "low": if vbus_min > 0.0 { format!("{vbus_min:.1}") } else { "0".to_string() }, "high": format!("{VBUS_MAX}"),
+                "min": format!("{min_vcc:.2}"), "max": format!("{max_vcc:.2}"),
+            })),
             recommendation: "Check the power module and its cable, and move servos, LEDs and other loads off the flight controller's supply. A brown-out reboots the autopilot in the air.".into(),
         });
     }
@@ -915,7 +1109,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "power".into(),
-            message: format!("Peripheral supply over-current flagged in {overcurrent} POWR record(s) while armed, first at TimeUS {first_overcurrent_us} (POWR.Flags)."),
+            say: say("audit.overcurrent", json!({ "n": overcurrent, "at": at(first_overcurrent_us) })),
             recommendation: "A device on the flight controller's peripheral ports draws too much current: check telemetry radios, GPS, cameras and LEDs, and power heavy loads separately.".into(),
         });
     }
@@ -925,35 +1119,49 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     let mut battery_report = Vec::new();
     for (&inst, bat) in &batteries {
         let prefix = batt_prefix(inst);
-        let cells = ((bat.max_rest_v / CELL_MAX_V).ceil() as u32).max(1);
+        // MOT_BAT_VOLT_MAX is set to 4.2 V per cell of the pack that drives the motors: it tells a big pack that took off
+        // half empty from a smaller one.
+        let from_param = if inst == 0 { ["MOT_BAT_VOLT_MAX", "Q_M_BAT_VOLT_MAX"].iter().find_map(|name| parms.get(*name)).map_or(0, |v| (v / 4.2).round() as u32) } else { 0 };
+        let cells = ((bat.max_rest_v / CELL_MAX_V).ceil() as u32).max(from_param).max(1);
         let sag = sustained_peak(&bat.sag, 1_000_000);
         let peak_current = sustained_peak(&bat.current, 1_000_000);
         let capacity = parms.get(&format!("{prefix}CAPACITY")).copied().filter(|c| *c > 0.0);
-        let c_rate = match (peak_current, capacity) {
+        let overdrawn = capacity.filter(|mah| bat.used_mah > CAPACITY_OVERDRAWN * mah);
+        if let Some(mah) = overdrawn {
+            issues.push(AuditIssue {
+                severity: "warning".into(),
+                category: "power".into(),
+                say: say("audit.capacity_wrong", json!({ "battery": inst + 1, "used": format!("{:.0}", bat.used_mah), "param": format!("{prefix}CAPACITY"), "mah": format!("{mah:.0}") })),
+                recommendation: format!("The remaining charge the ground station and the OSD show is calculated from {prefix}CAPACITY, and {prefix}LOW_MAH counts down from it. Set the capacity of the pack. If it is right, the current sensor reads too much ({prefix}AMP_PERVLT, {prefix}AMP_OFFSET)."),
+            });
+        }
+        let c_rate = match (peak_current, capacity.filter(|_| overdrawn.is_none())) {
             (Some((_, a)), Some(mah)) => Some(a / (mah / 1000.0)),
             _ => None,
         };
-        if let Some((at, sag_v)) = sag {
+        if let Some((us, sag_v)) = sag {
             let per_cell = sag_v / cells as f64;
             if per_cell > SAG_WARN_PER_CELL {
                 let critical = per_cell > SAG_CRIT_PER_CELL;
                 issues.push(AuditIssue {
                     severity: if critical { "critical" } else { "warning" }.into(),
                     category: "power".into(),
-                    message: format!(
-                        "Battery {} sagged {per_cell:.2} V per cell at its peak load ({sag_v:.2} V on {cells}S, cell count estimated from {:.1} V resting) at TimeUS {at}: BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's internal resistance estimate (up to {:.0} mΩ). Limit {} V per cell.",
-                        inst + 1, bat.max_rest_v, bat.max_res * 1000.0, if critical { SAG_CRIT_PER_CELL } else { SAG_WARN_PER_CELL },
-                    ),
+                    say: say("audit.sag", json!({
+                        "battery": inst + 1, "cell": format!("{per_cell:.2}"), "sag": format!("{sag_v:.2}"), "cells": cells, "rest": format!("{:.1}", bat.max_rest_v), "at": at(us),
+                        "res": format!("{:.0}", bat.max_res * 1000.0), "limit": format!("{}", if critical { SAG_CRIT_PER_CELL } else { SAG_WARN_PER_CELL }),
+                    })),
                     recommendation: "The pack's internal resistance is high for this load. Measure it on a charger and compare with earlier readings, check the connectors and wiring for a bad joint, and use a higher-rated pack if it confirms.".into(),
                 });
             }
         }
-        if let (Some(c), Some((at, amps)), Some(mah)) = (c_rate, peak_current, capacity) {
+        if let (Some(c), Some((us, amps)), Some(mah)) = (c_rate, peak_current, capacity) {
             if c > C_RATE_WARN {
                 issues.push(AuditIssue {
                     severity: "warning".into(),
                     category: "power".into(),
-                    message: format!("Battery {} drew {amps:.1} A for 1 s at TimeUS {at}: {c:.1}C of {prefix}CAPACITY {mah:.0} mAh (limit {C_RATE_WARN}C).", inst + 1),
+                    say: say("audit.c_rate", json!({
+                        "battery": inst + 1, "amps": format!("{amps:.1}"), "at": at(us), "c": format!("{c:.1}"), "param": format!("{prefix}CAPACITY"), "mah": format!("{mah:.0}"), "limit": format!("{C_RATE_WARN}"),
+                    })),
                     recommendation: format!("Check that the pack's continuous C rating covers this load and that {prefix}CAPACITY is the pack's rated capacity."),
                 });
             }
@@ -975,44 +1183,46 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "critical".into(),
             category: "ekf".into(),
-            message: format!("EKF failsafe triggered in flight (logged {} time(s)). Autonomous navigation lost.", ekf_failsafes),
-            recommendation: "Investigate sensor disagreement. High risk of flyaway. Inspect GPS glitches, compass magnetic anomalies, and IMU clipping.".into(),
+            say: say("audit.ekf_failsafe", json!({ "n": ekf_failsafes, "where": where_flying, "at": at(first_ekf_failsafe_us) })),
+            recommendation: "FS_EKF_ACTION sets what the vehicle does then. Look at the GPS, the compass and the clipping of the accelerometers just before this time.".into(),
         });
     }
 
-    if !ekf_lane_switches.is_empty() {
+    if !ekf_lanes.is_empty() {
         let mut causes = Vec::new();
-        if max_ekf_mag > 1.0 { causes.push(format!("Compass (variance {:.1})", max_ekf_mag)); }
-        if max_ekf_vel > 1.0 { causes.push(format!("Velocity (variance {:.1})", max_ekf_vel)); }
-        if max_ekf_pos > 1.0 { causes.push(format!("Position (variance {:.1})", max_ekf_pos)); }
-        if max_ekf_hgt > 1.0 { causes.push(format!("Height (variance {:.1})", max_ekf_hgt)); }
-        let cause_str = if causes.is_empty() { "Sensor/IMU inconsistency".to_string() } else { causes.join(", ") };
+        for (i, id) in ["ekf.velocity", "ekf.position", "ekf.height", "ekf.compass"].into_iter().enumerate() {
+            let ratio = ekf_lanes.iter().map(|lane| lane.ratios[i]).fold(0.0, f64::max);
+            if ratio > 1.0 {
+                causes.push(say(id, json!({ "v": format!("{ratio:.1}") })));
+            }
+        }
+        if causes.is_empty() {
+            causes.push(say("ekf.none", json!({})));
+        }
 
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "ekf".into(),
-            message: format!("EKF primary core switched {} time(s). Primary innovation source: {}.", ekf_lane_switches.len(), cause_str),
-            recommendation: "Compare primary vs secondary IMU and compass signals. Calibrate compasses or isolate magnetic interference.".into(),
+            say: say("audit.ekf_lanes", json!({ "n": ekf_lanes.len(), "where": where_flying, "at": at(ekf_lanes[0].us), "sec": LANE_CAUSE_US / 1_000_000, "causes": causes })),
+            recommendation: "The EKF leaves a core when another core fits its measurements better. Compare the IMUs of the two cores (IMU, XKF1 and XKF4 by C) just before the switch.".into(),
         });
-    } else if ekf_errors > 0 {
+    } else if ekf_errors > 0 && ekf_failsafes == 0 {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "ekf".into(),
-            message: format!("EKF logged {} subsystem check events.", ekf_errors),
+            say: say("audit.ekf_errors", json!({ "n": ekf_errors, "where": where_flying })),
             recommendation: "Check compass variance, GPS quality, and accelerometer vibrations.".into(),
         });
     }
 
-    if let (Some((since, held, peak)), true, 0) = (ekf.longest, ekf_lane_switches.is_empty(), ekf_failsafes) {
+    if let (Some((since, held, peak)), true, 0) = (ekf.longest, ekf_lanes.is_empty(), ekf_failsafes) {
         let sustained = held >= EKF_REJECT_HELD_S;
         issues.push(AuditIssue {
             severity: if sustained { "warning" } else { "info" }.into(),
             category: "ekf".into(),
-            message: format!(
-                "EKF rejected a measurement on its primary core while armed: {ekf_source} test ratio above 1.0 in {} record(s), longest {held:.1} s from TimeUS {since} (peak {peak:.2}).{}",
-                ekf.rejected,
-                if sustained { String::new() } else { format!(" Shorter than the {EKF_REJECT_HELD_S} s ArduPilot's EKF check waits before it acts.") },
-            ),
+            say: say(if sustained { "audit.ekf_rejected" } else { "audit.ekf_rejected_briefly" }, json!({
+                "source": ekf_source, "n": ekf.rejected, "sec": format!("{held:.1}"), "at": at(since), "peak": format!("{peak:.2}"), "held": format!("{EKF_REJECT_HELD_S}"),
+            })),
             recommendation: "See which of SV, SP, SH and SM went above 1 and check that sensor: GPS for velocity and position, the barometer for height, the compass and magnetic interference from motor current for SM.".into(),
         });
     }
@@ -1020,7 +1230,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "critical".into(),
             category: "ekf".into(),
-            message: format!("EKF attitude or velocity estimate was NaN in {} {ekf_source} record(s) while armed, first at TimeUS {} (FS bits 0-1).", ekf.nan_faults, ekf.first_nan_us),
+            say: say("audit.ekf_nan", json!({ "n": ekf.nan_faults, "source": ekf_source, "at": at(ekf.first_nan_us) })),
             recommendation: "Do not fly again before the cause is found: check IMU health, vibration and the EKF messages around that time.".into(),
         });
     }
@@ -1028,38 +1238,62 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "ekf".into(),
-            message: format!("EKF flagged GPS glitching in {} {ekf_source} record(s) while armed, first at TimeUS {} (SS bit 14).", ekf.glitching, ekf.first_glitch_us),
-            recommendation: "The GPS jumped away from the EKF's own estimate. Check for multipath near structures and interference at the GPS, and review the flight path at that time.".into(),
+            say: say("audit.ekf_glitch", json!({ "n": ekf.glitching, "source": ekf_source, "at": at(ekf.first_glitch_us) })),
+            recommendation: "Compare GPA.SAcc with 1.5 m/s and XKF4 SV and SP with 1 at that time. Usual causes are a weak sky view, reflections from structures, and interference from electronics near the GPS.".into(),
         });
     }
 
-    let yaw_realignments = yaw_reset_us.iter()
-        .filter(|at| !yaw_alignment_us.iter().any(|al| al.abs_diff(**at) <= 1_000_000))
-        .count();
-    if yaw_realignments > 0 {
+    // Each reset once, by what the EKF wrote about it. The heading jumps at a lane switch too, and that is reported above.
+    let mut yaw_resets: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
+    for us in &yaw_reset_us {
+        if ekf_lanes.iter().any(|lane| lane.us.abs_diff(*us) <= LANE_RECORDS_US) {
+            continue;
+        }
+        let texts: Vec<YawText> = yaw_texts.iter().filter(|(at, _)| at.abs_diff(*us) <= YAW_TEXT_US).map(|(_, text)| *text).collect();
+        let id = if texts.contains(&YawText::Emergency) {
+            "audit.yaw_emergency"
+        } else if texts.contains(&YawText::GroundAnomaly) {
+            "audit.yaw_ground"
+        } else if texts.contains(&YawText::Aligned) {
+            continue;
+        } else {
+            "audit.yaw_reset"
+        };
+        yaw_resets.entry(id).or_insert((0, *us)).0 += 1;
+    }
+    let yaw_realignments: usize = yaw_resets.values().map(|(n, _)| n).sum();
+    for (id, (n, first)) in &yaw_resets {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "ekf".into(),
-            message: format!("EKF performed {} in-flight yaw reset(s) after its initial alignment.", yaw_realignments),
-            recommendation: "Autopilot re-aligned heading to compass. Indicates strong magnetic distortion or gyro yaw drift.".into(),
+            say: say(id, json!({ "n": n, "where": where_flying, "at": at(*first) })),
+            recommendation: match *id {
+                "audit.yaw_emergency" => "The compass gave a wrong heading: calibrate it, and look for current-carrying wires and magnets near it.",
+                "audit.yaw_ground" => "Metal or a cable near the takeoff point distorts the compass until the vehicle climbs. If it repeats at a clear place, the source is on the vehicle: calibrate the compass and move it away from the power wires.",
+                _ => "Look at the MSG records and the compass (MAG, XKF3 innovations) at that time.",
+            }.into(),
         });
     }
 
     // 6. GPS in flight. HDop is its median over 2 s, so one sample is not the level.
     let hdop_held = sustained_peak(&hdop_samples, HDOP_HELD_US);
     let armed_max_hdop = hdop_held.map_or(0.0, |(_, h)| h);
-    if first_armed_us > 0 && armed_min_fix < 3 && armed_min_fix != 10 {
+    // A vehicle whose EKF takes its position and velocity from another source flies without GPS: a poor fix is no fault
+    // there. EK3_SRCn_POSXY and _VELXY 3 are GPS, the default of the first set.
+    let ekf_sources: Vec<f64> = (1..=3).flat_map(|n| ["POSXY", "VELXY"].map(|kind| format!("EK3_SRC{n}_{kind}"))).filter_map(|name| parms.get(&name).copied()).collect();
+    let flies_on_gps = ekf_sources.is_empty() || ekf_sources.contains(&3.0);
+    if let (true, true, Some((fix, sats, us))) = (first_armed_us > 0, flies_on_gps, worst_fix.filter(|(fix, ..)| *fix < 3)) {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "gps".into(),
-            message: format!("GPS fix lost or degraded {where_flying} (minimum fix type: {}, min sats: {}).", armed_min_fix, if armed_min_sats == 100 { 0 } else { armed_min_sats }),
-            recommendation: "Autonomous modes (Loiter, RTL, Auto) require reliable 3D Fix (type >= 3) and HDop < 1.5. Ensure clear view of sky.".into(),
+            say: say("audit.gps_fix", json!({ "where": where_flying, "at": at(us), "fix": fix, "sats": sats })),
+            recommendation: "The modes that hold a position (Loiter, RTL, Auto) need a 3D fix (type 3 or more). Give the GPS a clear view of the sky, away from electronics that radiate.".into(),
         });
-    } else if let (true, Some((at, h))) = (first_armed_us > 0, hdop_held.filter(|(_, h)| *h > 2.0)) {
+    } else if let (true, true, Some((us, h))) = (first_armed_us > 0, flies_on_gps, hdop_held.filter(|(_, h)| *h > 2.0)) {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "gps".into(),
-            message: format!("Elevated GPS HDop {where_flying}: {h:.1} held for 2 s at TimeUS {at} (recommended < 1.5, min sats: {armed_min_sats})."),
+            say: say("audit.gps_hdop", json!({ "where": where_flying, "hdop": format!("{h:.1}"), "at": at(us), "sats": armed_min_sats })),
             recommendation: "Poor satellite geometry during flight degrades horizontal hold accuracy.".into(),
         });
     }
@@ -1070,14 +1304,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "motors".into(),
-            message: match saturation_pilot_throttle {
-                Some(thi) => format!(
-                    "Motor output saturation detected: {} samples at maximum output (>= {:.0} us), with the throttle demand at {:.0} % on average at those samples (CTUN.ThO).",
-                    motor_saturation_count,
-                    saturation_pwm,
-                    thi * 100.0
-                ),
-                None => format!("Motor output saturation detected: {} samples at maximum output (>= {:.0} us).", motor_saturation_count, saturation_pwm),
+            say: match saturation_pilot_throttle {
+                Some(thi) => say("audit.saturation_demand", json!({ "n": motor_saturation_count, "pwm": format!("{saturation_pwm:.0}"), "demand": format!("{:.0}", thi * 100.0) })),
+                None => say("audit.saturation", json!({ "n": motor_saturation_count, "pwm": format!("{saturation_pwm:.0}") })),
             },
             recommendation: "An output at its ceiling has no room left for attitude control. Under a throttle demand near full it is that demand, from the pilot or from the controller; under a demand near the hover throttle it is a missing thrust margin.".into(),
         });
@@ -1100,42 +1329,48 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         issues.push(AuditIssue {
             severity: "warning".into(),
             category: "motors".into(),
-            message: format!("High estimated hover throttle ({:.1}%). Low thrust-to-weight margin.", estimated_hover_pct),
+            say: say("audit.hover_high", json!({ "v": format!("{estimated_hover_pct:.1}") })),
             recommendation: "Multirotor requires >35% thrust margin to recover from descents and fight wind gusts. Reduce takeoff weight or upgrade propulsion.".into(),
         });
     }
 
     // 8. Safety Configuration Parameters (AMC / ardupilot-mcp alignment)
-    if let Some(&ac) = parms.get("ARMING_CHECK") {
-        if ac == 0.0 {
+    // ARMING_CHECK names the checks to do until 4.6, ARMING_SKIPCHK the checks to skip since 4.7 (-1 is all of them).
+    let checks_off = [("ARMING_CHECK", 0.0), ("ARMING_SKIPCHK", -1.0)].into_iter().find(|(name, off)| parms.get(*name) == Some(off));
+    if let Some((name, off)) = checks_off {
+        issues.push(AuditIssue {
+            severity: "warning".into(),
+            category: "safety".into(),
+            say: say("audit.arming_off", json!({ "param": name, "v": format!("{off}") })),
+            recommendation: format!("The vehicle arms with a fault that these checks would find. Set {name} to its default, {}.", if name == "ARMING_CHECK" { "1 (all checks)" } else { "0 (nothing skipped)" }),
+        });
+    }
+    // The battery failsafe has two stages. A stage acts when it has an action and a voltage or a capacity to act at.
+    if parms.get("BATT_MONITOR").is_some_and(|monitor| *monitor > 0.0) && parms.contains_key("BATT_FS_LOW_ACT") {
+        let stage = |act: &str, volt: &str, mah: &str| {
+            let action = parms.get(act).is_some_and(|v| *v != 0.0);
+            (action, action && !(parms.get(volt) == Some(&0.0) && parms.get(mah) == Some(&0.0)))
+        };
+        let (low, critical) = (stage("BATT_FS_LOW_ACT", "BATT_LOW_VOLT", "BATT_LOW_MAH"), stage("BATT_FS_CRT_ACT", "BATT_CRT_VOLT", "BATT_CRT_MAH"));
+        if !low.1 && !critical.1 {
             issues.push(AuditIssue {
                 severity: "warning".into(),
                 category: "safety".into(),
-                message: "Arming checks are completely disabled (ARMING_CHECK = 0).".into(),
-                recommendation: "Pre-arm hardware and sensor safety checks are bypassed. Enable ARMING_CHECK = 1 for safe operation.".into(),
+                say: say(if low.0 || critical.0 { "audit.battery_fs_never" } else { "audit.battery_fs_off" }, json!({})),
+                recommendation: "The autopilot does not return or land by itself when the battery runs low. Set the action and the voltage of a stage: BATT_FS_LOW_ACT with BATT_LOW_VOLT, BATT_FS_CRT_ACT with BATT_CRT_VOLT.".into(),
             });
         }
     }
-    if let Some(&fs_act) = parms.get("BATT_FS_LOW_ACT") {
-        let bmon = parms.get("BATT_MONITOR").copied().unwrap_or(0.0);
-        if bmon > 0.0 && fs_act == 0.0 {
-            issues.push(AuditIssue {
-                severity: "warning".into(),
-                category: "safety".into(),
-                message: "Low battery failsafe action is disabled (BATT_FS_LOW_ACT = 0).".into(),
-                recommendation: "Autopilot will not automatically RTL or Land when battery depletes. Configure a non-zero failsafe action.".into(),
-            });
-        }
-    }
-    if let Some(&fs_thr) = parms.get("FS_THR_ENABLE") {
-        if fs_thr == 0.0 {
-            issues.push(AuditIssue {
-                severity: "warning".into(),
-                category: "safety".into(),
-                message: "Radio throttle loss failsafe is disabled (FS_THR_ENABLE = 0).".into(),
-                recommendation: "Loss of RC signal will not trigger RTL. Enable FS_THR_ENABLE = 1 to prevent lost-link flyaways.".into(),
-            });
-        }
+    // FS_THR_ENABLE on ArduCopter. ArduPlane's THR_FAILSAFE 2 ignores the lost input and starts no failsafe.
+    let radio_off = parms.get("FS_THR_ENABLE").filter(|v| **v == 0.0).map(|v| ("FS_THR_ENABLE", *v))
+        .or_else(|| parms.get("THR_FAILSAFE").filter(|v| **v == 0.0 || **v == 2.0).map(|v| ("THR_FAILSAFE", *v)));
+    if let Some((name, value)) = radio_off {
+        issues.push(AuditIssue {
+            severity: "warning".into(),
+            category: "safety".into(),
+            say: say("audit.radio_fs_off", json!({ "param": name, "v": format!("{value}") })),
+            recommendation: format!("The autopilot does nothing by itself when the RC signal is lost. {name} = 1 turns the failsafe on."),
+        });
     }
 
     // 9. IMU calibration and health, as the INS section of WebTools HardwareReport reads them
@@ -1159,17 +1394,17 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 issues.push(AuditIssue {
                     severity: "warning".into(),
                     category: "hardware".into(),
-                    message: format!("IMU {imu} accelerometer is not calibrated: {} are all 0.", names.acc_offs[0].trim_end_matches('X').to_string() + "X/Y/Z"),
+                    say: say("audit.accel_uncalibrated", json!({ "imu": imu, "params": names.acc_offs[0].trim_end_matches('X').to_string() + "X/Y/Z" })),
                     recommendation: "Do the accelerometer calibration. Without it the attitude estimate carries the sensor's own offset.".into(),
                 });
             } else if out_of_range {
                 issues.push(AuditIssue {
                     severity: "warning".into(),
                     category: "hardware".into(),
-                    message: format!(
-                        "IMU {imu} accelerometer calibration is outside what ArduPilot's calibration accepts (offsets up to {ACC_OFFS_MAX} m/s², scale {ACC_SCAL_MIN}..{ACC_SCAL_MAX}): offsets {:.2}, {:.2}, {:.2}; scale {:.3}, {:.3}, {:.3}.",
-                        offs[0], offs[1], offs[2], scal[0], scal[1], scal[2]
-                    ),
+                    say: say("audit.accel_out_of_range", json!({
+                        "imu": imu, "offs_max": format!("{ACC_OFFS_MAX}"), "scale_min": format!("{ACC_SCAL_MIN}"), "scale_max": format!("{ACC_SCAL_MAX}"),
+                        "offsets": format!("{:.2}, {:.2}, {:.2}", offs[0], offs[1], offs[2]), "scale": format!("{:.3}, {:.3}, {:.3}", scal[0], scal[1], scal[2]),
+                    })),
                     recommendation: "These values did not come from a successful accelerometer calibration on this board. Do the accelerometer calibration again.".into(),
                 });
             }
@@ -1185,15 +1420,15 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         if let (false, Some(tmin), Some(tmax)) = (tcal_sensors.is_empty(), tmin, tmax) {
             let below = seen.temp_min.filter(|(t, _)| *t < tmin);
             let above = seen.temp_max.filter(|(t, _)| *t > tmax);
-            for (t, at) in below.into_iter().chain(above) {
+            for (t, us) in below.into_iter().chain(above) {
                 issues.push(AuditIssue {
                     severity: "warning".into(),
                     category: "hardware".into(),
-                    message: format!(
-                        "IMU {imu} temperature was {t:.1} °C at TimeUS {at}, outside its temperature calibration range {tmin:.1}..{tmax:.1} °C ({}). Outside that range ArduPilot holds the {} correction at its value for the nearest end of the range.",
-                        names.tcal_enable.trim_end_matches("ENABLE").to_string() + "TMIN/TMAX",
-                        tcal_sensors.join(" and "),
-                    ),
+                    say: say("audit.temperature", json!({
+                        "imu": imu, "t": format!("{t:.1}"), "at": at(us), "min": format!("{tmin:.1}"), "max": format!("{tmax:.1}"),
+                        "params": names.tcal_enable.trim_end_matches("ENABLE").to_string() + "TMIN/TMAX",
+                        "sensors": tcal_sensors.iter().map(|s| sensor_say(s)).collect::<Vec<_>>(),
+                    })),
                     recommendation: "Repeat the IMU temperature calibration over a range that covers the temperatures this vehicle flies at.".into(),
                 });
             }
@@ -1204,7 +1439,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
                 issues.push(AuditIssue {
                     severity: "warning".into(),
                     category: "hardware".into(),
-                    message: format!("IMU {imu} {sensor} reported unhealthy in {count} of {} IMU records {}, first at TimeUS {first}.", seen.samples, if first_armed_us > 0 { "while armed" } else { "in the log" }),
+                    say: say("audit.imu_unhealthy", json!({ "imu": imu, "sensor": sensor_say(sensor), "n": count, "of": seen.samples, "where": say(if first_armed_us > 0 { "where.armed" } else { "where.log" }, json!({})), "at": at(first) })),
                     recommendation: format!(
                         "ArduPilot marks a {sensor} unhealthy when it stops delivering samples or keeps reporting errors (IMU.{} counts them). Check the board mounting and the wiring of an external IMU; if it repeats, the sensor or the board is failing.",
                         if sensor == "gyro" { "EG" } else { "EA" }
@@ -1240,14 +1475,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
 
     // What the log let each check measure. A check with no records in its window has nothing
     // to assess, and its PASS would be a guess.
-    let ekf_events = ekf_errors + ekf_failsafes + ekf_lane_switches.len() + yaw_realignments;
+    let ekf_events = ekf_errors + ekf_failsafes + ekf_lanes.len() + yaw_realignments;
     let assessed = [
         ("vibrations", !vibe_levels.is_empty() || total_clips > 0),
         ("ekf", ekf.samples > 0 || ekf_events > 0),
         ("power", count_vcc > 0 || !batteries.is_empty() || overcurrent > 0),
         ("gps", gps_samples > 0),
         ("motors", rcou_samples > 0 || mot_thh.is_some()),
-        ("crash", att_armed_samples > 0 || lost),
+        ("crash", control.armed_samples > 0 || lost),
     ];
     let flight_assessed = assessed.iter().any(|(_, a)| *a);
     let health_score = flight_assessed.then(|| score.clamp(0, 100) as u32);
@@ -1367,7 +1602,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     // Info issues are reported and do not change a status; a check with nothing to measure is NOT_ASSESSED.
     let cat_status = |cat: &str, measured: bool, missing: String| -> (&'static str, String) {
         let cat_issues: Vec<&AuditIssue> = issues.iter().filter(|i| i.category == cat).collect();
-        let worst = |sev: &str| cat_issues.iter().find(|i| i.severity == sev).map(|i| i.message.clone());
+        let worst = |sev: &str| cat_issues.iter().find(|i| i.severity == sev).map(|i| say_text(&i.say));
         if let Some(m) = worst("critical") {
             ("FAIL", m)
         } else if let Some(m) = worst("warning") {
@@ -1382,12 +1617,13 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     };
     let measured = |cat: &str| assessed.iter().any(|(c, a)| *c == cat && *a);
 
-    let no_records = || format!("No records for this check {where_flying}");
+    let no_records = || format!("No records for this check {}", say_text(&where_flying));
     let (vibe_status, vibe_summary) = cat_status("vibration", measured("vibrations"), no_records());
     let (ekf_status, ekf_summary) = cat_status("ekf", measured("ekf"), no_records());
     let (power_status, power_summary) = cat_status("power", measured("power"), no_records());
     let (gps_status, gps_summary) = cat_status("gps", measured("gps"), no_records());
-    let (motors_status, motors_summary) = cat_status("motors", measured("motors"), no_records());
+    let no_motors = motor_outputs(&parms).is_some_and(|outputs| outputs.is_empty());
+    let (motors_status, motors_summary) = cat_status("motors", measured("motors"), if no_motors { "No output drives a multirotor motor (SERVOn_FUNCTION)".to_string() } else { no_records() });
     let (safety_status, safety_summary) = cat_status("safety", !parms.is_empty(), "No parameters in the log".to_string());
 
     json!({
@@ -1440,9 +1676,9 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
         "navigation": {
             "ekf_errors": ekf_errors,
             "ekf_failsafes": ekf_failsafes,
-            "ekf_lane_switches": ekf_lane_switches,
+            "ekf_lane_switches": ekf_lanes.iter().map(|lane| json!({ "time_us": lane.us, "new_core": lane.core })).collect::<Vec<_>>(),
             "ekf_yaw_resets": ekf_yaw_resets,
-            "ekf_yaw_alignments": yaw_alignment_us.len(),
+            "ekf_yaw_alignments": yaw_texts.iter().filter(|(_, text)| *text == YawText::Aligned).count(),
             "max_ekf_ratio": (max_ekf_ratio * 10.0).round() / 10.0,
             "ekf_source": if ekf.samples > 0 { json!(ekf_source) } else { Value::Null },
             "ekf_rejected_records": ekf.rejected,
@@ -1493,24 +1729,32 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
             "health_score": health_score,
             "health_status": overall_health,
             "issues_count": issues.len(),
-            "issues": issues
+            "issues": issues.iter().map(|i| json!({
+                "severity": i.severity, "category": i.category, "message": say_text(&i.say), "recommendation": i.recommendation, "say": i.say,
+            })).collect::<Vec<_>>()
         },
         "note": concat!(
             "verdict.issues lists each rule that fired, with the number that fired it. A rule that did not fire is not in the list. ",
             "flight.phases says which time the rules read. armed_and_land_detector: armed time between ArduCopter's NotLanded and LandComplete events (flight.in_air_s); armed: armed time, for a log without those events; whole_log: a log with no arming. Vibration, clipping, battery, GPS and motor rules read that in-air time; board voltage, EKF and IMU rules read armed time. The navigation fields named armed_ read the in-air time too. ",
             "A check with no records in its time has nothing to assess: its status in health.categories is NOT_ASSESSED, and a null value in power or navigation is that case. When no flight check could be assessed, health.score and verdict.safe_to_fly are null and health.status is NOT_ASSESSED. ",
             "health.score starts at 100 and loses 30 for each critical issue and 10 for each warning; an info issue costs nothing and leaves its category PASS. It counts the rules that fired. It does not weigh them, and it is not a measurement. ",
-            "health.status is PASS from 85, WARN from 60, and FAIL below that, when a crash was logged, or when attitude control was lost. ",
+            "health.status is PASS from 85, WARN from 60, and FAIL below that, when a crash was logged, or when attitude control was lost and did not come back. ",
             "Vibration is the 95th percentile of VIBE's worst axis per IMU against ArduPilot's 30 and 60 m/s²; clips are the rise of each IMU's VIBE clip counter in flight, a warning from 100. ",
             "The EKF innovation rule reads XKF4 (NKF4 with AHRS_EKF_TYPE 2) of the primary core: SV, SP, SH and SM are square roots of the test ratios, above 1.0 the measurement is rejected, and a rejection held for 1 s is a warning, a shorter one info. ",
             "The board voltage counts armed time without USB power (POWR.Flags), against BRD_VBUS_MIN (4.3 V by default) to 5.8 V, the range ArduPilot's arming check accepts. ",
-            "power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.35 V, rounded up; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. ",
+            "power.batteries is per battery instance: peak_sag_v is BAT.VoltR - BAT.Volt held for 1 s, from ArduPilot's own internal resistance estimate; cells_estimated is the highest resting voltage over 4.35 V, rounded up, or MOT_BAT_VOLT_MAX over 4.2 V when that is more; peak_c_rate is the current held for 1 s over BATTn_CAPACITY. Sag above 0.5 V per cell is a warning and above 1.0 V critical, above 30C a warning: these limits are FlightMD's, ArduPilot sets none. ",
             "navigation.armed_max_gps_hdop is the highest HDop median over 2 s with a 3D fix. ",
             "motors.hover_throttle_pct is the throttle the vehicle hovers at, from the source motors.hover_throttle_from names; null when the log has neither. ",
-            "motors.saturation_samples counts the motor outputs at saturation_pwm_us or above in flight (50 us under the log's MOT_PWM_MAX), between first_saturation_us and last_saturation_us; saturation_throttle_demand_pct is the mean throttle the controller asked for (CTUN.ThO) at those samples, in any mode. Outputs saturated under a demand near full are that demand; outputs saturated under a demand near hover_throttle_pct are a missing thrust margin. ",
+            "motors.saturation_count counts the samples of the motor outputs (SERVOn_FUNCTION) at saturation_pwm_us or above in flight, the PWM of full thrust by MOT_PWM_MIN, MOT_PWM_MAX and MOT_SPIN_MAX, between first_saturation_us and last_saturation_us; saturation_throttle_demand_pct is the mean throttle the controller asked for (CTUN.ThO) at those samples, in any mode. Outputs saturated under a demand near full are that demand; outputs saturated under a demand near hover_throttle_pct are a missing thrust margin. ",
             "motors.mean_output_pct is the mean motor PWM in flight as a share of 1000 to 2000 us. It is an output level and not the hover throttle: the thrust curve and the PWM range stand between the two. ",
-            "Attitude control lost is ATT more than 30° from its desired roll or pitch for 1 s while armed, the angle ArduPilot's crash check uses. ",
-            "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts EKF3's initial in-flight yaw alignments. A reset at an alignment is that alignment, and it is not an issue. ",
+            "Attitude control lost is an angle over 30° between the desired and the actual direction of thrust for 1 s in flight, from ATT: the angle and the limit of ArduCopter's parachute check. It is read on multirotors only, and not in ACRO, FLIP, AUTOROTATE and TURTLE. A loss the vehicle flew on from, 3 s on its target and more than 5 m above the takeoff point, is a warning. ",
+            "The records from a loss to its end, and from the last loss or a crash to the next arming, show the fall and not its cause. The rules for measured values do not read them. ",
+            "A failsafe or an error the autopilot reported itself (ERR, the failsafe reason of a MODE change, MSG) is an issue when it came in flight, and an internal error at any time. A log with no arming names the last checks that refused it. ",
+            "A battery that gave over 1.5 times its BATTn_CAPACITY has a wrong capacity or a wrong current sensor in the log, and its peak_c_rate is null. ",
+            "A known bug of the firmware release is an issue only when the log has the receiver protocol or the parameter it acts on. ",
+            "navigation.ekf_lane_switches lists each change of the primary EKF core in flight once; the return to the first core after disarming is not in it. ekf_errors counts the EKF check failures (ERR 16) and ekf_failsafes the EKF failsafes (ERR 17) in flight, without the records that they ended. ",
+            "navigation.ekf_yaw_resets counts every EKFYawReset event; ekf_yaw_alignments counts the EKF's own yaw alignments. A reset at an alignment or at a lane switch is that event, and it is not an issue of its own. ",
+            "GPS values are of the receiver in use (GPS.U). With EK3_SRCn set to another position source, GPS quality is no issue. ",
             "verdict.safe_to_fly true means no critical rule fired in this log. It is not a clearance for the next flight. ",
             "hardware.firmware_age compares the firmware that wrote the log with the latest stable release of its vehicle type today: series_behind counts the major.minor series between them; newer_than_stable marks a development or beta build; null when the latest stable could not be read. The vehicle may run other firmware now. ",
             "hardware.imu is per IMU instance: accel_calibration is none (offsets all 0, as ArduPilot's pre-arm check reads it), out_of_range (outside what ArduPilot's accelerometer calibration accepts) or ok; temp_cal names the sensors whose temperature correction is enabled; temperatures and unhealthy records count armed time only, or the whole log when it has no arming. ",
@@ -1519,10 +1763,29 @@ pub fn audit_bytes(bytes: &[u8]) -> Value {
     })
 }
 
+/// The audit as the assistant reads it: an issue's message is its sentence, and `say` holds the same one for the app.
+fn audit_for_reading(mut res: Value) -> Value {
+    for issue in res["verdict"]["issues"].as_array_mut().into_iter().flatten() {
+        if let Some(issue) = issue.as_object_mut() {
+            issue.remove("say");
+        }
+    }
+    res
+}
+
+/// A firmware line of a vehicle that is not a copter.
+fn names_other_vehicle(line: &str) -> bool {
+    line.starts_with("Ardu") && ["Plane", "Rover", "Sub"].iter().any(|v| line.contains(v)) || line.starts_with("Blimp") || line.starts_with("AntennaTracker")
+}
+
+fn sensor_say(sensor: &str) -> Value {
+    say(if sensor == "gyro" { "sensor.gyro" } else { "sensor.accelerometer" }, json!({}))
+}
+
 pub fn audit(id: &str) -> Value {
     let bytes = match read_id(id) {
         Ok(b) => b,
         Err(e) => return json!({ "ok": false, "error": e }),
     };
-    audit_bytes(&bytes)
+    audit_for_reading(audit_bytes(&bytes))
 }

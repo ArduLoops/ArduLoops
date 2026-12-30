@@ -22,7 +22,7 @@ tools: sitl_status, sitl_start, sitl_stop
 ## Facts
 
 - The physics is what the simulator computes: the frame, where each motor sits and which way it turns, the mass, the plane's coefficients. The firmware's mixer and parameters are what the autopilot commands. A model file with a motor out of place and FRAME_CLASS, FRAME_TYPE or a Lua matrix on the vehicle can disagree; that disagreement is what such a test measures.
-- A model file changes the physics only from the start it went with. The SIM_FRM_ parameters change the frame scalars while it runs; motor positions, motor directions and plane coefficients change only with another start.
+- A model file changes the physics only from the start it went with. Motor positions, motor directions and plane coefficients change only with another start. So do the frame scalars in ArduPilot 4.7; from 4.8 the SIM_FRM_ parameters change them while it runs.
 - A fresh EEPROM (`wipe`, or a first start) takes the parameters the physics needs; a stored value stays.
 - `wipe` erases the parameters once, at that start. A reboot of the simulator keeps the stored parameters and the physics it was started with, as a board keeps its own; so does a later start without `wipe`.
 - Parameters marked RebootRequired, `BATT_MONITOR` among them, take effect at the simulator's next boot, as on a board. A simulated battery is `BATT_MONITOR` 4, at `SIM_BATT_VOLTAGE`; 0 is no monitor.

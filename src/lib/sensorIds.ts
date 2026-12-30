@@ -9,7 +9,7 @@ const COMPASS_TYPES: Record<number, string> = {
   0x01: "HMC5883", 0x02: "LSM303D", 0x04: "AK8963", 0x05: "BMM150", 0x06: "LSM9DS1", 0x07: "HMC5883",
   0x08: "LIS3MDL", 0x09: "AK09916", 0x0a: "IST8310", 0x0b: "ICM-20948", 0x0c: "MMC3416", 0x0d: "QMC5883L",
   0x0e: "MAG3110", 0x0f: "SITL", 0x10: "IST8308", 0x11: "RM3100", 0x12: "RM3100", 0x13: "MMC5983",
-  0x14: "AK09918", 0x15: "AK09915", 0x16: "QMC5883P", 0x17: "BMM350", 0x18: "IIS2MDC", 0x1a: "AF9838",
+  0x14: "AK09918", 0x15: "AK09915", 0x16: "QMC5883P", 0x17: "BMM350", 0x18: "IIS2MDC", 0x1a: "AF9838", 0x1b: "AK09940A",
 };
 
 const IMU_TYPES: Record<number, string> = {
@@ -62,13 +62,13 @@ export function describeDevice(id: number | null, kind: keyof typeof TABLES): De
 export const COMPASS_DRIVER_BITS: Record<number, string> = {
   0: "HMC5883", 1: "LSM303D", 2: "AK8963", 3: "BMM150", 4: "LSM9DS1", 5: "LIS3MDL", 6: "AK0991x", 7: "IST8310",
   8: "ICM-20948", 9: "MMC3416", 11: "DroneCAN", 12: "QMC5883L", 14: "MAG3110", 15: "IST8308", 16: "RM3100", 17: "MSP",
-  18: "External AHRS", 19: "MMC5xx3", 20: "QMC5883P", 21: "BMM350", 22: "IIS2MDC / LIS2MDL", 24: "AF9838",
+  18: "External AHRS", 19: "MMC5xx3", 20: "QMC5883P", 21: "BMM350", 22: "IIS2MDC / LIS2MDL", 24: "AF9838", 25: "AK09940A",
 };
 
 /** Compass device type (from the id) → its AP_Compass driver bit; DroneCAN and MSP go by bus. */
 const COMPASS_TYPE_BIT: Record<number, number> = {
   0x01: 0, 0x07: 0, 0x02: 1, 0x04: 2, 0x05: 3, 0x06: 4, 0x08: 5, 0x09: 6, 0x14: 6, 0x15: 6, 0x0a: 7, 0x0b: 8,
-  0x0c: 9, 0x0d: 12, 0x0e: 14, 0x10: 15, 0x11: 16, 0x12: 16, 0x13: 19, 0x16: 20, 0x17: 21, 0x18: 22, 0x1a: 24,
+  0x0c: 9, 0x0d: 12, 0x0e: 14, 0x10: 15, 0x11: 16, 0x12: 16, 0x13: 19, 0x16: 20, 0x17: 21, 0x18: 22, 0x1a: 24, 0x1b: 25,
 };
 
 /** The COMPASS_DISBLMSK bit that stops this compass's driver, or null when it has none (SITL). */

@@ -490,8 +490,8 @@ pub fn magfit_bytes(
                 }
             }
         } else if use_mot && !is_curr && (fmt.name == "RATE" || fmt.name == "CTUN") {
-            let col = if fmt.name == "RATE" { "AOut" } else { "ThO" };
-            if let (Some(us), Some(tho)) = (time_us(fmt, values), field_f64(fmt, values, col)) {
+            let out = if fmt.name == "RATE" { field_f64(fmt, values, "AOut") } else { throttle_out(fmt, values) };
+            if let (Some(us), Some(tho)) = (time_us(fmt, values), out) {
                 mot_samples.push(MotSample { us, val: tho });
             }
         }

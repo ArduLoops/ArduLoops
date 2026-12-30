@@ -1,7 +1,11 @@
 node_modules
 dist
 *.local
+# The simulator, from its own release (scripts/fetch-sitl.mjs)
 src-tauri/resources/sitl/
+src-tauri/resources/sitl-android/
+src-tauri/sitl/.fetched/
+public/sitl/
 scripts/__pycache__/
 scripts/firmware.py
 scripts/test_firmware.py

@@ -1,12 +1,14 @@
 import "./LabDialog.css";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { type Lang, useT, useLang, setLang } from "../i18n/i18n";
 
 import { ai, type AiAccount, type AiStatus } from "../assistant/api";
 import { getDetailedReplies, setDetailedReplies } from "../assistant/replyDetail";
 import { openExternal } from "../lib/open";
+import { isSupporter, supportState } from "../lib/support";
 import { APP_HTTP } from "../mav/link";
 import { PLOT_SPANS, getPlotSpan, setPlotSpan, type PlotSpan } from "../mav/store";
+import { Heart, supportLine } from "./AccountRow";
 import { CLOUD_ACCOUNT_URL, CLOUD_SUPPORT_URL, IS_ANDROID, defaultLoginUrl } from "../config";
 
 const KEY_PAGES: Record<string, string> = {
@@ -63,6 +65,14 @@ function updateNote(update: AppUpdate | undefined, t: (s: string) => string): st
 
 function startUpdate(): void {
   void fetch(`${APP_HTTP}/app/update`, { method: "POST" }).catch(() => undefined);
+}
+
+/** The cabinet, where the name is set and usage is shown. */
+function openCabinet(ev: MouseEvent): void {
+  ev.preventDefault();
+  void ai.cabinet()
+    .then((res) => openExternal(res.url))
+    .catch(() => openExternal(CLOUD_ACCOUNT_URL));
 }
 
 export function LabDialog({
@@ -166,7 +176,8 @@ export function LabDialog({
       .catch(() => {});
     void ai.status().then((s) => {
       applyAi(s);
-      setOwnKey(!!s.own_key);
+      // With no credits left the user's own key is one of the two ways to go on (Assistant.tsx FailureNotice).
+      setOwnKey(!!s.own_key || (s.account?.credits != null && s.account.credits.left <= 0));
       setAiKey("");
     }).catch(() => {});
     void ai.loginUrl().then((res) => {
@@ -262,12 +273,7 @@ export function LabDialog({
                     <a
                       className="cabinet-link"
                       href={CLOUD_ACCOUNT_URL}
-                      onClick={(ev) => {
-                        ev.preventDefault();
-                        void ai.cabinet()
-                          .then((res) => openExternal(res.url))
-                          .catch(() => openExternal(CLOUD_ACCOUNT_URL));
-                      }}
+                      onClick={openCabinet}
                     >
                       {t("ArduLoops Cloud")}
                     </a>
@@ -284,8 +290,7 @@ export function LabDialog({
                           openExternal(CLOUD_SUPPORT_URL);
                         }}
                       >
-                        {/* Big and Biggest support packs also earn the heart. */}
-                        {account.supporter || account.plan === "supporter" ? "♥ " : ""}{t("Support")}
+                        {t("Support")}
                       </a>
                     </>
                   ) : null}
@@ -312,6 +317,13 @@ export function LabDialog({
                   </a>
                 )}
               </div>
+              {/* On Android too: the status is not a link to pay. */}
+              {supportState(account) ? (
+                <span className="support-line">
+                  {supportState(account) === "none" ? null : <Heart on={isSupporter(supportState(account))} />}
+                  {supportLine(account, t)}
+                </span>
+              ) : null}
               <span>
                 {account?.signed_in
                   ? t("Signed in as {email}.", { email: account.email || "" })
@@ -322,6 +334,12 @@ export function LabDialog({
                 {account?.signed_in && account.limit
                   ? ` ${t("{left} of {limit} requests left today.", { left: Math.max(0, account.limit - (account.used || 0)), limit: account.limit })}`
                   : ""}
+                {account?.signed_in ? (
+                  <>
+                    {" "}
+                    <a className="cabinet-link" href={CLOUD_ACCOUNT_URL} onClick={openCabinet}>{t("Change name")}</a>
+                  </>
+                ) : null}
                 {!account?.signed_in && aiState && aiState !== "ready" && aiState !== "checking"
                   ? ` ${t(aiState)}`
                   : ""}

@@ -1,6 +1,8 @@
 # ArduLoops
 
-ArduLoops is a ground station for an ArduPilot copter or plane. You link a vehicle and watch which loops the current mode is actually closing. The same window is where you set the vehicle up, read a DataFlash log, draw a mission, and edit Lua on the board.
+ArduLoops is a ground station for ArduPilot copters and planes. It is made for people who want to know why their vehicle flies the way it does: it shows the control loops at work, and keeps a record for each board you connect.
+
+You link a vehicle and watch which loops the current mode is actually closing. The same window is where you set the vehicle up, read a DataFlash log, draw a mission, and edit Lua on the board.
 
 Until a heartbeat arrives, you get the start page. After the heartbeat, the shell matches the frame.
 
@@ -24,7 +26,7 @@ The start page itself is [`docs/start.md`](docs/start.md) (English) and [`docs/s
 ## Where to go next
 
 - [Loops](docs/loops.md) — the map, the scheme for the card you picked, and the traces
-- [SITL](docs/sitl.md) — start official firmware from the left rail
+- [SITL](docs/sitl.md) — start the ArduPilot simulator from the left rail
 - [Setup](docs/setup.md) — frame, motors, radio, sensors, modes, failsafe, OSD
 - [Video](docs/video.md) — a USB receiver, WebRTC, RTSP, or OpenIPC in a window
 - [Parameters](docs/parameters.md) — the live set, a `.parm` file, lab Init
@@ -51,7 +53,7 @@ npm run dev
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173). `dev` starts the page and the MAVLink process on `127.0.0.1:8767`. `?frame=plane` or `?frame=copter` opens that shell before anything is linked.
 
-`npm run build` makes an installer for the OS you are on. GitHub Actions builds Windows, Linux, and macOS, and packs the macOS SITL binaries into the app. The Android build is a link client only. Leave `mavlink` in `src-tauri/Cargo.toml` on **0.13.1**.
+`npm run build` makes an installer for the OS you are on. GitHub Actions builds Windows, Linux, macOS, and Android. The ArduPilot simulator in the app is built apart from it: [how the simulator is built](docs/sitl.md#how-the-simulator-is-built). Leave `mavlink` in `src-tauri/Cargo.toml` on **0.13.1**.
 
 Pick **TCP**, **UDP**, or **SER** in the header, fill the field, and click **Link**. You type the address, not a `tcpout:` or `udpin:` URL. The app adds that prefix itself.
 

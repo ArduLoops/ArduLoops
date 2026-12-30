@@ -1,5 +1,5 @@
 {
- "source": "ardupilot 46d985e951: libraries/AP_HAL_ChibiOS/hwdef/scripts/*.py RAM maps. Regenerate with node scripts/gen-mcu-memory.mjs ../ardupilot",
+ "source": "ardupilot c48f309951: libraries/AP_HAL_ChibiOS/hwdef/scripts/*.py RAM maps. Regenerate with node scripts/gen-mcu-memory.mjs ../ardupilot",
  "mcus": {
   "STM32F405xx": {
    "ram": [

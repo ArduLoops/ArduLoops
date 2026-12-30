@@ -8,11 +8,11 @@ tools: list_logs, log_inspect, log_params, log_schema, log_query, log_compute, l
 ## Reach
 
 The log tools read a DataFlash file and do what the ArduPilot WebTools do with it:
-- `log_inspect` — file summary: firmware line, message list, logging quality, and the `modes` and `armed` time intervals. `log_schema` — columns and units of a message. `log_query` and `log_compute` — raw rows, statistics, tracking, and frequency response on one message and time interval (`start_us`..`end_us`). `log_params` — parameters recorded in the log, by name or by pattern, with the default the firmware recorded beside each, and the set that is not at its default.
-- `log_audit` (HardwareReport) — safety audit, health score (0..100, or not assessed when the log has no flight time to judge), vibrations, clipping, board voltage, battery sag and C-rate, EKF lane switches and innovations, in-flight GPS quality, motor saturation, and safety parameters.
+- `log_inspect` — file summary: firmware line, message list, logging quality, and the `modes` and `armed` time intervals. `log_schema` — columns and units of a message. `log_query` and `log_compute` — raw rows, statistics, tracking, and frequency response on one message and time interval (`start_us`..`end_us`). `log_params` — parameters recorded in the log, by name or by pattern, or what differs from another log, with the default the firmware recorded beside each, and the set that is not at its default.
+- `log_audit` (HardwareReport) — safety audit, health score (0..100, or not assessed when the log has no flight time to judge), vibrations, clipping, board voltage, battery sag and C-rate, EKF lane switches and innovations, in-flight GPS quality, motor saturation, loss of control, failsafes and errors the autopilot reported, known bugs of the firmware release, and safety parameters. It is made for the flight: what happens on the ground or after disarming is not an issue in it. A log with no arming is the exception: it names the checks that refused it.
 - `log_magfit` (MAGFit) — 3-axis compass calibration against World Magnetic Model. Lat/lon override for logs without GPS.
-- `log_filter_review` (FilterReview) — gyro vibration noise, motor peaks, estimated hover throttle, and harmonic notch filter tuning.
-- `log_pid_review` (PIDReview) — the measured response of one rate loop: step response with rise time and overshoot, frequency response with bandwidth, and phase and gain margins when the log supports them. It measures any interval where the target moved (below).
+- `log_filter_review` (FilterReview) — gyro vibration noise in flight, motor peaks, estimated hover throttle, and harmonic notch filter tuning. It needs gyro batches or raw IMU: `RATE` and `IMU` hold the gyro after the filters, so a line in them is what the filters let through, not where a notch belongs.
+- `log_pid_review` (PIDReview) — the measured response of one rate loop: step response with rise time and overshoot, frequency response with bandwidth, and phase and gain margins when the log supports them; new P, I and D calculated from that response for a loop that swings or is slow, with the overshoot they should give; and a steady oscillation of the tracking error. It measures any interval where the target moved (below).
 - `log_motor_balance` — in-flight motor thrust balance, center of gravity (CG) offsets, and motor twist.
 - `board_from_log` — a saved board made from a log: the board that wrote it, with the log's parameters as its saved set. A saved board open on screen is what the assistant reads as the vehicle when none is linked, so a tuning chain goes on from a log without the vehicle.
 
@@ -60,6 +60,14 @@ A slow oscillation of an outer loop while the inner loop follows its own target 
 Added mass or a changed airframe shows in the loops that move it: `RATE` and `ATT` tracking, and the hover throttle. The shaping between two loops is arithmetic on the request. It is the same with and without a payload, so a delay found there is a setting, not the payload. No Copter controller scales its gains with the mass of the vehicle. `MOT_THST_HOVER` moves the throttle and not the attitude gains, and `ATC_THR_G_BOOST` raises the gains only while the throttle rises fast.
 
 A parameter that is not at its default is a setting someone made, and it is part of the flight that was logged. `log_params` with `off_default` and a pattern such as `ATC_*` returns that set without a name being known in advance; a list of names returns only what was thought of. Every such setting in the path between the loop that oscillates and the motors belongs to an answer about that oscillation, with the default beside its value. A proposal from another person is read the same way: each value against the value in the log and the default, and each stated cause against a measurement.
+
+## Two flights
+
+A difference between two flights has three sources: what was changed on the vehicle, the conditions (wind, battery, payload, damage, how it was flown), and how each log was written. `log_params` with `compare` gives the first one for the parameters. A mechanical change shows in no parameter; the user's `note` on a log may name it. When several settings changed between two flights, the pair does not say which of them made the difference.
+
+A number compares only with the same number measured the same way: the same message at a similar `sample_hz`, in a stretch of the same mode flown alike, such as hover against hover. A maximum over a whole flight follows what was flown in it. A `log_pid_review` that is `not_measured`, or whose response is not established, on either flight leaves the response of that pair unknown; it is not better and not worse. Vibration, the motor line, the noise left after the filters, and the hover throttle are usually measured in both, because a hover is enough for them.
+
+The `from` values of that comparison are what the vehicle flew with before. They are the way back when the later flight is worse.
 
 ## Analysis reports
 

@@ -355,6 +355,8 @@
     background: #241819; box-shadow: inset 3px 0 0 var(--hot); font-size: 14px; line-height: 1.45;
   }
   .ai-fail b { color: #ffb4b0; font-weight: 600; }
+  .ai-fail.calm { background: var(--card); box-shadow: inset 3px 0 0 var(--line-bright); }
+  .ai-fail.calm b { color: var(--ink); }
   .ai-reply-tools { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
   .ai-reply-tools.lead { margin-top: 8px; }
   .ai-reply-tools .ai-suggest { margin: 0; flex: 1 1 auto; min-width: 0; }
@@ -377,6 +379,8 @@
   .ai-suggest button.offer { box-shadow: inset 0 0 0 1px var(--cyan); }
   .ai-suggest button.offer:hover { background: #1f3340; }
   .ai-fail p { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+  .ai-fail .ai-fail-next { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0; }
+  .ai-fail-next button { margin: 0; padding: 5px 10px; font-size: 13px; }
   .ai-fail details { font-size: 12px; color: var(--dim); }
   .ai-fail summary { cursor: pointer; width: fit-content; }
   .ai-fail summary:hover { color: var(--ink); }

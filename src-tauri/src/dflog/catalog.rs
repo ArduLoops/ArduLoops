@@ -543,7 +543,7 @@ pub fn query(id: &str, message: &str, start_us: Option<u64>, end_us: Option<u64>
 /// Values recorded in the file's PARM rows. The live set is `list_params`.
 pub fn log_params(id: &str, names: &[String], off_default: bool) -> Value {
     if names.is_empty() && !off_default {
-        return json!({ "ok": false, "error": "names is required, or off_default true for every parameter that is not at its default." });
+        return json!({ "ok": false, "error": "names is required, or off_default true for every parameter that is not at its default, or compare for what differs from another log." });
     }
     if names.len() > 40 {
         return json!({ "ok": false, "error": "at most 40 names" });
@@ -553,6 +553,61 @@ pub fn log_params(id: &str, names: &[String], off_default: bool) -> Value {
         Err(error) => return json!({ "ok": false, "error": error }),
     };
     parm_bytes(&bytes, names, off_default)
+}
+
+/// The parameters whose values differ between two logs: `from` in `other`, `to` in `id`.
+pub fn log_params_between(id: &str, other: &str, names: &[String]) -> Value {
+    let read = |id: &str| read_id(id).map(|bytes| parm_last(&bytes));
+    match (read(other), read(id)) {
+        (Ok(before), Ok(after)) => {
+            let mut out = parm_between(&before, &after, names);
+            out["file"] = json!(id);
+            out["compare"] = json!(other);
+            out
+        }
+        (Err(error), _) | (_, Err(error)) => json!({ "ok": false, "error": error }),
+    }
+}
+
+/// The last value each parameter had in a log.
+fn parm_last(bytes: &[u8]) -> BTreeMap<String, f64> {
+    let mut last = BTreeMap::new();
+    let mut incomplete = false;
+    walk(bytes, &parse_formats(bytes), |fmt, _, values| {
+        if fmt.name != "PARM" {
+            return;
+        }
+        if let (Some(name), Some(value)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value").filter(|value| value.is_finite())) {
+            last.insert(name, value);
+        }
+    }, &mut incomplete);
+    last
+}
+
+fn parm_between(before: &BTreeMap<String, f64>, after: &BTreeMap<String, f64>, names: &[String]) -> Value {
+    if before.is_empty() || after.is_empty() {
+        return json!({ "ok": false, "error": "one of the two logs has no parameters in it", "known": false });
+    }
+    let asked = |name: &str| names.is_empty() || names.iter().any(|pattern| parm_glob(pattern, name));
+    let rows: Vec<Value> = param_changes(before, after).into_iter().filter(|row| row["name"].as_str().is_some_and(asked)).collect();
+    let only = |a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>| a.keys().filter(|name| !b.contains_key(*name) && asked(name)).count();
+    json!({
+        "ok": true,
+        "source": "parm",
+        "differ": rows.len(),
+        "params": rows.iter().take(PARM_ROWS_MAX).collect::<Vec<_>>(),
+        "truncated": rows.len() > PARM_ROWS_MAX,
+        "only_in_compare": only(before, after),
+        "only_in_file": only(after, before),
+        "note": concat!(
+            "`from` is the last value in the log named by `compare`, `to` the last value in `file`. ",
+            "Neither is the live value; that is get_param. ",
+            "Values the firmware writes itself at a start are left out: gyro offsets, ground pressure, calibration temperatures, counters. ",
+            "Values it learns in flight are in the list and are results, not settings someone made: MOT_THST_HOVER, and the COMPASS_OFS values when COMPASS_LEARN is on. ",
+            "`only_in_compare` and `only_in_file` count names that one of the logs does not have: another firmware release, or a feature that was switched on or off. ",
+            "truncated true means more parameters differ than are listed; `names` with a pattern reaches the rest.",
+        ),
+    })
 }
 
 /// The most parameters one `log_params` result lists.
