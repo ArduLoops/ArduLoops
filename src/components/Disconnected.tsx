@@ -14,6 +14,7 @@ import { VehicleMark } from "./ControllerBoard";
 import { startSitl } from "./SimRail";
 import { portTitle, usePorts } from "../lib/ports";
 import { FLAG_LABEL, HOT, type Findings, type Flag } from "./LogFindings";
+import { asVehicle, type Vehicle } from "../lib/vehicle";
 
 const DATE_SHORT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -98,7 +99,7 @@ function linkTo(rawUrl: string, t: ReturnType<typeof useT>) {
   addLog(t("Link {url}", { url }), "cmd");
 }
 
-function sitlFrom(vehicle: "copter" | "plane", t: ReturnType<typeof useT>) {
+function sitlFrom(vehicle: Vehicle, t: ReturnType<typeof useT>) {
   startSitl(vehicle);
   addLog(t("Start") + " · SITL · " + t(vehicle), "cmd");
 }
@@ -134,6 +135,10 @@ export function ConnectStrip() {
       <button type="button" className="land-chip" onClick={() => sitlFrom("plane", t)}>
         <SitlIcon />
         {t("SITL plane")}
+      </button>
+      <button type="button" className="land-chip" onClick={() => sitlFrom("rover", t)}>
+        <SitlIcon />
+        {t("SITL rover")}
       </button>
     </div>
   );
@@ -211,7 +216,7 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
   const topChats = chats.filter((chat) => !chat.archived).slice(0, 3);
 
   const connectUrl = (url: string) => linkTo(url, t);
-  const onSitl = (vehicle: "copter" | "plane") => sitlFrom(vehicle, t);
+  const onSitl = (vehicle: Vehicle) => sitlFrom(vehicle, t);
 
   return (
     <main className="land-main">
@@ -220,7 +225,7 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
           <Orb />
           <h1>ArduLoops <span>{t("Assistant")}</span></h1>
           <p className="land-lead">
-            {t("Ground station and AI assistant for ArduPilot copters and planes.")}
+            {t("Ground station and AI assistant for ArduPilot copters, planes, rovers and boats.")}
           </p>
           {onOpenOptions ? (
             <button type="button" className="land-btn primary" onClick={onOpenOptions}>
@@ -235,6 +240,10 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
             <button type="button" className="land-chip" onClick={() => onSitl("plane")}>
               <SitlIcon />
               {t("Start plane SITL")}
+            </button>
+            <button type="button" className="land-chip" onClick={() => onSitl("rover")}>
+              <SitlIcon />
+              {t("Start rover SITL")}
             </button>
           </div>
         </section>
@@ -261,7 +270,7 @@ export function Disconnected({ onOpenOptions }: { onOpenOptions?: () => void }) 
               <h2 className="land-sec-title">{t("Recent boards")}</h2>
               {topBoards.map((b) => {
                 const name = boardTitle(b, (c) => splitNote(c).title);
-                const veh = (b.vehicle === "plane" ? "plane" : b.vehicle === "copter" ? "copter" : "") as "copter" | "plane" | "";
+                const veh = asVehicle(b.vehicle);
                 const seen = b.last_seen_anywhere ?? b.last_seen;
                 const meta = [
                   b.board_name !== name ? b.board_name : "",

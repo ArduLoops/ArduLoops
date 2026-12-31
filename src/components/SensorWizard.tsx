@@ -3,6 +3,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/i18n";
 import { Icon } from "./MotorSetup";
+import { roverClass } from "../lib/roverDrive";
+import { vehicleOf, type Vehicle } from "../lib/vehicle";
 
 /**
  * The motor wizard's dialog (title, numbered steps, picture left, instruction right, footer) for the
@@ -77,16 +79,22 @@ export function SensorWizard({
   );
 }
 
-export type Craft = "copter" | "plane";
+/** What the wizards draw: a boat runs the Rover firmware but rests and turns differently from wheels. */
+export type Craft = Vehicle | "boat";
+
+export function craftOf(sample: { frame?: string; params?: Record<string, number> }): Craft {
+  const vehicle = vehicleOf(sample.frame);
+  return vehicle === "rover" && roverClass(sample.params) === "boat" ? "boat" : vehicle;
+}
 
 /** The six faces ArduPilot asks for, in its order (ACCELCAL_VEHICLE_POS 1–6). The hint and view caption follow the vehicle. */
 export const FACES = [
-  { name: "Level", ask: { copter: "Face {n} of 6. On its legs, on a flat surface.", plane: "Face {n} of 6. Level, on its wheels or belly." }, view: { copter: "", plane: "" } },
-  { name: "Left side", ask: { copter: "Face {n} of 6. Roll it onto the left arm and let it rest.", plane: "Face {n} of 6. Stand it on the left wingtip; hold it if it will not stand." }, view: { copter: "Seen from behind", plane: "Seen from behind" } },
-  { name: "Right side", ask: { copter: "Face {n} of 6. Roll it onto the right arm and let it rest.", plane: "Face {n} of 6. Stand it on the right wingtip; hold it if it will not stand." }, view: { copter: "Seen from behind", plane: "Seen from behind" } },
-  { name: "Nose down", ask: { copter: "Face {n} of 6. Stand it on its nose; hold it if it will not stand.", plane: "Face {n} of 6. Stand it on its nose; hold it." }, view: { copter: "Seen from above; the arrow is the nose", plane: "Seen from above; the arrow is the nose" } },
-  { name: "Nose up", ask: { copter: "Face {n} of 6. Stand it on its tail; hold it if it will not stand.", plane: "Face {n} of 6. Stand it on its tail; hold it." }, view: { copter: "Seen from above; the arrow is the nose", plane: "Seen from above; the arrow is the nose" } },
-  { name: "On its back", ask: { copter: "Face {n} of 6. Turn it upside down onto its back.", plane: "Face {n} of 6. Upside down, on top of the wing." }, view: { copter: "", plane: "" } },
+  { name: "Level", ask: { copter: "Face {n} of 6. On its legs, on a flat surface.", plane: "Face {n} of 6. Level, on its wheels or belly.", rover: "Face {n} of 6. On its wheels, on a flat surface.", boat: "Face {n} of 6. Level, as it floats. Wedge the hull so it does not rock." }, view: "" },
+  { name: "Left side", ask: { copter: "Face {n} of 6. Roll it onto the left arm and let it rest.", plane: "Face {n} of 6. Stand it on the left wingtip; hold it if it will not stand.", rover: "Face {n} of 6. Stand it on its left side; hold it if it will not stand.", boat: "Face {n} of 6. Stand it on its left side; hold it if it will not stand." }, view: "Seen from behind" },
+  { name: "Right side", ask: { copter: "Face {n} of 6. Roll it onto the right arm and let it rest.", plane: "Face {n} of 6. Stand it on the right wingtip; hold it if it will not stand.", rover: "Face {n} of 6. Stand it on its right side; hold it if it will not stand.", boat: "Face {n} of 6. Stand it on its right side; hold it if it will not stand." }, view: "Seen from behind" },
+  { name: "Nose down", ask: { copter: "Face {n} of 6. Stand it on its nose; hold it if it will not stand.", plane: "Face {n} of 6. Stand it on its nose; hold it.", rover: "Face {n} of 6. Stand it on its nose; hold it if it will not stand.", boat: "Face {n} of 6. Stand it on its nose; hold it if it will not stand." }, view: "Seen from above; the arrow is the nose" },
+  { name: "Nose up", ask: { copter: "Face {n} of 6. Stand it on its tail; hold it if it will not stand.", plane: "Face {n} of 6. Stand it on its tail; hold it.", rover: "Face {n} of 6. Stand it on its tail; hold it if it will not stand.", boat: "Face {n} of 6. Stand it on its tail; hold it if it will not stand." }, view: "Seen from above; the arrow is the nose" },
+  { name: "On its back", ask: { copter: "Face {n} of 6. Turn it upside down onto its back.", plane: "Face {n} of 6. Upside down, on top of the wing.", rover: "Face {n} of 6. Turn it upside down onto its back.", boat: "Face {n} of 6. Turn it upside down onto its back." }, view: "" },
 ] as const;
 
 /**
@@ -176,6 +184,87 @@ function PlaneTop() {
   );
 }
 
+/** Rover from the side, nose to the right: a chassis on two wheels, the electronics on top. Top at y −22, wheels at y 26. */
+function RoverSide({ nose = true }: { nose?: boolean }) {
+  return (
+    <>
+      <rect x="-28" y="-22" width="46" height="14" rx="4" className="sw-top" />
+      <path d="M-62 -8H54L62 2V10H-62Z" className="sw-body" />
+      {[-38, 38].map((x) => (
+        <g key={x}>
+          <circle cx={x} cy="12" r="14" className="sw-motor" />
+          <circle cx={x} cy="12" r="4" className="sw-top" />
+        </g>
+      ))}
+      {nose ? <path d="M69 -5l12 7-12 7z" className="sw-nose" /> : null}
+    </>
+  );
+}
+
+/** Rover from behind: the chassis between two tyres. Half width 48. */
+function RoverBehind() {
+  return (
+    <>
+      <line x1="-36" y1="12" x2="36" y2="12" className="sw-arm" />
+      <rect x="-20" y="-22" width="40" height="14" rx="4" className="sw-top" />
+      <rect x="-30" y="-8" width="60" height="18" rx="4" className="sw-body" />
+      <rect x="-48" y="-2" width="16" height="28" rx="5" className="sw-motor" />
+      <rect x="32" y="-2" width="16" height="28" rx="5" className="sw-motor" />
+    </>
+  );
+}
+
+/** Rover from above: four wheels at the corners, the cyan nose triangle ahead of them. */
+function RoverTop() {
+  return (
+    <>
+      <path d="M-28 -28H28M-28 28H28" className="sw-arm" />
+      <rect x="-20" y="-48" width="40" height="92" rx="7" className="sw-body" />
+      <rect x="-12" y="-14" width="24" height="34" rx="4" className="sw-top" />
+      {[[-28, -28], [28, -28], [-28, 28], [28, 28]].map(([x, y]) => <rect key={`${x}${y}`} x={x - 7} y={y - 14} width="14" height="28" rx="4" className="sw-motor" />)}
+      <path d="M0 -66l8 11h-16z" className="sw-nose" />
+    </>
+  );
+}
+
+/** Boat from the side, bow to the right: hull, cabin, the drive at the stern. Cabin top at y −22, keel at y 26. */
+function BoatSide({ nose = true }: { nose?: boolean }) {
+  return (
+    <>
+      <rect x="-34" y="-22" width="44" height="16" rx="4" className="sw-top" />
+      <path d="M-62 -2H-70V20H-62" className="sw-leg" />
+      <path d="M-62 -6H68C62 12 48 26 28 26H-50C-58 26 -62 20 -62 12Z" className="sw-body" />
+      {nose ? <path d="M75 -12l12 7-12 7z" className="sw-nose" /> : null}
+    </>
+  );
+}
+
+/** Boat from behind: the hull's section and the cabin. Half width 42. */
+function BoatBehind() {
+  return (
+    <>
+      <rect x="-18" y="-22" width="36" height="16" rx="4" className="sw-top" />
+      <path d="M-42 -6H42L28 18Q0 32 -28 18Z" className="sw-body" />
+      <rect x="-5" y="4" width="10" height="18" rx="3" className="sw-motor" />
+    </>
+  );
+}
+
+/** Boat from above: a pointed bow, the cabin, the drive at the stern. */
+function BoatTop() {
+  return (
+    <>
+      <path d="M0 -50C18 -34 25 -16 25 4V40H-25V4C-25 -16 -18 -34 0 -50Z" className="sw-body" />
+      <rect x="-13" y="-12" width="26" height="28" rx="5" className="sw-top" />
+      <rect x="-6" y="36" width="12" height="12" rx="3" className="sw-motor" />
+      <path d="M0 -66l8 11h-16z" className="sw-nose" />
+    </>
+  );
+}
+
+const SIDE_OF: Record<Craft, typeof Side> = { copter: Side, plane: PlaneSide, rover: RoverSide, boat: BoatSide };
+const TOP_OF: Record<Craft, typeof Top> = { copter: Top, plane: PlaneTop, rover: RoverTop, boat: BoatTop };
+
 const FACE_ART: Record<Craft, ReactNode[]> = {
   copter: [
     <g key={0} transform="translate(120 126)"><Side /></g>,
@@ -193,12 +282,28 @@ const FACE_ART: Record<Craft, ReactNode[]> = {
     <g key={4} transform="translate(120 106)"><PlaneTop /></g>,
     <g key={5} transform="translate(120 128) rotate(180)"><PlaneSide /></g>,
   ],
+  rover: [
+    <g key={0} transform="translate(120 126)"><RoverSide /></g>,
+    <g key={1} transform="translate(120 104) rotate(-90)"><RoverBehind /></g>,
+    <g key={2} transform="translate(120 104) rotate(90)"><RoverBehind /></g>,
+    <g key={3} transform="translate(120 86) rotate(180)"><RoverTop /></g>,
+    <g key={4} transform="translate(120 108)"><RoverTop /></g>,
+    <g key={5} transform="translate(120 130) rotate(180)"><RoverSide /></g>,
+  ],
+  boat: [
+    <g key={0} transform="translate(120 126)"><BoatSide /></g>,
+    <g key={1} transform="translate(120 110) rotate(-90)"><BoatBehind /></g>,
+    <g key={2} transform="translate(120 110) rotate(90)"><BoatBehind /></g>,
+    <g key={3} transform="translate(120 86) rotate(180)"><BoatTop /></g>,
+    <g key={4} transform="translate(120 104)"><BoatTop /></g>,
+    <g key={5} transform="translate(120 130) rotate(180)"><BoatSide /></g>,
+  ],
 };
 
 /** Face `i` (0–5) as it must rest on the table, drawn as the vehicle that is linked. */
 export function FaceArt({ i, craft = "copter", faded = false }: { i: number; craft?: Craft; faded?: boolean }) {
   const t = useT();
-  const view = FACES[i]?.view[craft] ?? "";
+  const view = FACES[i]?.view ?? "";
   return (
     <div className={`sw-art${faded ? " faded" : ""}`}>
       <svg viewBox="0 0 240 170" aria-hidden="true">
@@ -210,10 +315,13 @@ export function FaceArt({ i, craft = "copter", faded = false }: { i: number; cra
   );
 }
 
+/** Where each side view touches the table at the front: the x it tips about. */
+const PIVOT: Record<Craft, number> = { copter: 156, plane: 172, rover: 158, boat: 148 };
+
 /** Side view on a table, tilted nose down `tilt` degrees about the front wheel or leg; `ghost` keeps the level outline. */
 export function PoseArt({ tilt, craft = "copter", ghost = false }: { tilt: number; craft?: Craft; ghost?: boolean }) {
-  const Body = craft === "plane" ? PlaneSide : Side;
-  const pivot = craft === "plane" ? 172 : 156;
+  const Body = SIDE_OF[craft];
+  const pivot = PIVOT[craft];
   return (
     <div className="sw-art">
       <svg viewBox="0 0 240 132" aria-hidden="true">
@@ -403,7 +511,20 @@ export function CoverageSphere({ bits, craft = "copter", tone = "cyan" }: { bits
     const p = view(a);
     return <circle key={key} cx={100 + p[1] * R} cy={100 + p[2] * R} r={r} className={cls} />;
   };
-  const vehicle = craft === "plane"
+  const corners = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const outline = (pts: [number, number][], key: string) => pts.map((p, k) => {
+    const q = pts[(k + 1) % pts.length];
+    return seg([p[0], p[1], 0], [q[0], q[1], 0], "sw-sph-arm", `${key}${k}`);
+  });
+  const vehicle = craft === "rover"
+    ? [
+        ...outline([[0.36, 0.14], [0.36, -0.14], [-0.36, -0.14], [-0.36, 0.14]], "o"),
+        ...[0.24, -0.24].map((x, k) => seg([x, -0.28, 0], [x, 0.28, 0], "sw-sph-arm", `x${k}`)),
+        ...corners.map(([a, b], k) => dot([a * 0.24, b * 0.28, 0], 6, "sw-sph-motor", `m${k}`)),
+      ]
+    : craft === "boat"
+    ? outline([[0.5, 0], [0.18, 0.2], [-0.4, 0.2], [-0.4, -0.2], [0.18, -0.2]], "o")
+    : craft === "plane"
     ? [
         seg([-0.42, 0, 0], [0.36, 0, 0], "sw-sph-arm", "f"),
         seg([0.02, -0.5, 0], [0.02, 0.5, 0], "sw-sph-arm", "w"),
@@ -411,8 +532,8 @@ export function CoverageSphere({ bits, craft = "copter", tone = "cyan" }: { bits
         seg([-0.4, 0, 0], [-0.4, 0, -0.16], "sw-sph-arm", "v"),
       ]
     : [
-        ...[[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b], k) => seg([0, 0, 0], [a * 0.3, b * 0.3, 0], "sw-sph-arm", `a${k}`)),
-        ...[[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b], k) => dot([a * 0.3, b * 0.3, 0], 6, "sw-sph-motor", `m${k}`)),
+        ...corners.map(([a, b], k) => seg([0, 0, 0], [a * 0.3, b * 0.3, 0], "sw-sph-arm", `a${k}`)),
+        ...corners.map(([a, b], k) => dot([a * 0.3, b * 0.3, 0], 6, "sw-sph-motor", `m${k}`)),
         dot([0, 0, 0], 7, "sw-sph-body", "b"),
       ];
   const nose = seg([0.18, 0, 0], [0.62, 0, 0], "sw-sph-nose", "n");
@@ -491,6 +612,7 @@ export function PoseCoverageGrid({ cover, craft = "copter", next = null, now = n
 
 /** A ring of `sectors` segments around a top view of the vehicle turned to `heading`; N marked at the top. */
 export function NorthDial({ heading, sectors, craft = "copter" }: { heading: number; sectors: boolean[]; craft?: Craft }) {
+  const Body = TOP_OF[craft];
   const P = (d: number, r: number) => {
     const a = (d * Math.PI) / 180;
     return [100 + Math.sin(a) * r, 100 - Math.cos(a) * r];
@@ -507,7 +629,7 @@ export function NorthDial({ heading, sectors, craft = "copter" }: { heading: num
           return <path key={i} d={`M${x1} ${y1} A84 84 0 0 1 ${x2} ${y2}`} className={sectors[i] ? "sw-seg on" : "sw-seg"} />;
         })}
         <text x="100" y="12" textAnchor="middle" className="sw-north-n">N</text>
-        <g transform={`translate(100 100) rotate(${heading}) scale(0.62)`}>{craft === "plane" ? <PlaneTop /> : <Top />}</g>
+        <g transform={`translate(100 100) rotate(${heading}) scale(0.62)`}><Body /></g>
       </svg>
     </div>
   );

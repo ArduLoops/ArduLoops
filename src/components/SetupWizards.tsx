@@ -1,8 +1,11 @@
 import "./SetupWizards.css";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { sticksCalibrated } from "../lib/radio";
+import { sticksCalibrated, sticksFor } from "../lib/radio";
 import type { Glance } from "../lib/setupSteps";
-import { modeSlot } from "../lib/flightModes";
+import { modeChannel, modeParam, modeSlot, modesFor } from "../lib/flightModes";
+import { ROVER_CLASS_NAMES, driveFault, driveName, driveUses, roverClass, roverDrive } from "../lib/roverDrive";
+import { ROVER_BATT_ACTION, ROVER_FS_ACTION, ROVER_FS_ON } from "../lib/roverFailsafe";
+import type { Vehicle } from "../lib/vehicle";
 import { MotorDiagram } from "./MotorDiagram";
 import { MotorSetup, type MotorScope } from "./MotorSetup";
 import { CLASS_NAMES, frameFromParams, motorFrame, motorFunction, motorOfFunction } from "../lib/motorFrames";
@@ -24,15 +27,20 @@ const FS_NAMES = {
   planeShort: { 0: "Circle, or keep the mission", 1: "Circle", 2: "Level, throttle off", 3: "Disabled", 4: "FBWB" },
   planeLong: { 0: "Keep going", 1: "Return home", 2: "Glide", 3: "Parachute", 4: "Auto", 5: "Autoland" },
   planeBatt: { 0: "Warn only", 1: "Return home", 2: "Land", 3: "Terminate", 4: "QLand", 5: "Parachute", 6: "Loiter to QLand", 7: "Autoland or RTL" },
+  roverRadio: Object.fromEntries(ROVER_FS_ON),
+  roverAction: Object.fromEntries(ROVER_FS_ACTION),
+  roverBatt: Object.fromEntries(ROVER_BATT_ACTION),
 } satisfies Record<string, Record<number, string>>;
+
+const BATT_NAMES: Record<Vehicle, Record<number, string>> = { copter: FS_NAMES.copterBatt, plane: FS_NAMES.planeBatt, rover: FS_NAMES.roverBatt };
 
 function fsName(names: Record<number, string>, value: number): string {
   return names[value] ?? String(value);
 }
 
 /** What the vehicle does at a battery failsafe level (BATT_FS_LOW_ACT, BATT_FS_CRT_ACT). */
-export function battActionName(vehicle: "copter" | "plane", value: number): string {
-  return fsName(vehicle === "plane" ? FS_NAMES.planeBatt : FS_NAMES.copterBatt, value);
+export function battActionName(vehicle: Vehicle, value: number): string {
+  return fsName(BATT_NAMES[vehicle], value);
 }
 
 /** The usual choices, plus the stored value when it is another one, so the current setting is always shown. */
@@ -191,10 +199,24 @@ export function MotorWizard() {
 
 export function stepGlance(
   kind: "frame" | "motors" | "radio" | "level" | "compass" | "modes" | "failsafe" | "battery" | "servos" | "airspeed" | "airframe" | "osd" | "video",
-  vehicle: "copter" | "plane",
+  vehicle: Vehicle,
   params: Record<string, number>,
   rc: number[],
 ): Glance {
+  if (kind === "frame" && vehicle === "rover") {
+    const drive = roverDrive(params);
+    const what = roverClass(params);
+    if (whole(param(params, "FRAME_CLASS")) == null) return { text: "", live: false };
+    if (!drive || !what) return { text: "Undefined", live: false };
+    return { text: `${ROVER_CLASS_NAMES[what]} · ${driveName(drive, what)}`, live: true };
+  }
+  if (kind === "motors" && vehicle === "rover") {
+    const drive = roverDrive(params);
+    if (!drive) return { text: "", live: false };
+    if (driveFault(params)) return { text: "Outputs not complete", live: false };
+    if (drive === "other") return { text: "Other drive", live: true };
+    return { text: driveUses(drive, params).map((u) => u.title).join(" · "), live: true };
+  }
   if (kind === "frame") {
     const cls = whole(param(params, "FRAME_CLASS"));
     const type = whole(param(params, "FRAME_TYPE"));
@@ -219,24 +241,24 @@ export function stepGlance(
   }
   if (kind === "radio") {
     // With no receiver ArduPilot can still send one channel (the throttle failsafe value), so a signal means several.
-    const live = rc.filter((value) => value >= 800 && value <= 2200).length >= 4;
+    const live = rc.filter((value) => value >= 800 && value <= 2200).length >= (vehicle === "rover" ? 2 : 4);
     if (!live) return { text: "No signal", live: false };
     // ArduPilot's 1100 to 1900 defaults mean the stick ends were never calibrated.
-    if (sticksCalibrated(params) === false) return { text: "Stick ends not calibrated", live: false };
+    if (sticksCalibrated(params, sticksFor(vehicle, params)) === false) return { text: "Stick ends not calibrated", live: false };
     return { text: "Calibrated", live: true };
   }
   if (kind === "modes") {
-    const channel = whole(param(params, "FLTMODE_CH")) ?? 5;
+    const chan = modeChannel(vehicle);
+    const channel = whole(param(params, chan.param)) ?? chan.def;
     const slot = modeSlot(rc[channel - 1] ?? 0);
     if (slot == null) return { text: "No switch yet.", live: false };
-    const value = whole(param(params, `FLTMODE${slot + 1}`));
-    const choices = vehicle === "plane" ? PLANE_MODES : COPTER_MODES;
-    const name = choices.find(([, n]) => n === value)?.[0];
+    const value = whole(param(params, modeParam(vehicle, slot + 1)));
+    const name = vehicle === "rover" ? modesFor(vehicle).find((m) => m.n === value)?.name : (vehicle === "plane" ? PLANE_MODES : COPTER_MODES).find(([, n]) => n === value)?.[0];
     return { text: name ?? (value == null ? "" : String(value)), live: true };
   }
   if (kind === "failsafe") {
     const batt = whole(param(params, "BATT_FS_LOW_ACT"));
-    const battText = batt == null ? "" : fsName(vehicle === "plane" ? FS_NAMES.planeBatt : FS_NAMES.copterBatt, batt);
+    const battText = batt == null ? "" : fsName(BATT_NAMES[vehicle], batt);
     let radioText: string;
     let live: boolean;
     if (vehicle === "plane") {
@@ -246,6 +268,13 @@ export function stepGlance(
       if (on == null || long == null) return { text: "", live: false };
       live = on === 1;
       radioText = on === 1 ? fsName(FS_NAMES.planeLong, long) : fsName(FS_NAMES.planeRadio, on);
+    } else if (vehicle === "rover") {
+      // FS_THR_ENABLE switches the radio failsafe on; FS_ACTION is what the rover then does.
+      const on = whole(param(params, "FS_THR_ENABLE"));
+      const action = whole(param(params, "FS_ACTION"));
+      if (on == null || action == null) return { text: "", live: false };
+      live = on !== 0 && action !== 0;
+      radioText = on === 0 ? fsName(FS_NAMES.roverRadio, on) : fsName(FS_NAMES.roverAction, action);
     } else {
       const radio = whole(param(params, "FS_THR_ENABLE"));
       if (radio == null) return { text: "", live: false };
@@ -264,7 +293,7 @@ export function stepGlance(
     return { text: cap ? `${cap} mAh` : "No capacity set", live: !!cap };
   }
   if (kind === "servos") {
-    if (vehicle === "copter") {
+    if (vehicle !== "plane") {
       let named = 0;
       let seen = false;
       for (let i = 1; i <= 16; i++) {
@@ -346,55 +375,55 @@ function ChoiceRow({
 
 type WizardMeasures = Record<string, number | string | null>;
 
-export function FailsafeWizard({ frame, onDone }: { frame: "copter" | "plane"; onDone?: (measures: WizardMeasures) => void }) {
+/** One parameter of the failsafe wizard: its card title, its value names and the usual choices. */
+type FsRow = { name: string; title: string; names: Record<number, string>; usual: number[]; optional?: boolean };
+
+/** In the order shown. The battery row is left out without a battery monitor: ArduPilot hides BATT_FS_LOW_ACT then. */
+const FS_ROWS: Record<Vehicle, FsRow[]> = {
+  copter: [
+    { name: "FS_THR_ENABLE", title: "Radio lost", names: FS_NAMES.copterRadio, usual: [0, 1, 3] },
+    { name: "BATT_FS_LOW_ACT", title: "Battery low", names: FS_NAMES.copterBatt, usual: [0, 1, 2], optional: true },
+  ],
+  plane: [
+    { name: "THR_FAILSAFE", title: "Radio failsafe", names: FS_NAMES.planeRadio, usual: [1, 0] },
+    { name: "FS_SHORT_ACTN", title: "Short radio loss", names: FS_NAMES.planeShort, usual: [0, 1, 2, 3] },
+    { name: "FS_LONG_ACTN", title: "Long radio loss", names: FS_NAMES.planeLong, usual: [0, 1, 2] },
+    { name: "BATT_FS_LOW_ACT", title: "Battery low", names: FS_NAMES.planeBatt, usual: [0, 1, 2], optional: true },
+  ],
+  rover: [
+    { name: "FS_THR_ENABLE", title: "Radio failsafe", names: FS_NAMES.roverRadio, usual: [1, 2, 0] },
+    { name: "FS_ACTION", title: "On a failsafe", names: FS_NAMES.roverAction, usual: [2, 1, 4, 0] },
+    { name: "BATT_FS_LOW_ACT", title: "Battery low", names: FS_NAMES.roverBatt, usual: [0, 2, 1], optional: true },
+  ],
+};
+
+export function FailsafeWizard({ frame, onDone }: { frame: Vehicle; onDone?: (measures: WizardMeasures) => void }) {
   const sample = useSample();
-  const plane = frame === "plane";
-  const radioName = plane ? "FS_SHORT_ACTN" : "FS_THR_ENABLE";
-  const longName = plane ? "FS_LONG_ACTN" : "";
-  const onNow = plane ? whole(param(sample.params, "THR_FAILSAFE")) : null;
-  const radioNow = whole(param(sample.params, radioName));
-  const longNow = longName ? whole(param(sample.params, longName)) : null;
-  // Without a battery monitor ArduPilot hides BATT_FS_LOW_ACT; the radio failsafe can still be saved.
-  const battNow = whole(param(sample.params, "BATT_FS_LOW_ACT"));
-  const onOptions = fsOptions(FS_NAMES.planeRadio, [1, 0], onNow);
-  const radioOptions = plane ? fsOptions(FS_NAMES.planeShort, [0, 1, 2, 3], radioNow) : fsOptions(FS_NAMES.copterRadio, [0, 1, 3], radioNow);
-  const longOptions = fsOptions(FS_NAMES.planeLong, [0, 1, 2], longNow);
-  const batteryOptions = plane ? fsOptions(FS_NAMES.planeBatt, [0, 1, 2], battNow) : fsOptions(FS_NAMES.copterBatt, [0, 1, 2], battNow);
-  const [on, setOn] = useState(onNow);
-  const [radio, setRadio] = useState(radioNow);
-  const [long, setLong] = useState(longNow);
-  const [batt, setBatt] = useState(battNow);
-  useEffect(() => { setOn(onNow); }, [onNow]);
-  useEffect(() => { setRadio(radioNow); }, [radioNow]);
-  useEffect(() => { setLong(longNow); }, [longNow]);
-  useEffect(() => { setBatt(battNow); }, [battNow]);
+  const [picks, setPicks] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
-  const dirty = radio !== radioNow || (plane && (on !== onNow || long !== longNow)) || batt !== battNow;
+  const rows = FS_ROWS[frame].map((row) => {
+    const now = whole(param(sample.params, row.name));
+    return { ...row, now, value: picks[row.name] ?? now };
+  });
+  const shown = rows.filter((row) => !row.optional || row.now != null);
+  const changed = shown.filter((row) => row.value != null && row.value !== row.now);
+  const missing = shown.some((row) => row.now == null);
   return (
     <div className="wiz">
-      {plane ? <ChoiceRow title="Radio failsafe" value={on} options={onOptions} onPick={setOn} /> : null}
-      <ChoiceRow title={plane ? "Short radio loss" : "Radio lost"} value={radio} options={radioOptions} onPick={setRadio} />
-      {plane ? <ChoiceRow title="Long radio loss" value={long} options={longOptions} onPick={setLong} /> : null}
-      {battNow != null ? <ChoiceRow title="Battery low" value={batt} options={batteryOptions} onPick={setBatt} /> : null}
+      {shown.map((row) => (
+        <ChoiceRow key={row.name} title={row.title} value={row.value} options={fsOptions(row.names, row.usual, row.now)} onPick={(value) => setPicks((all) => ({ ...all, [row.name]: value }))} />
+      ))}
       <ApplyButton
         label="Save failsafe"
         busy={busy}
-        disabled={!sample.ok || !dirty || radioNow == null || radio == null || (plane && (onNow == null || on == null || longNow == null || long == null))}
+        disabled={!sample.ok || !changed.length || missing}
         onApply={async () => {
-          if (radio == null) return null;
           setBusy(true);
           try {
-            const pairs: [string, number][] = [[radioName, radio]];
-            if (batt != null && batt !== battNow) pairs.push(["BATT_FS_LOW_ACT", batt]);
-            if (plane && on != null) pairs.push(["THR_FAILSAFE", on]);
-            if (plane && long != null) pairs.push(["FS_LONG_ACTN", long]);
-            const err = await writeList(pairs);
+            const err = await writeList(changed.map((row) => [row.name, row.value as number]));
             if (!err) {
-              const measures: WizardMeasures = { [radioName]: radio };
-              if (batt != null) measures.BATT_FS_LOW_ACT = batt;
-              if (plane && on != null) measures.THR_FAILSAFE = on;
-              if (plane && long != null) measures.FS_LONG_ACTN = long;
-              onDone?.(measures);
+              setPicks({});
+              onDone?.(Object.fromEntries(shown.map((row) => [row.name, row.value])));
             }
             return err;
           } finally {

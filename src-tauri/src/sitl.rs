@@ -1,6 +1,6 @@
-//! In-app SITL. The app carries arducopter and arduplane built from one ArduPilot commit
+//! In-app SITL. The app carries arducopter, arduplane and ardurover built from one ArduPilot commit
 //! (`src-tauri/sitl/sitl.json`, `scripts/build-sitl.sh`): in `resources/sitl` on Windows, macOS and Linux x86_64,
-//! and in the APK as `libarducopter.so` and `libarduplane.so`. Spawn `--serial0 tcp:5770` for this app,
+//! and in the APK as `libarducopter.so` and so on. Spawn `--serial0 tcp:5770` for this app,
 //! `--serial1 tcp:5760` for another ground station, and `--serial2 udpclient:127.0.0.1:14550`.
 //! A broadcast target drops the GCS reply, so Mission Planner never gets MISSION_COUNT.
 //! On Linux for ARM (or with `ARDULOOPS_SITL=wasm`) the WebAssembly build runs instead, in a hidden
@@ -493,7 +493,7 @@ fn restarted_copy(port: u16, within: Duration) -> Option<u32> {
     None
 }
 
-/// Running ArduCopter and ArduPlane processes. On Unix a reboot replaces the image in the same process, so there is no
+/// Running ArduCopter, ArduPlane and Rover processes. On Unix a reboot replaces the image in the same process, so there is no
 /// new copy to find.
 fn sitl_pids() -> Vec<u32> {
     #[cfg(windows)]
@@ -506,7 +506,7 @@ fn sitl_pids() -> Vec<u32> {
     }
 }
 
-/// Running ArduCopter and ArduPlane processes whose program is in this app's SITL folder.
+/// Running ArduCopter, ArduPlane and Rover processes whose program is in this app's SITL folder.
 #[cfg(windows)]
 fn own_copies() -> Vec<u32> {
     let Ok(root) = sitl_root() else { return Vec::new() };
@@ -685,7 +685,7 @@ fn run_wasm_job(
     ctl.push_latest(latest);
     let home = sanitize_home(&opts.home);
     let speedup = opts.speedup.clamp(1.0, 10.0);
-    let binary = if vehicle == "plane" { "arduplane" } else { "arducopter" };
+    let binary = program_name(vehicle);
     let eeprom = sitl_root()?.join(vehicle).join("eeprom-wasm.bin");
     if opts.wipe {
         let _ = fs::remove_file(&eeprom);
@@ -747,13 +747,15 @@ fn run_wasm_job(
         }
         let ended = ctl.inner.lock().ok().and_then(|g| g.wasm.as_ref().map(|r| r.ended())).unwrap_or(true);
         if ended {
+            let mut why = String::new();
             if let Ok(mut g) = ctl.inner.lock() {
                 if g.gen == gen {
-                    g.wasm = None;
+                    why = g.wasm.take().map(|run| run.end_reason()).unwrap_or_default();
                 }
             }
             crate::sitl_wasm::close_window();
             ctl.on_exit(gen);
+            ctl.exit_detail(gen, &why);
             ctl.push_latest(latest);
             return Ok(());
         }
@@ -795,7 +797,7 @@ fn install_sitl(root: &Path, vehicle: &str) -> Result<PathBuf, String> {
     }
     #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
     {
-        let name = format!("{}{}", if vehicle == "plane" { "arduplane" } else { "arducopter" }, std::env::consts::EXE_SUFFIX);
+        let name = format!("{}{}", program_name(vehicle), std::env::consts::EXE_SUFFIX);
         let from = bundle_dirs()
             .into_iter()
             .find(|dir| dir.join(&name).is_file())
@@ -856,10 +858,10 @@ fn copy_program(from: &Path, to: &Path, name: &str) -> Result<(), String> {
 /// it put this app's own library too, so it is found next to that one and run from there.
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 fn android_bundled(vehicle: &str) -> Result<PathBuf, String> {
-    let name = if vehicle == "plane" { "libarduplane.so" } else { "libarducopter.so" };
+    let name = format!("lib{}.so", program_name(vehicle));
     let maps = fs::read_to_string("/proc/self/maps").map_err(|e| format!("/proc/self/maps: {e}"))?;
     let dir = native_lib_dir(&maps).ok_or("the app's native library folder was not found")?;
-    let path = dir.join(name);
+    let path = dir.join(&name);
     if path.is_file() {
         Ok(path)
     } else {
@@ -1018,11 +1020,26 @@ fn sim_launch(opts: &SitlOpts) -> Result<crate::sitl_catalog::Launch, String> {
 }
 
 fn norm_vehicle(v: &str) -> &'static str {
-    if v.eq_ignore_ascii_case("plane") {
-        "plane"
-    } else {
-        "copter"
+    match v.to_ascii_lowercase().as_str() {
+        "plane" => "plane",
+        "rover" => "rover",
+        _ => "copter",
     }
+}
+
+/// The SITL program of a vehicle, as ArduPilot's build names it.
+fn program_name(vehicle: &str) -> &'static str {
+    match vehicle {
+        "plane" => "arduplane",
+        "rover" => "ardurover",
+        _ => "arducopter",
+    }
+}
+
+/// A process or file name that belongs to one of the SITL programs.
+fn is_program(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["arducopter", "arduplane", "ardurover"].iter().any(|program| name.contains(program))
 }
 
 fn sanitize_home(raw: &str) -> String {
@@ -1113,13 +1130,11 @@ mod unix_proc {
 
     pub fn is_sitl(pid: u32) -> bool {
         let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        let name = comm.trim().to_ascii_lowercase();
-        if name.contains("arducopter") || name.contains("arduplane") {
+        if super::is_program(&comm) {
             return true;
         }
         if let Ok(link) = fs::read_link(format!("/proc/{pid}/exe")) {
-            let lower = link.to_string_lossy().to_ascii_lowercase();
-            return lower.contains("arducopter") || lower.contains("arduplane");
+            return super::is_program(&link.to_string_lossy());
         }
         false
     }
@@ -1286,8 +1301,7 @@ mod win_proc {
         while let Some(cur) = stack.pop() {
             for (pid, ppid, name) in &procs {
                 if *ppid == cur && seen.insert(*pid) {
-                    let lower = name.to_ascii_lowercase();
-                    if lower.contains("arducopter") || lower.contains("arduplane") {
+                    if super::is_program(name) {
                         return Some(*pid);
                     }
                     stack.push(*pid);
@@ -1313,10 +1327,7 @@ mod win_proc {
     pub fn sitl_pids() -> Vec<u32> {
         snapshot()
             .into_iter()
-            .filter(|(_, _, name)| {
-                let lower = name.to_ascii_lowercase();
-                lower.contains("arducopter") || lower.contains("arduplane")
-            })
+            .filter(|(_, _, name)| super::is_program(name))
             .map(|(pid, _, _)| pid)
             .filter(|pid| is_running(*pid))
             .collect()
@@ -1341,10 +1352,7 @@ mod win_proc {
         snapshot()
             .into_iter()
             .find(|(p, _, _)| *p == pid)
-            .map(|(_, _, name)| {
-                let lower = name.to_ascii_lowercase();
-                lower.contains("arducopter") || lower.contains("arduplane")
-            })
+            .map(|(_, _, name)| super::is_program(&name))
             .unwrap_or(false)
     }
 

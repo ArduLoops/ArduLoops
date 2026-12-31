@@ -518,8 +518,8 @@ fn board_label(summary: Option<&str>) -> Option<String> {
 /// Validate a local APJ and store it where the existing flash plan can read it.
 fn stage_local(bytes: &[u8], vehicle: &str, root: &Path) -> Result<Value, String> {
     need(
-        vehicle == "copter" || vehicle == "plane",
-        "Vehicle must be copter or plane",
+        matches!(vehicle, "copter" | "plane" | "rover"),
+        "Vehicle must be copter, plane or rover",
     )?;
     let img = apj(bytes)?;
     let aid = sha(bytes);
@@ -1282,9 +1282,10 @@ mod tests {
             "Not an ArduPilot APJ firmware"
         );
         assert_eq!(
-            stage_local(&tiny_apj(), "rover", &dir).unwrap_err(),
-            "Vehicle must be copter or plane"
+            stage_local(&tiny_apj(), "sub", &dir).unwrap_err(),
+            "Vehicle must be copter, plane or rover"
         );
+        assert_eq!(stage_local(&tiny_apj(), "rover", &dir).unwrap()["request"]["vehicle_id"], "rover");
         let _ = fs::remove_dir_all(dir);
     }
 }

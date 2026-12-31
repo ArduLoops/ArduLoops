@@ -18,6 +18,8 @@
   .cps-cardinal.n { fill: var(--hot); }
   .cps-pin-n { fill: var(--bg); font-size: 9px; font-weight: 700; }
   .cps-dim-craft { opacity: 0.35; }
+  .cps-mark { color: var(--ink-2); }
+  .cps-take { grid-column: 7 / -1; justify-self: end; }
   .cps-prio { display: flex; flex-direction: column; gap: 1px; }
   .cps-prio button { height: 14px; margin: 0; padding: 0 2px; background: transparent; color: var(--dim); font-size: 8px; line-height: 1; box-shadow: none; }
   .cps-prio button:hover:not(:disabled) { color: var(--ink); }

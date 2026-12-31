@@ -59,6 +59,8 @@ fn converse_steps(
     let mut used = 0u32;
     let mut charts = ChartBook::default();
     let mut live_on = false;
+    // The instructions carry an attached log's results with their notes.
+    let mut said = crate::outline::Said::in_text(system);
     let hosted = key.is_empty();
     for _ in 0..TOOL_BUDGET {
         if turn_halted() {
@@ -87,8 +89,8 @@ fn converse_steps(
         *total_tokens += turn.tokens;
         // Words sent with tool calls are not the reply: they say what the step is for, and stay in its list of steps.
         let ends = turn.calls.is_empty() || only_closing(turn.calls.iter().map(|call| (call.fn_name.as_str(), &call.fn_arguments)));
-        let said = if ends { "" } else { turn.text.as_str() };
-        let step_row = save_thought(c, chat, &turn.thought, said);
+        let spoken = if ends { "" } else { turn.text.as_str() };
+        let step_row = save_thought(c, chat, &turn.thought, spoken);
         if turn.calls.is_empty() {
             if turn.text.trim().is_empty() {
                 return Err("empty provider response".into());
@@ -123,7 +125,7 @@ fn converse_steps(
         }
         used += added;
         let responses: Vec<genai::chat::ToolResponse> = turn.calls.iter().zip(batch.results.iter()).map(|(call, result)| {
-            let text = if call.fn_name == "work_plan" { work_plan_brief(result, call.fn_arguments["with_reply"] == json!(true)).to_string() } else { tool_text(result) };
+            let text = if call.fn_name == "work_plan" { work_plan_brief(result, call.fn_arguments["with_reply"] == json!(true)).to_string() } else { tool_text(result, &mut said) };
             genai::chat::ToolResponse::from_tool_call(call, &text)
         }).collect();
         messages.push(genai::chat::ChatMessage::tool(responses));
@@ -192,16 +194,17 @@ pub(crate) fn is_step_limit(err: &str) -> bool {
     lower.contains("too many tools") || lower.contains("cost limit")
 }
 
-fn tool_text(result: &Value) -> String {
+/// What the model reads of a result. `said` holds the note lines this turn already has: a line is written once.
+fn tool_text(result: &Value, said: &mut crate::outline::Said) -> String {
     if let Some(text) = result.as_str() {
-        return text.to_string();
+        return crate::outline::text(text, said);
     }
     if result.get("chart").is_some() {
         let mut brief = result.clone();
         scrub_chart(&mut brief);
-        return brief.to_string();
+        return crate::outline::outline(&brief, said);
     }
-    result.to_string()
+    crate::outline::outline(result, said)
 }
 
 fn scrub_chart(value: &mut Value) {
@@ -342,7 +345,7 @@ fn open_board_text() -> String {
     let common = "A tool whose description requires `vehicle` with no vehicle on the link refuses a call without it. A change needs a link.";
     let Some(key) = open_board() else {
         return format!(
-            "No vehicle is linked, and no saved board is open on screen, so a tool that reads the vehicle reads nothing. {common} A question that does not say the vehicle type, where the answer differs between types, is a question to the user."
+            "No vehicle is linked, and no saved board is open on screen, so a tool that reads the vehicle reads nothing. {common} A question that does not say the vehicle type is answered when the answer is the same for every type, or differs between them in a line that the reply names: a relay, a battery monitor, a filter, a calibration, a check on the bench. A call for such an answer may name any of the types. The type is a question to the user when it decides the whole answer, such as the firmware to flash."
         );
     };
     let label = board_label(&key);

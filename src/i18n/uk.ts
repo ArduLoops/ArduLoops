@@ -1,7 +1,8 @@
-/** Ukrainian strings. Keys are the English source phrases. The assistant starters are in uk_starters.ts, the mission commands in uk_mission.ts, the SITL physics in uk_sitl.ts, the names of the assistant's tools in uk_tools.ts, the findings of the log tools in uk_findings.ts. */
+/** Ukrainian strings. Keys are the English source phrases. The assistant starters are in uk_starters.ts, the mission commands in uk_mission.ts, the SITL physics in uk_sitl.ts, the names of the assistant's tools in uk_tools.ts, the findings of the log tools in uk_findings.ts, the screens of a rover in uk_rover.ts. */
 import { ukStarters } from "./uk_starters";
 import { ukFindings } from "./uk_findings";
 import { ukMission } from "./uk_mission";
+import { ukRover } from "./uk_rover";
 import { ukSitl } from "./uk_sitl";
 import { ukTools } from "./uk_tools";
 
@@ -27,6 +28,7 @@ export const uk: Record<string, string> = {
   ...ukFindings,
   ...ukStarters,
   ...ukMission,
+  ...ukRover,
   ...ukSitl,
   ...ukTools,
   "Cancel": "Скасувати",
@@ -124,6 +126,7 @@ export const uk: Record<string, string> = {
   "or": "або",
   "SITL copter": "SITL коптер",
   "SITL plane": "SITL крило",
+  "SITL rover": "SITL ровер",
   "Add a note for the next reply": "Додайте нотатку для наступної відповіді",
   "For the next step": "До наступного кроку",
   "Message": "Повідомлення",
@@ -246,7 +249,7 @@ export const uk: Record<string, string> = {
   "agent (safe_mode)": "асистент, безпечний режим",
   "Safe mode": "Безпечний режим",
   "AI can make mistakes.": "ШІ може помилятися.",
-  "While safe mode is on, the assistant starts changes on the connected vehicle without asking first: any parameter, flight mode, arming, reboot, connect, disconnect, on-board log erase, and firmware flash. Reboot, connect, and disconnect still show a wait you can reject. While safe mode is off, each change waits for your approval before it starts. Reading the vehicle does not need this mode. This is not a flight test.": "Поки безпечний режим увімкнено, асистент одразу починає зміни підключеного борта: будь-який параметр, режим польоту, армінг, перезавантаження, підключення, відключення, стирання бортових логів і прошивку. Перезавантаження, підключення й відключення все одно показують очікування, яке можна відхилити. Поки режим вимкнено, кожна зміна чекає підтвердження, перш ніж початися. Читання борта цього режиму не потребує. Це не перевірка в польоті.",
+  "While safe mode is on, the assistant starts changes on the connected vehicle without asking first: any parameter, mode, arming, reboot, connect, disconnect, on-board log erase, and firmware flash. Reboot, connect, and disconnect still show a wait you can reject. While safe mode is off, each change waits for your approval before it starts. Reading the vehicle does not need this mode. This is not a flight or drive test.": "Поки безпечний режим увімкнено, асистент одразу починає зміни підключеного борта: будь-який параметр, режим, армінг, перезавантаження, підключення, відключення, стирання бортових логів і прошивку. Перезавантаження, підключення й відключення все одно показують очікування, яке можна відхилити. Поки режим вимкнено, кожна зміна чекає підтвердження, перш ніж початися. Читання борта цього режиму не потребує. Це не перевірка в польоті чи в русі.",
   "The propellers are off every motor": "Пропелери зняті з усіх моторів",
   "I checked the power myself. No voltage on screen does not mean the ESCs are off.": "Я перевірив живлення сам. Якщо на екрані немає напруги, це не значить, що ESC вимкнені.",
   "The vehicle is fixed, and hands, leads, and tools are clear of the motors": "Борт закріплено. Руки, дроти й інструменти не біля моторів.",
@@ -514,7 +517,7 @@ export const uk: Record<string, string> = {
   "From {a} to {b}.": "Від {a} до {b}.",
   "GUIDED holds the present place and height.": "GUIDED утримає поточне місце й висоту.",
   "Go to coordinates…": "Перейти до координат…",
-  "Hold a finger on the map or on a waypoint for the menu: flight, mission, map.": "Утримуйте палець на карті або на точці, щоб відкрити меню: політ, місія, карта.",
+  "Hold a finger on the map or on a waypoint for the menu: vehicle, mission, map.": "Утримуйте палець на карті або на точці, щоб відкрити меню: апарат, місія, карта.",
   "Home: {p}": "Дім: {p}",
   "Insert before point {n}": "Вставити перед точкою {n}",
   "Latitude, longitude": "Широта, довгота",
@@ -526,7 +529,7 @@ export const uk: Record<string, string> = {
   "RTL will return here: {d} from the present home. The home height stays the same.": "RTL повертатиме сюди: {d} від поточного дому. Висота дому не зміниться.",
   "Remove all points": "Прибрати всі точки",
   "Remove the point": "Прибрати точку",
-  "Right-click the map or a waypoint for the menu: flight, mission, map.": "Клацніть правою кнопкою по карті або точці, щоб відкрити меню: політ, місія, карта.",
+  "Right-click the map or a waypoint for the menu: vehicle, mission, map.": "Клацніть правою кнопкою по карті або точці, щоб відкрити меню: апарат, місія, карта.",
   "Set home here": "Поставити дім тут",
   "Set home here…": "Поставити дім тут…",
   "Speed, m/s": "Швидкість, м/с",
@@ -577,7 +580,7 @@ export const uk: Record<string, string> = {
   "Connected. Waiting for the picture.": "З'єднано. Чекаємо на зображення.",
   "Connecting…": "З'єднання…",
   "Data comes to this port, but it is not RTP video.": "На порт надходять дані, але це не RTP-відео.",
-  "Do not fly by this picture: its delay changes with the link.": "Не пілотуйте за цим зображенням: його затримка змінюється разом зі зв'язком.",
+  "Do not fly or drive by this picture: its delay changes with the link.": "Не керуйте апаратом за цим зображенням: його затримка змінюється разом зі зв'язком.",
   "Look again": "Шукати ще раз",
   "No camera is connected.": "Камеру не під'єднано.",
   "No video for a while.": "Відео перестало надходити.",
@@ -659,7 +662,7 @@ export const uk: Record<string, string> = {
   "params": "параметри",
   "calibration": "калібрування",
   "Setup": "Налаштування",
-  "First setup for a {frame}.": "Перше налаштування для {frame}.",
+  "First setup for a {frame}.": "Перше налаштування: {frame}.",
   "This is the order of work, not a list of finished items.": "Це порядок роботи, не список уже зробленого.",
   "This list is for a copter until the heartbeat says plane.": "Поки пульс не скаже plane, це список для коптера.",
   "ArduPilot mandatory hardware": "обов’язкове залізо ArduPilot",
@@ -1431,6 +1434,7 @@ export const uk: Record<string, string> = {
   "Parameter list is incomplete": "список параметрів ще не повний",
   "Write {count} parameters from this file onto the disarmed vehicle?": "Записати {count} параметрів із цього файлу на роззброєний борт?",
   "Wrote {wrote}. Unchanged {unchanged}. Missing on this vehicle {missing}. Failed {failed}. Refused {refused}.": "Записано {wrote}. Без змін {unchanged}. Немає на цьому борті {missing}. Не вдалося {failed}. Відхилено {refused}.",
+  "{count} more appear after a reboot: reboot the vehicle, then restore this file again.": "Ще {count} з’являться після перезавантаження: перезавантажте борт і відновіть цей файл ще раз.",
   "This file is not a parameter backup": "це не файл бекапу параметрів",
   "No parameters in this file": "у файлі немає параметрів",
   "Too many parameters": "забагато параметрів",
@@ -1822,6 +1826,9 @@ export const uk: Record<string, string> = {
   AGL: "AGL",
   "m/s": "м/с",
   "m/s²": "м/с²",
+  "µs": "мкс",
+  "%/s": "%/с",
+  "kHz": "кГц",
   Axis: "вісь",
   "°/s": "°/с",
 
@@ -2954,7 +2961,7 @@ export const uk: Record<string, string> = {
   "Autoland or RTL": "Автопосадка або RTL",
   "Firmware": "Прошивка",
   "Ask": "Запитати",
-  "First setup for a {frame}. Work top to bottom; the order matters.": "Перше налаштування для {frame}. Працюйте згори донизу; порядок важливий.",
+  "First setup for a {frame}. Work top to bottom; the order matters.": "Перше налаштування: {frame}. Працюйте згори донизу; порядок важливий.",
   "Help me with the {step} setup step on this {frame}. It shows: {state}.": "Допоможи з кроком налаштування «{step}» для цього {frame}. Зараз показано: {state}.",
   "The assistant is still answering. Send this when it finishes.": "Асистент ще відповідає. Надішліть це, коли він завершить.",
   "How many arms, and how the motors are laid out.": "Скільки променів і як розташовані мотори.",
@@ -3623,6 +3630,7 @@ export const uk: Record<string, string> = {
   "No capacity set": "Ємність не задано",
   "What measures the pack, then match it to a meter and a charger. Thresholds come from the pack you name.": "Що вимірює батарею, далі звірка з мультиметром і зарядкою. Пороги — за батареєю, яку ви назвете.",
   "Measured by the sensor": "Вимірює датчик",
+  "Voltage": "Напруга",
   "Pack plugged in, props off": "Батарею під'єднано, пропелери зняті",
   "Needs a pack plugged in": "Потрібна під'єднана батарея",
   "ESC telemetry: {v} V, {a} A · agrees with the sensor": "Телеметрія ESC: {v} В, {a} А · збігається з датчиком",
@@ -3820,6 +3828,8 @@ export const uk: Record<string, string> = {
   "Connect a vehicle to read its failsafes.": "Під'єднайте апарат, щоб прочитати файлсейфи.",
   "Connect a vehicle to read its flight modes.": "Під'єднайте апарат, щоб прочитати режими польоту.",
   "Every position can fly; {n} need no GPS.": "Усі положення придатні; без GPS: {n}.",
+  "Position {list}: no mode has this number. The switch changes nothing there.": "Положення {list}: режиму з таким номером немає. Перемикач там нічого не змінює.",
+  "no such mode": "такого режиму немає",
   "Every position needs a position source. Keep one that flies without, for when it is lost.": "Кожне положення потребує джерела позиції. Залиште одне без нього — на випадок, коли позицію втрачено.",
   "Failsafe seen. Switch the transmitter back on.": "Файлсейф зафіксовано. Увімкніть пульт знову.",
   "Find the switch": "Знайти перемикач",
@@ -3989,7 +3999,6 @@ export const uk: Record<string, string> = {
   "{n} of {limit} boards in your account": "{n} з {limit} плат у вашому обліковому записі",
   // Start page (Disconnected.tsx).
   "Copter": "Коптер",
-  "Ground station and AI assistant for ArduPilot copters and planes.": "Наземна станція та ШІ-асистент для коптерів і літаків на ArduPilot.",
   "Start copter SITL": "Запустити SITL коптера",
   "Start plane SITL": "Запустити SITL літака",
   "ArduPilot on {port}": "ArduPilot на {port}",
@@ -4464,6 +4473,7 @@ export const uk: Record<string, string> = {
   "Best flight": "Найкращий політ",
   "Loop response": "Відгук",
   "overshoots its target by {v}%": "перелітає ціль на {v}%",
+  "reaches {v}% of its target": "дає {v}% від заданого",
   "answers slowly, in {v} ms": "відповідає повільно, за {v} мс",
   "answers in {v} ms and does not overshoot": "відповідає за {v} мс, без перельоту",
   "follows its target": "іде за ціллю",
@@ -4508,4 +4518,10 @@ export const uk: Record<string, string> = {
   // Release post files (release/news/, scripts/news.mjs): the English file name is the key.
   "news.md": "news.uk.md",
   "news.jpg": "news.uk.jpg",
+  "What the receiver sends, and whether each stick moves the right way.": "Що надсилає приймач і чи кожен стик рухається в правильний бік.",
+  "Receiver": "Приймач",
+  "Directions": "Напрямки",
+  "Rangefinder healthy": "Далекомір справний",
+  "Other command": "Інша команда",
+  "yaw / ground": "рискання / земля",
 };

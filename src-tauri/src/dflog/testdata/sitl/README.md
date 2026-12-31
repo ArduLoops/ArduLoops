@@ -21,6 +21,7 @@ with `sitl`.
 | `sysid.bin` | Quad X | System ID mode chirps on the roll and pitch angle input, from Stabilize | `log_pid_review` |
 | `plane_pid.bin` | Plane | Aileron and elevator doublets in FBWA | `log_pid_review` |
 | `plane_flight.bin` | Plane | None: the flight of `plane_pid.bin` at 10 Hz | the flight score |
+| `rover.bin` | Steered rover | `CRUISE_SPEED` 5 with `CRUISE_THROTTLE` 60, a pair that does not match the vehicle; a stretch in Manual, steering and speed steps in Acro, RTL, Hold | `log_audit`, `log_pid_review`, and what the other tools say to a rover's log |
 
 SITL limits that the tests take into account:
 

@@ -1,0 +1,8 @@
+@layer components {
+  /* A rover or a boat from above, nose up; the parts an output drives are tinted as on the plane drawing. */
+  .rva-part { fill: rgba(79, 195, 247, 0.35); stroke: var(--cyan); stroke-width: 1.2; }
+  .rva-part.alt { fill: rgba(255, 183, 77, 0.35); stroke: var(--amber); }
+  .rva-idle { fill: var(--line-strong); }
+  .rva-axle { stroke: var(--line-strong); stroke-width: 3; }
+  .rva-boom { stroke: var(--ink-2); stroke-width: 2.4; stroke-linecap: round; }
+}

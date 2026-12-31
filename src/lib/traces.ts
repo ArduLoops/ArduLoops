@@ -1,5 +1,6 @@
 import type { Axis } from "../mav/axis";
 import type { Sample } from "../mav/types";
+import type { Vehicle } from "./vehicle";
 
 export type TraceRole = "stick" | "desired" | "target" | "actual";
 
@@ -49,7 +50,7 @@ export const TONE_HEX: Record<Tone, string> = {
   h: "#ef5350",
 };
 
-const UNWRAP_KEYS = new Set<string>(["yaw", "yaw_tar", "yaw_cmd", "hdg"]);
+const UNWRAP_KEYS = new Set<string>(["yaw", "yaw_tar", "yaw_cmd", "hdg", "nav_hdg"]);
 
 export const ROLE_CLASS: Record<TraceRole, string> = {
   stick: "g",
@@ -106,6 +107,33 @@ const LIVE_FIELDS: Array<{ key: keyof Sample; label: string; unit: string; role:
   { key: "rate_max", label: "ATC_RATE_R_MAX", unit: "°/s", role: "actual" },
 ];
 
+/** What a rover sends under the same field names, in its own units, and the fields only it has. */
+const ROVER_FIELDS: Array<{ key: keyof Sample; label: string; unit: string; role: TraceRole }> = [
+  { key: "cmd", label: "RC steering", unit: "%", role: "stick" },
+  { key: "yaw_cmd", label: "RC lateral", unit: "%", role: "stick" },
+  { key: "yaw_rate", label: "PID_TUNING.achieved (steering)", unit: "°/s", role: "actual" },
+  { key: "yaw_des", label: "PID_TUNING.desired (steering)", unit: "°/s", role: "target" },
+  { key: "yaw_p", label: "PID_TUNING.P (steering)", unit: "", role: "desired" },
+  { key: "yaw_i", label: "PID_TUNING.I (steering)", unit: "", role: "desired" },
+  { key: "yaw_d", label: "PID_TUNING.D (steering)", unit: "", role: "desired" },
+  { key: "yaw_ff", label: "PID_TUNING.FF (steering)", unit: "", role: "desired" },
+  { key: "spd", label: "PID_TUNING.achieved (speed)", unit: "m/s", role: "actual" },
+  { key: "spd_des", label: "PID_TUNING.desired (speed)", unit: "m/s", role: "target" },
+  { key: "spd_p", label: "PID_TUNING.P (speed)", unit: "", role: "desired" },
+  { key: "spd_i", label: "PID_TUNING.I (speed)", unit: "", role: "desired" },
+  { key: "spd_d", label: "PID_TUNING.D (speed)", unit: "", role: "desired" },
+  { key: "spd_ff", label: "PID_TUNING.FF (speed)", unit: "", role: "desired" },
+  { key: "xtrack", label: "NAV_CONTROLLER_OUTPUT.xtrack_error", unit: "m", role: "actual" },
+  { key: "nav_hdg", label: "NAV_CONTROLLER_OUTPUT.nav_bearing", unit: "°", role: "target" },
+  { key: "wp_dist", label: "NAV_CONTROLLER_OUTPUT.wp_dist", unit: "m", role: "actual" },
+];
+
+/** A rover has no rate PIDs in roll or pitch, no attitude target and no climb demand. */
+const NOT_ROVER = new Set<string>([
+  "rate", "pitch_rate", "des", "pitch_des", "p", "i", "d", "pitch_p", "pitch_i", "pitch_d", "pitch_cmd", "tar", "yaw_tar",
+  "alt_tar", "climb_des", "gain_p", "gain_i", "gain_d", "input_tc", "acc_max", "rate_max",
+]);
+
 export function traceId(tr: Trace): string {
   if (tr.param) return "p:" + tr.param;
   if (tr.live) return tr.live;
@@ -128,8 +156,10 @@ export function traceValue(s: Sample, tr: Trace): number | null {
   return null;
 }
 
-export function liveTraces(): CatalogTrace[] {
-  return LIVE_FIELDS.map((f) => ({
+export function liveTraces(frame?: Vehicle): CatalogTrace[] {
+  const own = new Set(ROVER_FIELDS.map((f) => f.key));
+  const fields = frame === "rover" ? [...ROVER_FIELDS, ...LIVE_FIELDS.filter((f) => !NOT_ROVER.has(f.key) && !own.has(f.key))] : LIVE_FIELDS;
+  return fields.map((f) => ({
     id: String(f.key),
     key: f.key,
     label: f.label,
@@ -172,8 +202,8 @@ function arrivedTraces(nums: Record<string, number> | undefined, known: Set<stri
   });
 }
 
-export function customCatalog(params: Record<string, number>, nums?: Record<string, number>): CatalogTrace[] {
-  const curated = liveTraces();
+export function customCatalog(params: Record<string, number>, nums?: Record<string, number>, frame?: Vehicle): CatalogTrace[] {
+  const curated = liveTraces(frame);
   const known = new Set(curated.flatMap((tr) => [tr.id, tr.label]));
   return [...curated, ...arrivedTraces(nums, known), ...paramTraces(params)];
 }
@@ -204,10 +234,9 @@ export function resolveLine(id: string, catalog: CatalogTrace[]): CatalogTrace |
     const name = id.slice(2);
     return { id, param: name, label: name, unit: "", role: "actual", group: "param" };
   }
-  return liveTraces().find((tr) => tr.id === id);
+  return liveTraces().find((tr) => tr.id === id) ?? liveTraces("rover").find((tr) => tr.id === id);
 }
 
-export type Frame = "copter" | "plane";
 
 function keys(axis: Axis) {
   if (axis === "d") {
@@ -246,14 +275,14 @@ function keys(axis: Axis) {
   };
 }
 
-function attLabel(_frame: Frame, axis: Axis): string {
+function attLabel(_frame: Vehicle, axis: Axis): string {
   if (axis === "d") return "GLOBAL_POSITION_INT.relative_alt";
   if (axis === "pitch") return "ATTITUDE.pitch";
   if (axis === "yaw") return "ATTITUDE.yaw";
   return "ATTITUDE.roll";
 }
 
-function tarLabel(frame: Frame, axis: Axis): string {
+function tarLabel(frame: Vehicle, axis: Axis): string {
   if (axis === "d") return "NAV_CONTROLLER_OUTPUT.alt_error → AGL";
   if (frame === "plane") {
     if (axis === "pitch") return "NAV_CONTROLLER_OUTPUT.nav_pitch";
@@ -265,7 +294,7 @@ function tarLabel(frame: Frame, axis: Axis): string {
   return "ATTITUDE_TARGET.roll";
 }
 
-function paneAngle(frame: Frame, axis: Axis, hint: string): Pane {
+function paneAngle(frame: Vehicle, axis: Axis, hint: string): Pane {
   const k = keys(axis);
   if (axis === "d") {
     return {
@@ -295,7 +324,7 @@ function paneAngle(frame: Frame, axis: Axis, hint: string): Pane {
   };
 }
 
-function paneRate(frame: Frame, axis: Axis, hint: string): Pane {
+function paneRate(frame: Vehicle, axis: Axis, hint: string): Pane {
   const k = keys(axis);
   if (axis === "d") {
     return {
@@ -382,7 +411,8 @@ function paneYawRate(hint: string): Pane {
   };
 }
 
-function overview(frame: Frame, axis: Axis): Pane[] {
+function overview(frame: Vehicle, axis: Axis): Pane[] {
+  if (frame === "rover") return axis === "spd" ? [paneSpeed(SPEED_HINT), paneRoverThrottle()] : [paneTurnRate(TURN_HINT), paneCourse()];
   if (axis === "d") return [paneHeight("Yellow is the altitude target, cyan is AGL (−D)."), paneClimb("Amber is the climb command, cyan is climb. Up is +.")];
   if (frame === "plane") {
     return [
@@ -396,12 +426,7 @@ function overview(frame: Frame, axis: Axis): Pane[] {
   ];
 }
 
-export function panesOf(frame: Frame, sel: string | null, axis: Axis): Pane[] {
-  const a = axis === "d" && frame === "plane" ? "roll" : axis;
-  if (!sel) return overview(frame, a);
-  const panes = frame === "copter" ? copterPanes(sel, a) : planePanes(sel, a);
-  return panes.length ? panes : overview(frame, a);
-}
+const PANES: Record<Vehicle, (sel: string, axis: Axis) => Pane[]> = { copter: copterPanes, plane: planePanes, rover: roverPanes };
 
 export function customPane(picked: CatalogTrace[]): Pane {
   const units = [...new Set(picked.map((tr) => tr.unit).filter(Boolean))];
@@ -417,14 +442,14 @@ export function customPane(picked: CatalogTrace[]): Pane {
 }
 
 /** Stack panes for several cards. Identical MAVLink traces collapse; names join. */
-export function panesForIds(frame: Frame, ids: string[], axis: Axis): Pane[] {
+export function panesForIds(frame: Vehicle, ids: string[], axis: Axis): Pane[] {
   const a = axis === "d" && frame === "plane" ? "roll" : axis;
   const cardIds = ids.filter((id) => id !== CUSTOM_ID);
   if (!cardIds.length) return overview(frame, a);
   const seen = new Map<string, Pane>();
   const out: Pane[] = [];
   for (const id of cardIds) {
-    const panes = frame === "copter" ? copterPanes(id, a) : planePanes(id, a);
+    const panes = PANES[frame](id, a);
     for (const pane of panes) {
       const sig = pane.traces.map((tr) => tr.param ?? tr.key).join(",") + "|" + pane.unit;
       const hit = seen.get(sig);
@@ -575,6 +600,136 @@ function planePanes(sel: string, axis: Axis): Pane[] {
       return [paneHeading("Runway tracking, not flight yaw. Idle above GROUND_STEER_ALT and in MANUAL.")];
     case "throttle":
       return [paneThrottle("TECS writes this in AUTO / FBWB. In FBWA the left stick is still throttle.")];
+    default:
+      return [];
+  }
+}
+
+const TURN_HINT = "FF should make these overlap in ACRO. P and I only trim what is left.";
+const SPEED_HINT = "The base throttle should bring cyan to amber. If cyan stays below, CRUISE_THROTTLE is too low for CRUISE_SPEED.";
+
+function paneTurnRate(hint: string): Pane {
+  return {
+    title: "turn rate, °/s",
+    hint,
+    unit: "°/s",
+    traces: [
+      { key: "yaw_des", role: "target", label: "PID_TUNING.desired" },
+      { key: "yaw_rate", role: "actual", label: "PID_TUNING.achieved" },
+    ],
+    gap: ["yaw_des", "yaw_rate"],
+    spanMin: 12,
+    hud: ["gspd"],
+  };
+}
+
+function paneSpeed(hint: string): Pane {
+  return {
+    title: "speed, m/s",
+    hint,
+    unit: "m/s",
+    traces: [
+      { key: "spd_des", role: "target", label: "PID_TUNING.desired" },
+      { key: "spd", role: "actual", label: "PID_TUNING.achieved" },
+    ],
+    gap: ["spd_des", "spd"],
+    spanMin: 1,
+  };
+}
+
+function paneRoverThrottle(): Pane {
+  return {
+    title: "throttle, %",
+    hint: "Below zero is reverse, or braking when ATC_BRAKE is on.",
+    unit: "%",
+    traces: [
+      { key: "thr_cmd", role: "stick", label: "RC throttle" },
+      { key: "thr_out", role: "actual", label: "VFR_HUD.throttle" },
+    ],
+    spanMin: 20,
+  };
+}
+
+function paneCourse(): Pane {
+  return {
+    title: "heading, °",
+    hint: "The bearing the route asks for, and where the nose points. The bearing is sent only while the autopilot drives.",
+    unit: "°",
+    traces: [
+      { key: "nav_hdg", role: "target", label: "NAV_CONTROLLER_OUTPUT.nav_bearing" },
+      { key: "yaw", role: "actual", label: "ATTITUDE.yaw" },
+    ],
+    gap: ["nav_hdg", "yaw"],
+    unwrap: true,
+    spanMin: 10,
+  };
+}
+
+function paneXtrack(hint: string): Pane {
+  return {
+    title: "off the line, m",
+    hint,
+    unit: "m",
+    traces: [{ key: "xtrack", role: "actual", label: "NAV_CONTROLLER_OUTPUT.xtrack_error" }],
+    spanMin: 1,
+    hud: ["gspd"],
+  };
+}
+
+function roverPanes(sel: string, axis: Axis): Pane[] {
+  switch (sel) {
+    case "pilot":
+      return [
+        {
+          title: "sticks, %",
+          hint: "Steering and throttle. The middle of the throttle is stop.",
+          unit: "%",
+          traces: [
+            { key: "cmd", role: "stick", label: "RC steering" },
+            { key: "thr_cmd", role: "target", label: "RC throttle" },
+          ],
+          spanMin: 20,
+        },
+      ];
+    case "nav":
+      return [paneXtrack("How far the vehicle is off the line between two waypoints."), paneSpeed("The route sets the speed: up to WP_SPEED, less in corners.")];
+    case "pos":
+    case "vel":
+      return [paneXtrack("The vehicle should settle on zero after a corner. Swinging from side to side on a straight is weaving.")];
+    case "hdg":
+      return [paneCourse()];
+    case "turn":
+      return [paneTurnRate("Turn rate = sideways acceleration ÷ speed. The limit is ATC_TURN_MAX_G.")];
+    case "str_rate":
+      return [paneTurnRate(TURN_HINT)];
+    case "speed":
+      return [paneSpeed(SPEED_HINT), paneRoverThrottle()];
+    case "bal":
+      return [
+        {
+          title: "lean, °",
+          hint: "The lean the balance loop asks for, and the lean it has.",
+          unit: "°",
+          traces: [
+            { key: "pitch_des", role: "target", label: "PID_TUNING.desired" },
+            { key: "pitch", role: "actual", label: "ATTITUDE.pitch" },
+          ],
+          gap: ["pitch_des", "pitch"],
+          spanMin: 5,
+        },
+      ];
+    case "mixer":
+      return axis === "spd" ? [paneRoverThrottle()] : [paneRoverThrottle(), paneTurnRate("The steering that comes out of this loop goes to the mixer.")];
+    case "sail":
+      return [
+        {
+          title: "heel, °",
+          hint: "The sail is let out when the heel passes SAIL_HEEL_MAX.",
+          unit: "°",
+          traces: [{ key: "roll", role: "actual", label: "ATTITUDE.roll" }],
+          spanMin: 5,
+        },
+      ];
     default:
       return [];
   }

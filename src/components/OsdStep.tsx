@@ -10,8 +10,8 @@ import { OsdEditor } from "./OsdEditor";
 import { pnum, StepFooter, useParamDraft } from "./OutputSetup";
 import { DocField, PORT_PARAMS, PortField } from "./ParamFields";
 import { StepPreArm } from "./StepPreArm";
+import { docsOf, vehicleOf } from "../lib/vehicle";
 
-const GUIDE = "https://ardupilot.org/copter/docs/common-osd-overview.html";
 /** @RebootRequired in AP_OSD.cpp. */
 const REBOOT = ["OSD_TYPE", "OSD_TYPE2", "OSD_FONT", "OSD_V_OFFSET", "OSD_H_OFFSET", ...PORT_PARAMS];
 
@@ -21,7 +21,7 @@ export function OsdStep() {
   const sample = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot);
   const armed = useStorePicked((s) => !!s.armed);
   const params = sample.params || {};
-  const docs = useParamDocs(sample.frame === "plane" ? "plane" : "copter");
+  const docs = useParamDocs(vehicleOf(sample.frame));
   const draft = useParamDraft(params);
   const [open, setOpen] = useState<number | null>(null);
 
@@ -94,7 +94,7 @@ export function OsdStep() {
         </>
       ) : null}
 
-      <StepFooter draft={draft} armed={armed} ok={sample.ok} guide={GUIDE} guideLabel="OSD guide" rebootNames={REBOOT} />
+      <StepFooter draft={draft} armed={armed} ok={sample.ok} guide={`${docsOf(vehicleOf(sample.frame))}/common-osd-overview.html`} guideLabel="OSD guide" rebootNames={REBOOT} />
       {open != null ? <OsdEditor key={open} start={open} onClose={() => setOpen(null)} /> : null}
     </div>
   );

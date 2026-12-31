@@ -12,13 +12,14 @@ export type MissionDetail = {
   points: number;
   /** Actions and conditions attached to the points. */
   actions?: number;
-  alt_m: number;
+  /** Absent on a rover. */
+  alt_m?: number;
   finish: "rtl" | "loiter" | "none";
   legs_m: number[];
   total_m: number;
   sharpest_turn_deg: number | null;
-  /** Plane navigation settings as the vehicle reports them; null where not read yet. Absent on a copter. */
-  nav?: { NAVL1_PERIOD: number | null; NAVL1_DAMPING: number | null; WP_RADIUS: number | null; AIRSPEED_CRUISE: number | null };
+  /** Navigation settings of a plane or a rover as the vehicle reports them; null where not read yet. Absent on a copter. */
+  nav?: Record<string, number | null>;
   mode: string;
   current_wp: number | null;
 };
@@ -172,7 +173,7 @@ export function viewLabel(v: SetupView, t: (s: string, vars?: Record<string, str
   if (v.view === "mission" && v.detail && "points" in v.detail) {
     const d = v.detail;
     if (!d.points) return [t("Mission"), t("no waypoints")].join(" · ");
-    return [t("Mission"), d.points === 1 ? t("1 waypoint") : t("{n} waypoints", { n: d.points }), `${Math.round(d.total_m)} m`, `${Math.round(d.alt_m)} m AGL`].join(" · ");
+    return [t("Mission"), d.points === 1 ? t("1 waypoint") : t("{n} waypoints", { n: d.points }), `${Math.round(d.total_m)} m`, ...(d.alt_m == null ? [] : [`${Math.round(d.alt_m)} m AGL`])].join(" · ");
   }
   if (v.view === "lua" && v.detail && "file" in v.detail) {
     if (!v.detail.file) return t("Lua");

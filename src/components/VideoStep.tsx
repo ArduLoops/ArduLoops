@@ -41,7 +41,7 @@ export function VideoStep() {
         </div>
         {shown && !open ? <div className="vs-preview"><VideoView /></div> : <p className="vs-text">{open ? t("The video is in its window. It stays open on every page.") : t("The video is off.")}</p>}
       </div>
-      <p className="vs-text">{t("Do not fly by this picture: its delay changes with the link.")}</p>
+      <p className="vs-text">{t("Do not fly or drive by this picture: its delay changes with the link.")}</p>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { APP_HTTP } from "../mav/link";
 import { getLatest, getSnapshot, subscribe } from "../mav/store";
+import { useVehicle } from "../mav/view";
 import { noteUi, sameParam, writeParam } from "../mav/cmd";
 import { analyseFlow, wrapDeg, MIN_PEAK, YAW_FIRST_DEG, MIN_RATE, MIN_SAMPLES, suggestedScaler, suggestedYaw, yawError, type AxisResult, type FlowSample } from "../lib/flowCheck";
 import type { WizardClose } from "../wizards/close";
@@ -383,6 +384,7 @@ function YawRow({ t, points, onApplied }: { t: Tr; points: Point[]; onApplied: (
  */
 export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void }) {
   const t = useT();
+  const rover = useVehicle() === "rover";
   const sample = useSyncExternalStore(subscribe, getLatest, getLatest);
   const [step, setStep] = useState<"mount" | "check" | "done">("mount");
   const [running, setRunning] = useState(true);
@@ -447,7 +449,7 @@ export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void
             {names.map((name) => <li key={name}><code>{name}</code> = {applied[name]}</li>)}
           </ul>
         ) : <p className="fc-how">{t("No parameter was changed.")}</p>}
-        <p className="fc-note">{t("ArduPilot's in-flight calibration gives the precise scale: an RC switch with RCx_OPTION = 158, the EKF fusing flow with the rangefinder's height, and the vehicle rocked at least 20° in roll and in pitch. It saves FLOW_FXSCALER and FLOW_FYSCALER itself.")}</p>
+        <p className="fc-note">{t(rover ? "ArduPilot's own calibration gives the precise scale: an RC switch with RCx_OPTION = 158, the EKF fusing flow with the rangefinder's height, and the vehicle rocked by hand at least 20° in roll and in pitch. It saves FLOW_FXSCALER and FLOW_FYSCALER itself." : "ArduPilot's in-flight calibration gives the precise scale: an RC switch with RCx_OPTION = 158, the EKF fusing flow with the rangefinder's height, and the vehicle rocked at least 20° in roll and in pitch. It saves FLOW_FXSCALER and FLOW_FYSCALER itself.")}</p>
         <div className="fc-buttons">
           <button type="button" className="frs-btn quiet" onClick={() => setStep("check")}>{t("Back")}</button>
           <span className="fc-grow" />
@@ -459,7 +461,7 @@ export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void
   return (
     <div className="fc">
       {steps}
-      <p className="fc-how">{t("Props off. Hold the vehicle 20–50 cm above a textured, well-lit surface with the sensor looking down. Rock it in roll, then in pitch, about once a second, turning about the sensor and keeping the nose still.")}</p>
+      <p className="fc-how">{t(rover ? "Disarmed. Hold the vehicle 20–50 cm above a textured, well-lit surface with the sensor looking down. Rock it in roll, then in pitch, about once a second, turning about the sensor and keeping the nose still." : "Props off. Hold the vehicle 20–50 cm above a textured, well-lit surface with the sensor looking down. Rock it in roll, then in pitch, about once a second, turning about the sensor and keeping the nose still.")}</p>
       {warnings}
       {type !== 0 && silent ? <p className="fc-warn">{t("No OPTICAL_FLOW from the board. ArduPilot sends it only while the flow sensor is healthy.")}</p> : null}
       {!silent && blind ? <p className="fc-warn">{t("The sensor reports quality 0: it gives no flow, and these samples are not used. Hold it 20–50 cm above a textured, well-lit surface; if it stays at 0, check the lens and the sensor's connection.")}</p> : null}
@@ -473,7 +475,7 @@ export function FlowCheck({ onClose }: { onClose: (report?: WizardClose) => void
         <AxisRow t={t} label={t("Y (pitch)")} param="FLOW_FYSCALER" r={result.y} yawFirst={yawFirst} onApplied={(n, v) => note({ [n]: v })} />
       </div>
       {result.quality != null ? <p className="fc-note">{t("Average sensor quality {q} of 255.", { q: Math.round(result.quality) })}</p> : null}
-      <p className="fc-note">{t("This is a bench check: moving the sensor sideways adds flow that the rotation does not, so the scale here is rough. ArduPilot's in-flight calibration (an RC switch with RCx_OPTION = 158) gives the precise scale.")}</p>
+      <p className="fc-note">{t(rover ? "This is a bench check: moving the sensor sideways adds flow that the rotation does not, so the scale here is rough. ArduPilot's own calibration (an RC switch with RCx_OPTION = 158) gives the precise scale." : "This is a bench check: moving the sensor sideways adds flow that the rotation does not, so the scale here is rough. ArduPilot's in-flight calibration (an RC switch with RCx_OPTION = 158) gives the precise scale.")}</p>
       <div className="fc-buttons">
         <button type="button" className="frs-btn quiet" onClick={() => setStep("mount")}>{t("Back")}</button>
         <button type="button" className="frs-btn quiet" onClick={() => setRunning((r) => !r)}>{running ? t("Pause") : t("Resume")}</button>

@@ -16,7 +16,7 @@ import { ControllerView } from "../components/ControllerView";
 import { COPTER_WORKSPACES, useWorkspace, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { MissionView } from "../components/MissionView";
 import { StudioWindowsHost } from "../components/StudioWindows";
-import { copterAxis, copterPick, setStudioFocus, useStudioFocus } from "../lib/studioFocus";
+import { copterAxis, copterAxisOf, copterPick, setStudioFocus, useStudioFocus } from "../lib/studioFocus";
 
 const ScriptsLibrary = lazy(() => import("../components/ScriptsLibrary").then((mod) => ({ default: mod.ScriptsLibrary })));
 
@@ -36,7 +36,8 @@ function CopterWorkspaces({
 }) {
   const t = useT();
   // The selected card and axis are the app's, so the studio's panes in windows follow them (lib/studioFocus.ts).
-  const { sel, axis, showAll } = useStudioFocus();
+  const { sel, axis: focusAxis, showAll } = useStudioFocus();
+  const axis = copterAxisOf(focusAxis);
   const setShowAll = (on: boolean) => setStudioFocus({ showAll: on });
   const [workspace, setWorkspace] = useWorkspace(COPTER_WORKSPACES);
   const col1Default = useMemo(() => preferredLayoutWidth(LAYERS), []);

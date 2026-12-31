@@ -1,9 +1,11 @@
+import type { Vehicle } from "./vehicle";
+
 /**
  * ArduPilot's arming checks (AP_Arming::Check bits) and the parameter that skips them.
  * 4.7 stores the checks to skip as ARMING_SKIPCHK (bit set = skipped, -1 = skip all); older firmware stores the
  * checks to run as ARMING_CHECK (bit set = on, bit 0 = all on, 0 = all off).
  */
-export type ArmingCheck = { bit: number; name: string; what: string; re: RegExp; only?: "copter" | "plane" };
+export type ArmingCheck = { bit: number; name: string; what: string; re: RegExp; only?: Vehicle[] };
 
 /** In ArduPilot's bit order. The text patterns attribute a PreArm line to its check; a line that matches none is not counted. */
 export const ARMING_CHECKS: ArmingCheck[] = [
@@ -12,10 +14,10 @@ export const ARMING_CHECKS: ArmingCheck[] = [
   { bit: 3, name: "GPS lock", what: "3D fix and accuracy, for modes that need GPS", re: /\bGPS\b(?!.*config)|EK[23] sources|need position|\bfix\b|HDOP/i },
   { bit: 4, name: "INS", what: "Accels and gyros healthy, calibrated, agreeing", re: /accel|gyro|\bINS\b|AHRS|EKF|inconsistent/i },
   { bit: 5, name: "Parameters", what: "Key parameters in range", re: /param|check (?:FS|[A-Z]+_)/i },
-  { bit: 6, name: "RC channels", what: "Radio calibrated, failsafe set", re: /\bRC\b|radio|throttle/i },
+  { bit: 6, name: "RC channels", what: "Radio calibrated, failsafe set", re: /\bRC\b|radio|throttle(?! config)/i },
   { bit: 7, name: "Board voltage", what: "Board supply in range", re: /board|vcc|servo voltage/i },
   { bit: 8, name: "Battery level", what: "Above arming voltage and capacity", re: /batt/i },
-  { bit: 9, name: "Airspeed", what: "Airspeed sensor healthy", re: /airspeed|arspd/i, only: "plane" },
+  { bit: 9, name: "Airspeed", what: "Airspeed sensor healthy", re: /airspeed|arspd/i, only: ["plane"] },
   { bit: 10, name: "Logging", what: "Log storage working", re: /\blog/i },
   { bit: 11, name: "Safety switch", what: "Safety switch pressed", re: /safety/i },
   { bit: 12, name: "GPS configuration", what: "Receiver configured as ArduPilot expects", re: /GPS.*config|configur.*GPS/i },
@@ -24,12 +26,12 @@ export const ARMING_CHECKS: ArmingCheck[] = [
   { bit: 15, name: "Rangefinder", what: "Rangefinder healthy", re: /rangefinder|rngfnd/i },
   { bit: 16, name: "Camera", what: "Camera ready", re: /camera/i },
   { bit: 17, name: "Aux auth", what: "Approval from an external system", re: /auth/i },
-  { bit: 18, name: "Vision", what: "Visual odometry healthy", re: /visual|vision|odom/i, only: "copter" },
+  { bit: 18, name: "Vision", what: "Visual odometry healthy", re: /visual|vision|odom/i, only: ["copter", "rover"] },
   { bit: 19, name: "FFT", what: "In-flight FFT ready", re: /\bFFT\b/i },
 ];
 
-export function checksFor(frame: "copter" | "plane"): ArmingCheck[] {
-  return ARMING_CHECKS.filter((check) => !check.only || check.only === frame);
+export function checksFor(frame: Vehicle): ArmingCheck[] {
+  return ARMING_CHECKS.filter((check) => !check.only || check.only.includes(frame));
 }
 
 /** The check a PreArm line belongs to, or null. */

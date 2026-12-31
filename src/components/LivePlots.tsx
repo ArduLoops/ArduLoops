@@ -6,6 +6,7 @@ import { getLatest } from "../mav/store";
 import { useStorePicked } from "../mav/view";
 import { FloatWindow } from "./FloatWindow";
 import { PlotStack } from "./TracePanes";
+import { asVehicle } from "../lib/vehicle";
 
 export type LiveLine = { id: string; label: string };
 export type LiveChart = { title: string; lines: LiveLine[] };
@@ -147,7 +148,7 @@ export function LiveWindow({ spec, onClose, detached = false }: { spec: LiveSpec
   const paramN = useStorePicked((s) => Object.keys(s.params).length);
   const liveSig = useStorePicked((s) => liveFieldSig(s.live_nums));
   const panes = useMemo(
-    () => panesFor(spec, customCatalog(getLatest().params || {}, getLatest().live_nums)),
+    () => panesFor(spec, customCatalog(getLatest().params || {}, getLatest().live_nums, asVehicle(getLatest().frame) || undefined)),
     [spec, paramN, liveSig],
   );
 

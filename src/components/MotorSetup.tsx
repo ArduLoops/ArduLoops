@@ -78,16 +78,17 @@ function escName(v: number | null): string {
 }
 
 /** Spin motor `seq` (ArduPilot's test order), or `count` motors one after another from it. */
-async function motorTest(seq: number, percent: number, count = 1): Promise<string> {
+/** One DO_MOTOR_TEST through the bridge; the answer is its message, "Motor test started" when it runs. */
+export async function motorTest(seq: number, percent: number, count = 1, seconds = SPIN_S): Promise<string> {
   try {
-    const r = await fetch(`${APP_HTTP}/motor-test?seq=${seq}&percent=${percent}&seconds=${SPIN_S}&count=${count}`, { method: "POST" });
+    const r = await fetch(`${APP_HTTP}/motor-test?seq=${seq}&percent=${percent}&seconds=${seconds}&count=${count}`, { method: "POST" });
     return ((await r.json()) as { message?: string }).message || "Could not send calibration command";
   } catch {
     return "Connection lost during calibration";
   }
 }
 
-function motorStop() {
+export function motorStop() {
   void fetch(`${APP_HTTP}/motor-test?stop=1`, { method: "POST" }).catch(() => {});
 }
 

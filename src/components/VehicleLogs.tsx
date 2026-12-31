@@ -16,7 +16,8 @@ import { AUTO_STARTED, autoDownloadOn, cancelDownload, enqueueDownloads, setAuto
 import { APP_HTTP } from "../mav/link";
 import { noteUi, writeParam } from "../mav/cmd";
 import { getLatest } from "../mav/store";
-import { useStorePicked } from "../mav/view";
+import { useStorePicked, useVehicle } from "../mav/view";
+import { asVehicle } from "../lib/vehicle";
 
 type Tr = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -146,6 +147,9 @@ function stampDate(stamp: string | undefined): Date | null {
   return m ? dateOf(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`) : null;
 }
 
+/** The log is of a rover or a boat: it has drives where an aircraft has flights. */
+const ofRover = (scan: Scan | null | undefined): boolean => !!scan && /ArduRover/.test(scan.firmware);
+
 /** Armed time and flights, "no takeoff" for motors run on the ground, or never armed. Short: the time only. */
 function armedText(row: Row, t: Tr, short: boolean): string {
   const scan = row.scan;
@@ -153,7 +157,9 @@ function armedText(row: Row, t: Tr, short: boolean): string {
   if (!scan.armed_s && !scan.flights) return t("never armed");
   const time = spanText(scan.armed_s, t);
   if (!scan.flights) return short ? time : `${time} · ${t("no takeoff")}`;
-  return short ? time : `${time} · ${t(scan.flights === 1 ? "{n} flight" : "{n} flights", { n: scan.flights })}`;
+  if (short) return time;
+  const count = ofRover(scan) ? (scan.flights === 1 ? "{n} drive" : "{n} drives") : scan.flights === 1 ? "{n} flight" : "{n} flights";
+  return `${time} · ${t(count, { n: scan.flights })}`;
 }
 
 function bootKey(uid: string): string {
@@ -296,6 +302,7 @@ export function LogAutoDownload() {
 
 /** `board`: a board opened from the database, not on the link. Only its copies on this computer show. */
 export function VehicleLogs({ active, board: opened }: { active: boolean; board?: string }) {
+  const standsOn = useVehicle();
   const t = useT();
   const live = useStorePicked(
     (s) => ({ ok: s.ok, armed: !!s.armed, boot: s.log_dir || bootKey(s.boot_uid ?? "") }),
@@ -532,7 +539,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       tone: "ok",
       text: t("Log {id} saved", { id: file.onboard_id ?? "" }),
       action: { label: t("Show"), run: () => void reveal(file.id) },
-      ask: { label: t("Compare with the previous flight"), run: () => askToCompare(file.id, t) },
+      ask: { label: t(ofRover(file.scan) ? "Compare with the previous drive" : "Compare with the previous flight"), run: () => askToCompare(file.id, t, ofRover(file.scan)) },
       sticky: true,
     });
   }, [local]);
@@ -742,7 +749,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   function ask(row: Row) {
     const id = row.file ? row.file.id : row.cloud?.stored ? `cloud:${row.cloud.hash}` : "";
     if (!id) return;
-    askAboutLog(id, t, row.file?.scan?.flags ?? [], row.file?.findings, row.changes?.count);
+    askAboutLog(id, t, row.file?.scan?.flags ?? [], row.file?.findings, row.changes?.count, ofRover(row.file?.scan));
   }
 
   // ---------- rows ----------
@@ -853,6 +860,8 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
         airS: scan?.measures?.air_s ?? null,
         autotune: !!scan?.measures?.autotune,
         scorable: !scan?.firmware || /ArduCopter|ArduPlane/.test(scan.firmware),
+        drive: ofRover(scan),
+        drivenS: scan?.armed_s ?? null,
         score: file.score ?? null,
         change: file.flight_changes,
         flags: scan?.flags ?? [],
@@ -909,6 +918,9 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
   // LOG_FILE_DSRMROT on the board: 1 closes the log at disarm, so each flight is its own log.
   // At 0 every flight until a reboot goes into the same log.
   const perFlight = useStorePicked((s) => (opened ? undefined : s.params?.LOG_FILE_DSRMROT));
+  // A rover's logs hold drives. The logs of this board say it, else the vehicle on screen.
+  const drives = flights[0]?.drive ?? standsOn === "rover";
+
   async function togglePerFlight() {
     if (perFlight == null) return;
     const next = perFlight >= 0.5 ? 0 : 1;
@@ -918,7 +930,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       return;
     }
     noteUi([{ kind: "param", name: "LOG_FILE_DSRMROT", value: next, from: perFlight }]);
-    setStatus({ tone: "ok", text: next ? t("Each flight now gets its own log.") : t("Flights now go into one log until a reboot.") });
+    setStatus({ tone: "ok", text: next ? t(drives ? "Each drive now gets its own log." : "Each flight now gets its own log.") : t(drives ? "Drives now go into one log until a reboot." : "Flights now go into one log until a reboot.") });
   }
   const selected = visible.filter((row) => sel.has(row.key));
   // The queue speaks for itself while it runs, unless something newer is in the slot.
@@ -1092,7 +1104,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
 
   const notices = (
     <>
-      {storageFull ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board's log storage is full: new flights are not recorded. Download the logs you need, then erase the board.")}</span></div> : null}
+      {storageFull ? <div className="log-gap full" role="status">{ICON.board}<span>{t(drives ? "The board's log storage is full: new drives are not recorded. Download the logs you need, then erase the board." : "The board's log storage is full: new flights are not recorded. Download the logs you need, then erase the board.")}</span></div> : null}
       {indexBroken ? <div className="log-gap full" role="status">{ICON.board}<span>{t("The board cannot find where its last log ends, so this list is wrong. Reboot the flight controller: it scans its log storage again at boot.")}</span></div> : null}
     </>
   );
@@ -1108,7 +1120,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       <>
         {unread ? <span>{t("Reading the logs, {n} left…", { n: unread })}</span> : null}
         {onBoard ? <span>{t("Only on the board: {n}", { n: onBoard })}<button type="button" className="log-link" disabled={!link.ok || link.armed || erasing} onClick={downloadAll}>{t("Download")}</button></span> : null}
-        {ground ? <span>{t("Logs without a flight: {n}", { n: ground })}<button type="button" className="log-link" onClick={() => showView("table")}>{t("Show in the table")}</button></span> : null}
+        {ground ? <span>{t(drives ? "Logs without a drive: {n}" : "Logs without a flight: {n}", { n: ground })}<button type="button" className="log-link" onClick={() => showView("table")}>{t("Show in the table")}</button></span> : null}
       </>
     );
   }
@@ -1130,7 +1142,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
       ) : (
         <div className="log-bar">
           <div className="log-seg log-views" role="tablist" aria-label={t("How to show the logs")}>
-            <button type="button" role="tab" aria-selected={view === "flights"} className={view === "flights" ? "on" : ""} onClick={() => showView("flights")}>{t("Flights")}</button>
+            <button type="button" role="tab" aria-selected={view === "flights"} className={view === "flights" ? "on" : ""} onClick={() => showView("flights")}>{t(drives ? "Drives" : "Flights")}</button>
             <button type="button" role="tab" aria-selected={view === "table"} className={view === "table" ? "on" : ""} onClick={() => showView("table")}>{t("Table")}</button>
           </div>
           {view === "table" ? <>
@@ -1188,13 +1200,13 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
               foot={flightsFoot()}
               editor={(k) => { const row = editing?.key === k ? byKey(k) : undefined; return row ? details(row) : null; }}
               onAsk={(k) => { const row = byKey(k); if (row) ask(row); }}
-              onCompare={(k) => { const file = byKey(k)?.file; if (file) askToCompare(file.id, t); }}
+              onCompare={(k) => { const file = byKey(k)?.file; if (file) askToCompare(file.id, t, ofRover(file.scan)); }}
               onFindings={setFindingsKey}
               onMenu={(ev, k) => (menu?.kind === "row" && menu.key === k ? setMenu(null) : openMenu(ev, { kind: "row", key: k }))}
             />
           ) : (
             <div className="fh">
-              <p className="fh-empty">{loading && !rows.length ? t("Refreshing…") : t("No flights of this board on this computer yet. A flight shows here once its log is downloaded.")}</p>
+              <p className="fh-empty">{loading && !rows.length ? t("Refreshing…") : t(drives ? "No drives of this board on this computer yet. A drive shows here once its log is downloaded." : "No flights of this board on this computer yet. A flight shows here once its log is downloaded.")}</p>
               <div className="fh-foot">{flightsFoot()}</div>
             </div>
           )}
@@ -1281,8 +1293,8 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
           <button type="button" disabled={!key} onClick={() => { const on = !autoOn; setAutoDownload(key, on, Math.max(-1, ...logs.map((l) => l.id))); setAutoOn(on); setMenu(null); }}>
             <span>{autoOn ? "✓ " : ""}{t("Download new logs on connect")}</span><small>{t("this controller")}</small>
           </button>
-          <button type="button" disabled={perFlight == null || !link.ok || link.armed} title={t("Off: every flight until a reboot goes into one log. On: the board closes the log at disarm, so the next flight starts a new one.")} onClick={() => { setMenu(null); void togglePerFlight(); }}>
-            <span>{perFlight != null && perFlight >= 0.5 ? "✓ " : ""}{t("A new log for each flight")}</span><small>LOG_FILE_DSRMROT</small>
+          <button type="button" disabled={perFlight == null || !link.ok || link.armed} title={t(drives ? "Off: every drive until a reboot goes into one log. On: the board closes the log at disarm, so the next drive starts a new one." : "Off: every flight until a reboot goes into one log. On: the board closes the log at disarm, so the next flight starts a new one.")} onClick={() => { setMenu(null); void togglePerFlight(); }}>
+            <span>{perFlight != null && perFlight >= 0.5 ? "✓ " : ""}{t(drives ? "A new log for each drive" : "A new log for each flight")}</span><small>LOG_FILE_DSRMROT</small>
           </button>
           <button type="button" onClick={() => { setMenu(null); setDialog({ kind: "cloud" }); }}>
             <span>{t("Cloud…")}</span>
@@ -1362,7 +1374,7 @@ export function VehicleLogs({ active, board: opened }: { active: boolean; board?
 
       {findingsRow?.file ? (
         <FindingsWindow
-          data={{ id: findingsRow.file.id, name: String(findingsRow.num ?? findingsRow.name), flags: findingsRow.scan?.flags ?? [], findings: findingsRow.file.findings ?? null, pending: !!findingsRow.file.findings_pending, changed: findingsRow.changes?.count }}
+          data={{ id: findingsRow.file.id, name: String(findingsRow.num ?? findingsRow.name), flags: findingsRow.scan?.flags ?? [], findings: findingsRow.file.findings ?? null, pending: !!findingsRow.file.findings_pending, changed: findingsRow.changes?.count, drive: ofRover(findingsRow.scan) }}
           onClose={() => setFindingsKey("")}
         />
       ) : null}
@@ -1452,7 +1464,7 @@ function BoardFromLogDialog({ id, onClose }: { id: string; onClose: () => void }
       .catch((e: unknown) => { if (!ac.signal.aborted) setFailed(e instanceof Error ? e.message : String(e)); });
     return () => ac.abort();
   }, [id]);
-  const vehicle = preview?.vehicle === "copter" || preview?.vehicle === "plane" ? preview.vehicle : "";
+  const vehicle = asVehicle(preview?.vehicle ?? "");
   const start = useMemo(
     () => (preview ? profileStart(t, vehicle, preview.params, null, readProfile(preview.profile), preview.comment) : null),
     [preview, vehicle, t],

@@ -10,6 +10,16 @@ export const ukFindings: Record<string, string> = {
   "accelerometer": "акселерометр",
   "gyro": "гіроскоп",
 
+  "In {sec} s of turning the rover turned at {act}°/s on average where {tar}°/s was asked.": "За {sec} с поворотів ровер повертав у середньому зі швидкістю {act}°/с, а просили {tar}°/с.",
+  "In {pct}% of {sec} s of turning the rover turned against its own steering output, and with it the rest of the time. Gains do not do that: the outputs may be set for another drive than the rover has, such as a steering servo on a rover that turns on the spot.": "У {pct}% із {sec} с поворотів ровер повертав проти власного виходу керма, а решту часу — за ним. Коефіцієнти такого не роблять: виходи, ймовірно, задано для іншого приводу, ніж у ровера, — наприклад, сервопривід керма на ровері, що повертає на місці.",
+  "In {pct}% of {sec} s of turning the rover turned against its own steering output. Gains do not do that: the left and the right output are swapped, or the steering is reversed.": "У {pct}% із {sec} с поворотів ровер повертав проти власного виходу керма. Коефіцієнти такого не роблять: лівий і правий виходи переплутано, або кермо інвертовано.",
+  "The steering feed-forward measured there is {need} per rad/s, and ATC_STR_RAT_FF is {now}. By the numbers of ArduPilot's rover-quicktune: {changes}.": "Виміряний feed-forward керма — {need} на рад/с, а ATC_STR_RAT_FF стоїть {now}. За числами rover-quicktune з ArduPilot: {changes}.",
+  "For {sec} s the steering was at its limit: {tar}°/s was asked and the rover reached {act}°/s. With this drive it does not turn faster, whatever the gains; ATC_STR_RAT_MAX is {max}.": "{sec} с кермо було на межі: просили {tar}°/с, а ровер досяг {act}°/с. З цим приводом він швидше не повертає за жодних коефіцієнтів; ATC_STR_RAT_MAX стоїть {max}.",
+  "A limit above that lets the modes ask for turns this drive cannot make: {changes}.": "З вищою межею режими просять повороти, на які цей привод не здатен: {changes}.",
+  "ATC_STR_RAT_P and ATC_STR_RAT_I are 0, so only the feed-forward turns the rover and no turn rate error is corrected. In the ratio of ArduPilot's rover-quicktune to ATC_STR_RAT_FF: {changes}.": "ATC_STR_RAT_P і ATC_STR_RAT_I дорівнюють 0: ровер повертає лише за feed-forward, а помилку швидкості повороту ніщо не виправляє. У пропорції rover-quicktune з ArduPilot до ATC_STR_RAT_FF: {changes}.",
+  "For {sec} s the throttle was at its limit: {tar} m/s was asked and the rover reached {act} m/s. With this drive it does not go faster, whatever the gains.": "{sec} с газ був на межі: просили {tar} м/с, а ровер досяг {act} м/с. З цим приводом він швидше не їде за жодних коефіцієнтів.",
+  "In {sec} s of driving the rover went at {act} m/s on average where {tar} m/s was asked.": "За {sec} с руху ровер їхав у середньому {act} м/с, а просили {tar} м/с.",
+  "It took {need}% of throttle to hold {act} m/s, and CRUISE_THROTTLE with CRUISE_SPEED gives {now}% for it. By the numbers of ArduPilot's rover-quicktune: {changes}.": "Щоб тримати {act} м/с, пішло {need}% газу, а CRUISE_THROTTLE з CRUISE_SPEED дають на це {now}%. За числами rover-quicktune з ArduPilot: {changes}.",
   "The {axis} loop swings: it overshoots its target by {over}%.": "Контур розгойдується ({axis}): перелітає ціль на {over}%.",
   "The {axis} loop is slow with margin to spare: rise time {rise} ms, overshoot {over}%, phase margin {pm}°.": "Контур повільний, хоча запас є ({axis}): час наростання {rise} мс, переліт {over}%, запас за фазою {pm}°.",
   "The {axis} loop reaches its target in {rise} ms with {over}% overshoot. No measured number supports a gain change.": "Контур доходить до цілі за {rise} мс з перельотом {over}% ({axis}). Жодне виміряне число не вказує, що підсилення треба змінювати.",
@@ -35,6 +45,8 @@ export const ukFindings: Record<string, string> = {
   "yaw twist {v}%": "скручування за рисканням {v}%",
 
   "COMPASS_ORIENT in the log is {logged}; the best-fit rotation is {best} (cost ratio {ratio}).": "COMPASS_ORIENT у лозі: {logged}; найкраще підходить поворот {best} (відношення похибок {ratio}).",
+  "The field at compass {n} follows the motor current: fitted offsets leave {with} mGauss of error with the current in the fit and {without} mGauss without it.": "Поле на компасі {n} змінюється разом зі струмом моторів: підібрані зміщення лишають {with} мГс похибки, якщо врахувати струм, і {without} мГс без нього.",
+  "The field at compass {n} follows the throttle: fitted offsets leave {with} mGauss of error with the throttle in the fit and {without} mGauss without it.": "Поле на компасі {n} змінюється разом із газом: підібрані зміщення лишають {with} мГс похибки, якщо врахувати газ, і {without} мГс без нього.",
   "The log was written by firmware {version}, {n} release series behind the latest stable {stable}.": "Лог записала прошивка {version}. Остання стабільна {stable}, відставання в серіях випусків: {n}.",
 
   "Crash detected by autopilot at {at}.": "Автопілот зафіксував падіння на {at}.",
@@ -68,6 +80,7 @@ export const ukFindings: Record<string, string> = {
   "Battery {battery} drew {amps} A for 1 s at {at}: {c}C of {param} {mah} mAh (limit {limit}C).": "Батарея {battery} віддавала {amps} А протягом 1 с на {at}: це {c}C від {param} {mah} мА·год (межа {limit}C).",
   "Battery {battery} gave {used} mAh, but {param} is {mah} mAh: the parameter or the current sensor is wrong.": "Батарея {battery} віддала {used} мА·год, а {param} дорівнює {mah} мА·год: неправильний параметр або датчик струму.",
   "EKF failsafe triggered {n} time(s) {where}, first at {at}: for 1 s the EKF variances were over FS_EKF_THRESH or it had no position.": "EKF failsafe спрацював {where}, разів: {n}, уперше на {at}: протягом 1 с похибки EKF були понад FS_EKF_THRESH або він не мав позиції.",
+  "The EKF had no position it trusted {n} time(s) {where}, first at {at}, in a mode that needs none.": "EKF не мав надійної позиції {where}, разів: {n}, уперше на {at}, у режимі, якому вона не потрібна.",
   "EKF switched its primary core {n} time(s) {where}, first at {at}. In the {sec} s before a switch: {causes}.": "EKF перемикав основне ядро {where}, разів: {n}, уперше на {at}. За {sec} с до перемикання: {causes}.",
   "compass test ratio {v}": "відношення похибки компаса {v}",
   "velocity test ratio {v}": "відношення похибки швидкості {v}",

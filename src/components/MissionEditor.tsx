@@ -5,14 +5,17 @@ import {
   MAX_ACTS,
   POINT_KINDS,
   actCmd,
+  actSpec,
   actsFor,
   conditionClobbered,
   newAct,
   newCmdAct,
+  newKind,
   otherActCmds,
   otherPointCmds,
   pointCmd,
   pointKindsFor,
+  pointLabel,
   type Act,
   type ActKind,
   type LatLon,
@@ -68,7 +71,7 @@ function fieldsText(act: Act, fields: CmdField[], vehicle: Vehicle, t: T): strin
 function baseText(act: Act, t: T): string {
   switch (act.kind) {
     case "speed":
-      return t("Speed {v} m/s", { v: act.a });
+      return t("Speed {v} m/s", { v: fmt(act.a) });
     case "servo":
       return t("Servo {ch} to {pwm}", { ch: act.a, pwm: act.b });
     case "relay":
@@ -87,6 +90,8 @@ function baseText(act: Act, t: T): string {
       return t("Wait until {v} m from the next point", { v: act.a });
     case "yaw":
       return t("Wait for heading {v}°", { v: act.a });
+    case "set_reverse":
+      return act.a ? t("Drive in reverse") : t("Drive forwards");
     case "cmd":
       return t(cmdByKind(act.cmd ?? "")?.label ?? "Other command");
   }
@@ -105,7 +110,7 @@ export function actText(act: Act, t: T, vehicle: Vehicle = "copter"): string {
 export function actBadge(act: Act, t: T, vehicle: Vehicle = "copter"): string {
   switch (act.kind) {
     case "speed":
-      return t("{v} m/s", { v: act.a });
+      return t("{v} m/s", { v: fmt(act.a) });
     case "servo":
       return `${act.a}·${act.b}`;
     case "relay":
@@ -124,6 +129,8 @@ export function actBadge(act: Act, t: T, vehicle: Vehicle = "copter"): string {
       return t("{v} m", { v: act.a });
     case "yaw":
       return `${act.a}°`;
+    case "set_reverse":
+      return act.a ? "" : "×";
     case "cmd": {
       // The first field with a unit that is set: the gimbal's pitch, the winch's length.
       const f = extraFields(act, vehicle).find((f) => f.unit && fieldValue(act, f, vehicle) !== 0);
@@ -170,6 +177,7 @@ export function MissionEditor({
   actState: (point: number, act: number) => ActState;
 }) {
   const t = useT();
+  const rover = vehicle === "rover";
   const kinds = actsFor(vehicle);
   const others = otherActCmds(vehicle);
   const n = plan.points.length;
@@ -221,11 +229,7 @@ export function MissionEditor({
         if (!c) return pt;
         return { ...next, kind: "cmd", cmd: c.kind, p: newCmdAct(c).p };
       }
-      const kind = value as PointKind;
-      const out: Pt = kind === "wp" ? next : { ...next, kind };
-      const hold = POINT_KINDS[kind].hold;
-      if (hold) out.hold = hold.def;
-      return out;
+      return { ...next, ...newKind(value as PointKind, vehicle) };
     });
   }
 
@@ -236,7 +240,7 @@ export function MissionEditor({
       const c = cmdByKind(value.slice(4));
       if (!c) return;
       act = newCmdAct(c, at ? { lat: at.lat, lon: at.lon, alt: plan.alt } : undefined);
-    } else act = newAct(value as ActKind, owner === "pre" ? 0 : owner);
+    } else act = newAct(value as ActKind, owner === "pre" ? 0 : owner, vehicle);
     const count = (owner === "pre" ? plan.pre : plan.points[owner]?.acts)?.length ?? 0;
     editActs(owner, (acts) => [...acts, act].slice(0, MAX_ACTS));
     if (count < MAX_ACTS) setOpenAct(`${owner}:${count}`);
@@ -363,7 +367,7 @@ export function MissionEditor({
     return (
       <ul className="mission-acts-list">
         {acts.map((a, j) => {
-          const spec = ACTS[a.kind];
+          const spec = actSpec(a.kind, vehicle);
           const c = actCmd(a);
           const st = owner === "pre" ? null : actState(owner, j);
           const key = `${owner}:${j}`;
@@ -466,8 +470,8 @@ export function MissionEditor({
         <div className="mission-pt-row">
           <button type="button" className="mission-pt-name" aria-expanded={preOpen} onClick={() => setPreOpen((v) => !v)}>
             <span className="mission-pt-num mission-pt-num-start">0</span>
-            <KindIcon kind="takeoff" label={t("Take off")} />
-            <span className="mission-pt-pos">{plan.takeoff === false ? t("No takeoff item") : t("Take off")}</span>
+            <KindIcon kind={rover ? "start" : "takeoff"} label={rover ? t("Start") : t("Take off")} />
+            <span className="mission-pt-pos">{rover ? t("Start") : plan.takeoff === false ? t("No takeoff item") : t("Take off")}</span>
             {pre.length ? (
               <span className="mission-pt-hold" title={t("{n} before the first point", { n: pre.length })}>
                 +{pre.length}
@@ -494,7 +498,11 @@ export function MissionEditor({
         {preOpen ? (
           <div className="mission-pt-edit">
             {addMenu("pre", pre.length)}
-            <p className="mission-hint">{t("Runs right after the takeoff, before the vehicle flies to the first point.")}</p>
+            <p className="mission-hint">
+              {rover
+                ? t("Runs when the mission starts, before the vehicle drives to the first point.")
+                : t("Runs right after the takeoff, before the vehicle flies to the first point.")}
+            </p>
           </div>
         ) : null}
       </li>
@@ -504,7 +512,7 @@ export function MissionEditor({
         const acts = p.acts ?? [];
         const open = sel === i;
         const c = pointCmd(p);
-        const name = kind === "cmd" ? t(c?.label ?? "Other command") : t(POINT_KINDS[kind].label);
+        const name = kind === "cmd" ? t(c?.label ?? "Other command") : t(pointLabel(kind, vehicle));
         const defAlt = kind === "land" ? 0 : plan.alt;
         const fields = open && c ? c.p.filter((f) => storedOn(f, vehicle) && !(POINT_KINDS[kind].hold && f.f === "p1")) : [];
         return (
@@ -528,7 +536,7 @@ export function MissionEditor({
                     </>
                   ) : null}
                 </span>
-                {p.alt != null ? <span className="mission-pt-alt">{t("{v} m", { v: fmt(p.alt) })}</span> : null}
+                {p.alt != null && !rover ? <span className="mission-pt-alt">{t("{v} m", { v: fmt(p.alt) })}</span> : null}
                 {(kind === "wp" || kind === "spline") && vehicle !== "plane" && p.p?.[0] ? <span className="mission-pt-hold">{t("{v} s", { v: p.p[0] })}</span> : null}
                 {p.hold != null && POINT_KINDS[kind].hold ? (
                   <span className="mission-pt-hold">{kind === "time" ? t("{v} s", { v: p.hold }) : `×${p.hold}`}</span>
@@ -545,7 +553,7 @@ export function MissionEditor({
                   <select value={kind === "cmd" ? `cmd:${p.cmd}` : kind} onChange={(ev) => setKind(i, ev.target.value)}>
                     {pointKindsFor(vehicle).map((k) => (
                       <option key={k} value={k}>
-                        {t(POINT_KINDS[k].label)}
+                        {t(pointLabel(k, vehicle))}
                       </option>
                     ))}
                     <optgroup label={t("Other commands")}>
@@ -563,21 +571,23 @@ export function MissionEditor({
                     {numInput(p.hold ?? POINT_KINDS[kind].hold!.def, POINT_KINDS[kind].hold!, (v) => editPoint(i, (pt) => ({ ...pt, hold: v })), t(POINT_KINDS[kind].hold!.label))}
                   </label>
                 ) : null}
-                <label title={p.alt == null ? t("Follows the plan altitude") : undefined}>
-                  {p.frame === "absolute" ? t("Altitude above sea level, m") : p.frame === "terrain" ? t("Altitude above terrain, m") : t("Altitude, m")}
-                  <NumberBox
-                    value={p.alt ?? defAlt}
-                    min={-10000}
-                    max={10000}
-                    label={t("Altitude, m")}
-                    onChange={(v) =>
-                      editPoint(i, (pt) => {
-                        const { alt: _a, ...rest } = pt;
-                        return v === defAlt && !pt.frame ? rest : { ...rest, alt: v };
-                      })
-                    }
-                  />
-                </label>
+                {rover ? null : (
+                  <label title={p.alt == null ? t("Follows the plan altitude") : undefined}>
+                    {p.frame === "absolute" ? t("Altitude above sea level, m") : p.frame === "terrain" ? t("Altitude above terrain, m") : t("Altitude, m")}
+                    <NumberBox
+                      value={p.alt ?? defAlt}
+                      min={-10000}
+                      max={10000}
+                      label={t("Altitude, m")}
+                      onChange={(v) =>
+                        editPoint(i, (pt) => {
+                          const { alt: _a, ...rest } = pt;
+                          return v === defAlt && !pt.frame ? rest : { ...rest, alt: v };
+                        })
+                      }
+                    />
+                  </label>
+                )}
                 {fields.map((f) =>
                   fieldInput(
                     f,
@@ -603,7 +613,11 @@ export function MissionEditor({
             {open ? (
               <div className="mission-pt-edit">
                 {addMenu(i, acts.length)}
-                <p className="mission-hint">{t("Runs when this point is reached, while the vehicle flies on. A condition holds only the actions below it.")}</p>
+                <p className="mission-hint">
+                  {rover
+                    ? t("Runs when this point is reached, while the vehicle drives on. A condition holds only the actions below it.")
+                    : t("Runs when this point is reached, while the vehicle flies on. A condition holds only the actions below it.")}
+                </p>
               </div>
             ) : null}
           </li>
@@ -650,7 +664,7 @@ function posText(rel: { n: number; e: number }): [string, string] {
   return [rel.n < 0 ? `${-rel.n} S` : `${rel.n} N`, rel.e < 0 ? `${-rel.e} W` : `${rel.e} E`];
 }
 
-const KIND_SHAPES: Record<PointKind | "takeoff", ReactElement> = {
+const KIND_SHAPES: Record<PointKind | "takeoff" | "start", ReactElement> = {
   wp: <circle cx="8" cy="8" r="2.6" fill="currentColor" stroke="none" />,
   spline: <path d="M1.5 10c2-4.5 4.5-4.5 6.5 0s4.5 4.5 6.5 0" />,
   time: (
@@ -668,9 +682,10 @@ const KIND_SHAPES: Record<PointKind | "takeoff", ReactElement> = {
   land: <path d="M8 2v8M5 7l3 3 3-3M2.5 13.5h11" />,
   cmd: <path d="M8 2.5 13.5 8 8 13.5 2.5 8Z" />,
   takeoff: <path d="M8 14V6M5 9l3-3 3 3M2.5 2.5h11" />,
+  start: <path d="M4 14V2.5M4 3h8.5l-2 3 2 3H4" />,
 };
 
-function KindIcon({ kind, label }: { kind: PointKind | "takeoff"; label: string }) {
+function KindIcon({ kind, label }: { kind: PointKind | "takeoff" | "start"; label: string }) {
   return (
     <svg className={`mission-kind ${kind}`} viewBox="0 0 16 16" role="img" aria-label={label}>
       {KIND_SHAPES[kind]}

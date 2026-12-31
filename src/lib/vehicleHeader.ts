@@ -1,4 +1,6 @@
 import { motorFrame, servoOnlyClass } from "./motorFrames";
+import { ROVER_CLASS_NAMES, driveName, roverClass, roverDrive, type DriveKind, type RoverClass } from "./roverDrive";
+import type { Vehicle } from "./vehicle";
 import type { Sample } from "../mav/types";
 
 /**
@@ -90,16 +92,24 @@ export function preArmState(input: {
 export type MarkShape =
   | { kind: "copter"; arms: { x: number; y: number; coax: boolean }[]; tail: boolean; title: string }
   | { kind: "plane"; layout: PlaneLayout; quad: boolean; title: string }
+  | { kind: "rover"; cls: RoverClass; drive: DriveKind | null; title: string }
   | { kind: "unknown"; title: string };
 
 /** The plain mark for a vehicle type, when no vehicle is linked. */
-export function genericMark(vehicle: "copter" | "plane" | ""): MarkShape {
+export function genericMark(vehicle: Vehicle | ""): MarkShape {
+  if (vehicle === "rover") return { kind: "rover", cls: "rover", drive: "steer", title: "" };
   if (vehicle === "plane") return { kind: "plane", layout: "conventional", quad: false, title: "" };
   const d = Math.SQRT1_2;
   return { kind: "copter", arms: [{ x: d, y: d, coax: false }, { x: -d, y: d, coax: false }, { x: -d, y: -d, coax: false }, { x: d, y: -d, coax: false }], tail: false, title: "" };
 }
 
-export function markShape(vehicle: "copter" | "plane" | "", params: Record<string, number> | undefined): MarkShape {
+export function markShape(vehicle: Vehicle | "", params: Record<string, number> | undefined): MarkShape {
+  if (vehicle === "rover") {
+    if (!params) return genericMark("rover");
+    const cls = roverClass(params);
+    const drive = roverDrive(params);
+    return { kind: "rover", cls: cls ?? "rover", drive, title: drive ? driveName(drive, cls) : cls ? ROVER_CLASS_NAMES[cls] : "" };
+  }
   if (vehicle === "plane") {
     const layout = planeLayout(params) ?? "conventional";
     const quad = (params?.Q_ENABLE ?? 0) >= 1;

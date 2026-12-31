@@ -16,6 +16,12 @@ struct FirmwareReport {
 
 const ERR_THRUST_LOSS: u64 = 25;
 
+/// MANUAL, ACRO, STEERING and HOLD: the EKF check of a rover does nothing in a mode that needs no position. A rover is
+/// often armed in one of them before its GPS has a fix.
+fn rover_drives_without_position(mode: Option<u64>) -> bool {
+    matches!(mode, Some(0 | 1 | 3 | 4))
+}
+
 const FIRMWARE_REPORTS: [FirmwareReport; 10] = [
     FirmwareReport {
         err: 19, mode_reason: None, say: "audit.cpu_failsafe", severity: "critical", category: "hardware", anytime: false,
@@ -112,6 +118,15 @@ impl Reports {
         let lost = msg.strip_prefix("Potential Thrust Loss (").or_else(|| msg.strip_prefix("Potential VTOL Thrust Loss ("));
         if let (true, Some(motor)) = (flying, lost.and_then(|rest| rest.trim_end_matches(')').parse().ok())) {
             *self.lost_motors.entry(motor).or_default() += 1;
+        }
+        // Rover writes no ERR for these two, and one reason of a mode change for both.
+        let lost_link = match msg {
+            "Radio Failsafe" => Some("audit.fs_radio"),
+            "GCS Failsafe" => Some("audit.fs_gcs"),
+            _ => None,
+        };
+        if let Some(say) = lost_link {
+            self.take(us, flying, |report| report.say == say, |seen| seen.mode_changes += 1);
         }
         self.crash_dump |= msg.contains("CrashDump data detected");
         if let Some(protocol) = msg.strip_prefix("RC Protocol: ").or_else(|| msg.strip_prefix("RCInput: decoding ")) {

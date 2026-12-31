@@ -40,29 +40,30 @@ function size(c: HTMLCanvasElement): [number, number, number] {
   return [cssW, cssH, dpr];
 }
 
+/** Bearings, which start next to the heading they are compared with: 350° and −10° are one direction. */
+const BEARINGS = new Set<keyof Sample>(["yaw_tar", "hdg", "nav_hdg"]);
+
 function unwrapHeading(buf: Sample[]): Sample[] {
-  return unwrapKeys(buf, ["yaw", "yaw_tar", "yaw_cmd", "hdg"]);
+  // A rover's yaw_cmd is a stick in percent, not an angle.
+  const rover = buf[buf.length - 1]?.frame === "rover";
+  return unwrapKeys(buf, ["yaw", "yaw_tar", ...(rover ? [] : ["yaw_cmd" as const]), "hdg", "nav_hdg"]);
 }
 
+/** Angles as continuous lines, `yaw` first: the others are placed against it when they start or come back. */
 function unwrapKeys(buf: Sample[], keys: Array<keyof Sample>): Sample[] {
-  if (!buf.length) return buf;
   const acc: Partial<Record<string, number>> = {};
   const prev: Partial<Record<string, number>> = {};
-  for (const key of keys) {
-    const v = buf[0][key];
-    if (typeof v === "number" && !Number.isNaN(v)) {
-      acc[key] = v;
-      prev[key] = v;
-    }
-  }
-  return buf.map((p, i) => {
-    if (i === 0) return p;
+  return buf.map((p) => {
     const next = { ...p };
     for (const key of keys) {
       const raw = p[key];
+      if (typeof raw !== "number" || Number.isNaN(raw)) {
+        delete prev[key];
+        continue;
+      }
       const last = prev[key];
-      if (typeof raw !== "number" || Number.isNaN(raw) || last == null) continue;
-      const a = (acc[key] ?? raw) + wrap180(raw - last);
+      const near = BEARINGS.has(key) ? acc.yaw : undefined;
+      const a = last != null ? (acc[key] ?? raw) + wrap180(raw - last) : near != null ? near + wrap180(raw - near) : raw;
       acc[key] = a;
       prev[key] = raw;
       (next as unknown as Record<string, unknown>)[key] = a;

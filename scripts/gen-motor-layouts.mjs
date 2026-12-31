@@ -1,20 +1,29 @@
 #!/usr/bin/env node
 // Writes src-tauri/resources/motor-layouts.json: every built-in motor matrix of ArduPilot's AP_MotorsMatrix at the
-// stable tag `source_browser` reads (COPTER_TAG in src-tauri/src/research.rs). `frame_layout` reads this file.
+// newest stable Copter tag, or at the tag given. `frame_layout` reads this file.
 //
 // For each FRAME_CLASS and FRAME_TYPE it keeps the rows as the source has them: an angle row {roll angle, pitch angle,
 // yaw factor, test order} or a raw row {roll factor, pitch factor, yaw factor, test order}. The row order is the motor
-// number. It also keeps the line of each case and of the functions that use the table, so the tool can point at them.
+// number; `scale` is what the source multiplies all four factors of that motor by after the table. It also keeps the line
+// of each case and of the functions that use the table, so the tool can point at them.
 //
-//   node scripts/gen-motor-layouts.mjs
-import { readFileSync, writeFileSync } from "node:fs";
+//   node scripts/gen-motor-layouts.mjs [Copter-4.7.3]
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
-const research = readFileSync(join(root, "src-tauri/src/research.rs"), "utf8");
-const TAG = research.match(/const COPTER_TAG: &str = "([^"]+)"/)[1];
+
+/** The newest release tag, Copter-x.y.z: a beta has a suffix. */
+async function newestTag() {
+  const res = await fetch("https://api.github.com/repos/ArduPilot/ardupilot/git/matching-refs/tags/Copter-", { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`release tags: HTTP ${res.status}`);
+  const versions = (await res.json()).map((row) => row.ref.match(/^refs\/tags\/Copter-(\d+)\.(\d+)\.(\d+)$/)).filter(Boolean);
+  versions.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
+  return `Copter-${versions.at(-1).slice(1).join(".")}`;
+}
+const TAG = process.argv[2] ?? (await newestTag());
 const RAW = `https://raw.githubusercontent.com/ArduPilot/ardupilot/${TAG}/`;
 
 async function fetchText(path) {
@@ -35,6 +44,7 @@ const CLASSH = "libraries/AP_Motors/AP_Motors_Class.h";
 const LUADOC = "libraries/AP_Scripting/docs/docs.lua";
 const src = await fetchText(MATRIX);
 const header = await fetchText(CLASSH);
+const config = (await fetchMaybe("libraries/AP_Motors/AP_Motors_config.h")) ?? "";
 const luadoc = await fetchText(LUADOC);
 const lines = src.split("\n");
 const lineOf = (index) => src.slice(0, index).split("\n").length;
@@ -72,6 +82,12 @@ function bodyFrom(index) {
 const num = (s) => Number(String(s).replace(/f$/, ""));
 const yawOf = (s) => (s === "AP_MOTORS_MATRIX_YAW_FACTOR_CW" ? -1 : s === "AP_MOTORS_MATRIX_YAW_FACTOR_CCW" ? 1 : num(s));
 const N = String.raw`-?[\d.]+f?`;
+const defineOf = (name) => {
+  // 4.7 has the define in the config header, a newer source in the class header.
+  const m = [config, header].map((text) => text.match(new RegExp(String.raw`#define\s+${name}\s+(${N})`))).find(Boolean);
+  if (!m) throw new Error(`${name} is not defined in ${CLASSH} or AP_Motors_config.h`);
+  return num(m[1]);
+};
 const YAW = String.raw`AP_MOTORS_MATRIX_YAW_FACTOR_CCW|AP_MOTORS_MATRIX_YAW_FACTOR_CW|${N}`;
 
 function motorsOf(block) {
@@ -97,6 +113,12 @@ function motorsOf(block) {
   }
   calls.sort((a, b) => a.n - b.n);
   for (const c of calls) motors[c.n - 1] = c.m;
+  // A loop after the table that scales all the factors of some motors: the co-rotating frames.
+  for (const loop of block.matchAll(/for \(uint8_t i\s*=\s*(\d+); i\s*<\s*(\d+); i(?:\+\+|\s*\+=\s*(\d+))\)\s*\{([\s\S]*?)\}/g)) {
+    const factors = [...loop[4].matchAll(/_(roll|pitch|yaw|throttle)_factor\[i\]\s*\*=\s*(\w+);/g)];
+    if (new Set(factors.map((f) => f[1])).size !== 4 || new Set(factors.map((f) => f[2])).size !== 1) throw new Error(`a loop over the factors that is not understood: ${loop[0]}`);
+    for (let i = Number(loop[1]); i < Number(loop[2]); i += Number(loop[3] ?? 1)) motors[i].scale = defineOf(factors[0][2]);
+  }
   return motors.filter(Boolean);
 }
 

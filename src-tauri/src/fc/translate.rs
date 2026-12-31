@@ -114,16 +114,20 @@ fn protocol(function: &str) -> Option<(f64, &'static str)> {
 }
 
 pub fn translate(d: &Dump, board: Option<&Hw>, vehicle: &str, cells: Option<u32>, prop_in: Option<f64>) -> Value {
-    let copter = vehicle != "plane";
+    let (copter, rover) = (!matches!(vehicle, "plane" | "rover"), vehicle == "rover");
     let bf = d.firmware == "betaflight";
     let mut r = Rows { d, out: Vec::new(), named: Default::default() };
     if copter {
         frame(&mut r);
     }
     ports(&mut r, board);
-    receiver(&mut r);
-    motors(&mut r, copter);
-    battery(&mut r, bf, cells);
+    receiver(&mut r, rover);
+    if rover {
+        drive(&mut r);
+    } else {
+        motors(&mut r, copter);
+    }
+    battery(&mut r, bf, cells, copter);
     if copter {
         rates(&mut r, bf);
         if bf {
@@ -132,11 +136,13 @@ pub fn translate(d: &Dump, board: Option<&Hw>, vehicle: &str, cells: Option<u32>
         } else {
             r.add(&["mc_p_roll", "mc_i_roll", "mc_d_roll"], "ATC_RAT_*", None, "not_moved", "iNav scales its gains and mixer differently from Betaflight and no checked conversion is known here. ArduPilot's defaults, or its values for the propeller size, are the start.");
         }
+    } else if rover {
+        r.add(&["p_yaw", "fw_ff_yaw"], "ATC_STR_RAT_*", None, "not_moved", "Gains of an aircraft say nothing about steering wheels or driving motors. Rover has a steering rate loop and a speed loop (ATC_SPEED_*, CRUISE_SPEED, CRUISE_THROTTLE), tuned on the ground.");
     } else {
         r.add(&["fw_p_roll", "fw_ff_roll"], "RLL_RATE_*", None, "not_moved", "Fixed-wing gains have no checked conversion. AUTOTUNE finds them in flight.");
     }
-    switches(&mut r, copter, bf);
-    rest(&mut r);
+    switches(&mut r, copter, rover, bf);
+    rest(&mut r, rover);
     // What the user changed and no row covers, so that it is not lost in silence.
     let left: Option<Vec<String>> = d.changed.as_ref().map(|c| {
         c.iter().filter(|k| !r.named.contains(*k)).filter_map(|k| Some(format!("{k} = {}", d.get(k)?))).take(60).collect()
@@ -159,9 +165,19 @@ pub fn translate(d: &Dump, board: Option<&Hw>, vehicle: &str, cells: Option<u32>
     json!({
         "left_at_default": kept,
         "changed_elsewhere": left,
-        "firmware": d.firmware, "version": d.version, "board": d.board, "vehicle": if copter { "copter" } else { "plane" },
+        "firmware": d.firmware, "version": d.version, "board": d.board, "vehicle": if copter { "copter" } else { vehicle },
         "settings": grouped(&r.out, d.changed.is_some()),
-        "note": "`direct`: the same thing under another name. `converted`: computed from the formulas of both firmwares. `starting_point`: the right order of magnitude, to be tuned from a flight log. `decide`: the user chooses, a null value is open. `not_moved`: no equivalent, or copying the number would be wrong. `changed`: true when the user had moved one of its settings from the old firmware's default, false when all were at the default and are not the user's tuning; absent when the read does not tell. Roll and pitch gains and filters are here either way, because ArduPilot's defaults do not fit small propellers. `changed_elsewhere` are changed settings without an entry; null when the read does not tell what was changed. `left_at_default`: the user never changed these in the old firmware, so ArduPilot's own defaults stay; the numbers are what the old defaults would be here, for a user who wants the same feel. Nothing was written.",
+        "note": crate::outline::note!(
+            "`direct`: the same thing under another name.",
+            "`converted`: computed from the formulas of both firmwares.",
+            "`starting_point`: the right order of magnitude, to be tuned from a flight log.",
+            "`decide`: the user chooses, a null value is open.",
+            "`not_moved`: no equivalent, or copying the number would be wrong.",
+            "`changed`: true when the user had moved one of its settings from the old firmware's default, false when all were at the default and are not the user's tuning; absent when the read does not tell. Roll and pitch gains and filters are here either way, because ArduPilot's defaults do not fit small propellers.",
+            "`changed_elsewhere`: changed settings without an entry; null when the read does not tell what was changed.",
+            "`left_at_default`: the user never changed these in the old firmware, so ArduPilot's own defaults stay; the numbers are what the old defaults would be here, for a user who wants the same feel.",
+            "Nothing was written.",
+        ),
     })
 }
 
@@ -310,7 +326,7 @@ fn ports(r: &mut Rows, board: Option<&Hw>) {
     }
 }
 
-fn receiver(r: &mut Rows) {
+fn receiver(r: &mut Rows, rover: bool) {
     if let Some(kind) = r.d.get("serialrx_provider").map(str::to_ascii_uppercase) {
         if kind == "CRSF" || kind == "ELRS" {
             r.add(&["serialrx_provider"], "RSSI_TYPE", 3., "direct", "Link quality comes with the CRSF frames. Telemetry to the radio works over the same port.");
@@ -324,8 +340,15 @@ fn receiver(r: &mut Rows) {
     if letters.len() == 4 {
         for (letter, param) in [('A', "RCMAP_ROLL"), ('E', "RCMAP_PITCH"), ('T', "RCMAP_THROTTLE"), ('R', "RCMAP_YAW")] {
             if let Some(at) = letters.iter().position(|c| *c == letter) {
-                r.add(&[&format!("map {map}")], param, (at + 1) as f64, "direct", "Channel order. The pitch stick direction is checked in the radio calibration.");
+                r.add(&[&format!("map {map}")], param, (at + 1) as f64, "direct", if rover {
+                    "Channel order. On a rover the roll stick steers, and the throttle stick is centred at zero speed."
+                } else {
+                    "Channel order. The pitch stick direction is checked in the radio calibration."
+                });
             }
+        }
+        if rover {
+            return;
         }
         let pitch = letters.iter().position(|c| *c == 'E').map_or("RCn_REVERSED of the pitch channel".into(), |at| format!("RC{}_REVERSED", at + 1));
         r.add(&[&format!("map {map}")], &pitch, 1., "converted", "A radio set up for Betaflight sends more for stick forward; ArduPilot expects less. Pulling the stick back has to raise the nose on the attitude display before the first flight.");
@@ -375,7 +398,26 @@ fn motors(r: &mut Rows, copter: bool) {
     }
 }
 
-fn battery(r: &mut Rows, bf: bool, cells: Option<u32>) {
+/// What drives a rover: the ESC protocol, by Rover's own MOT_PWM_TYPE numbers. The mixer of an aircraft does not carry over.
+fn drive(r: &mut Rows) {
+    r.add(&["mixer"], "SERVOx_FUNCTION", None, "decide", "The mixer of an aircraft does not fit a rover. Steered wheels take GroundSteering (26) and Throttle (70); separate left and right motors take ThrottleLeft (73) and ThrottleRight (74).");
+    let kind = r.d.get("motor_pwm_protocol").unwrap_or("").to_ascii_uppercase();
+    let value = match kind.as_str() {
+        "PWM" | "STANDARD" => Some(0.),
+        "ONESHOT125" => Some(2.),
+        "DSHOT150" => Some(5.),
+        "DSHOT300" => Some(6.),
+        "DSHOT600" => Some(7.),
+        _ => None,
+    };
+    if kind.is_empty() {
+        return;
+    }
+    let note = "Rover has its own numbers for MOT_PWM_TYPE. An ESC that has to drive backwards needs its 3D (reversible) mode, or a brushed type of this parameter.";
+    r.add(&["motor_pwm_protocol"], "MOT_PWM_TYPE", value, if value.is_some() { "starting_point" } else { "decide" }, note);
+}
+
+fn battery(r: &mut Rows, bf: bool, cells: Option<u32>, copter: bool) {
     let (scale, div, mult) = (r.d.num("vbat_scale"), r.d.num("vbat_divider"), r.d.num("vbat_multiplier"));
     if let Some(s) = scale {
         // Betaflight: volts at the pin * scale / divider / multiplier. iNav keeps the ratio in hundredths.
@@ -403,6 +445,10 @@ fn battery(r: &mut Rows, bf: bool, cells: Option<u32>) {
         ("vbat_min_cell_voltage", min, "BATT_CRT_VOLT", "The second battery failsafe, with BATT_FS_CRT_ACT."),
     ] {
         let Some(cell) = cell else { continue };
+        // Only the copter's motors are scaled by these.
+        if !copter && param.starts_with("MOT_") {
+            continue;
+        }
         match cells {
             Some(n) => r.add(&[key], param, round(cell * n, 1), "converted", &format!("{note} {n} cells.")),
             None => r.add(&[key], param, None, "decide", "Volts per cell, times the number of cells: `cells` in the call gives them."),
@@ -578,17 +624,20 @@ fn filters(r: &mut Rows, prop_in: Option<f64>) {
     }
 }
 
-fn switches(r: &mut Rows, copter: bool, bf: bool) {
+fn switches(r: &mut Rows, copter: bool, rover: bool, bf: bool) {
     let aux = r.d.aux.clone();
     // The channel ArduPilot takes flight modes from by default. A switch function on it stops arming.
     let modes = if copter { 5 } else { 8 };
+    let (mode_channel, mode_slots) = if rover { ("MODE_CH", "MODEn") } else { ("FLTMODE_CH", "FLTMODEn") };
     let is_mode = |a: &dump::Aux| a.mode == 1 || a.mode == 2;
     if let Some(taken) = aux.iter().find(|a| a.channel == modes && !is_mode(a)) {
         let own = aux.iter().find(|a| is_mode(a) && !aux.iter().any(|b| b.channel == a.channel && !is_mode(b))).map(|a| a.channel as f64);
         let from = format!("AUX{} {}-{}: mode id {}", taken.channel - 4, taken.low, taken.high, taken.mode);
-        r.add(&[&from], "FLTMODE_CH", own, if own.is_some() { "converted" } else { "decide" }, &format!(
-            "Channel {modes} is ArduPilot's flight mode channel by default, and a switch function on the same channel stops arming (`Mode channel and RC{modes}_OPTION conflict`). FLTMODE_CH is {}, or 0 for none.",
-            if own.is_some() { "the channel of the old mode switch" } else { "a channel with no other function" }));
+        r.add(&[&from], mode_channel, own, if own.is_some() { "converted" } else { "decide" }, &format!(
+            "Channel {modes} is ArduPilot's flight mode channel by default, and a switch function on the same channel stops arming (`Mode channel and RC{modes}_OPTION conflict`). {mode_channel} is {}{}.",
+            if own.is_some() { "the channel of the old mode switch" } else { "a channel with no other function" },
+            // Rover has no value for "no mode channel".
+            if rover { "" } else { ", or 0 for none" }));
     }
     for a in aux {
         let from = format!("AUX{} {}-{}", a.channel - 4, a.low, a.high);
@@ -596,6 +645,8 @@ fn switches(r: &mut Rows, copter: bool, bf: bool) {
         // Permanent ids: Betaflight's rc_modes / msp_box, iNav's fc_msp_box.
         match (a.mode, bf) {
             (0, _) => r.add(&[&format!("{from}: ARM")], &option, 153., "direct", "Arm and disarm on the switch, high to arm. The yaw stick also arms unless ARMING_RUDDER is 0."),
+            (1 | 2, _) if rover => r.add(&[&format!("{from}: ANGLE or HORIZON")], mode_slots, None, "decide", "A rover has no such mode. Its stick modes are Manual, Acro and Steering, and Hold stops it."),
+            (35, true) if rover => r.add(&[&format!("{from}: FLIP OVER AFTER CRASH")], &option, None, "not_moved", "Turtle mode is only for a copter."),
             (1, _) => r.add(&[&format!("{from}: ANGLE")], "FLTMODEn", 0., "decide", "Angle is Stabilize. ArduPilot takes modes from one channel, FLTMODE_CH, in six positions; without a switch position for Acro it stays in the mode of that channel."),
             (2, _) => r.add(&[&format!("{from}: HORIZON")], "FLTMODEn", 1., "decide", "Nearest is Acro with ACRO_TRAINER."),
             (13, _) => r.add(&[&format!("{from}: BEEPER")], &option, None, "decide", "ArduPilot sounds the lost-vehicle alarm from the sticks or with option 30."),
@@ -606,8 +657,10 @@ fn switches(r: &mut Rows, copter: bool, bf: bool) {
     }
 }
 
-fn rest(r: &mut Rows) {
-    if r.d.get("failsafe_procedure").is_some() {
+fn rest(r: &mut Rows, rover: bool) {
+    if rover && r.d.get("failsafe_procedure").is_some() {
+        r.add(&["failsafe_procedure"], "FS_ACTION", None, "decide", "A lost radio on a rover acts by FS_ACTION, after FS_TIMEOUT: 2 is Hold, which stops it, and is the default; 1 is RTL with a position.");
+    } else if r.d.get("failsafe_procedure").is_some() {
         r.add(&["failsafe_procedure"], "FS_THR_ENABLE", None, "decide", "Betaflight drops by default. ArduPilot returns or lands: 1 is RTL with a position, 3 always lands. Without a GPS, landing is what is left.");
     }
     if r.d.features.contains("GPS") {
@@ -677,6 +730,20 @@ mod tests {
         let v = translate(&dump::parse(dump::tests::BF), boards::find("speedybeef4v3"), "copter", None, None);
         let readme = "## UARTs\n- SERIAL3 -> UART3 (CAM)\n- SERIAL4 -> UART4 (Bluetooth)\n- BATT_AMP_PERVLT 52.7\n- BATT_MONITOR 4\n";
         assert_eq!(readme_lines(&v, readme), ["SERIAL4 -> UART4 (Bluetooth)", "BATT_AMP_PERVLT 52.7"]);
+    }
+
+    #[test]
+    fn a_dump_moves_to_a_rover_without_the_gains_of_an_aircraft() {
+        let v = translate(&dump::parse(dump::tests::BF), boards::find("speedybeef4v3"), "rover", Some(6), None);
+        // The board's ports and battery carry over; a frame, stick rates and gains of a quad do not.
+        for (param, value) in [("SERIAL1_PROTOCOL", 42.), ("BATT_VOLT_MULT", 11.), ("BATT_LOW_VOLT", 21.)] {
+            assert_eq!(row(&v, param)["value"].as_f64(), Some(value), "{param}");
+        }
+        let text = v["settings"].to_string();
+        for absent in ["\"FRAME_TYPE\"", "\"ATC_RAT_RLL_P\"", "\"ACRO_RP_RATE\"", "\"MOT_SPIN_ARM\"", "\"FLTMODE_CH\"", "\"MOT_BAT_VOLT_MAX\""] {
+            assert!(!text.contains(absent), "{absent} in {text}");
+        }
+        assert!(text.contains("ATC_STR_RAT_*"), "{text}");
     }
 
     fn entry_in(v: &Value, kind: &str, p: &str) -> Value {

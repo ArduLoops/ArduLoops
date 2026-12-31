@@ -60,7 +60,7 @@ const FACES: Record<string, ToolFace> = {
   script_read: { kind: "file", label: "Read a script" },
   script_restart: { kind: "power", label: "Restart scripts" },
   script_write: { kind: "pen", label: "Write a script" },
-  set_mode: { kind: "power", label: "Change the flight mode" },
+  set_mode: { kind: "power", label: "Change the mode" },
   set_param: { kind: "pen", label: "Change parameters" },
   setup_status: { kind: "sliders", label: "Setup progress" },
   show_chart: { kind: "chart", label: "Draw a chart" },

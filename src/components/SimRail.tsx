@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { runtimeLabParams } from "../mav/labInit";
-import { DEFAULT_SITL_MODEL, FEATURED_SITL_MODELS, SITL_MODELS, fileFor, sitlModel, type ModelFile } from "../lib/sitlModels";
+import { DEFAULT_SITL_MODEL, FEATURED_SITL_MODELS, SITL_MODELS, fileFor, sitlLabel, sitlModel, type ModelFile } from "../lib/sitlModels";
 import { SitlPhysics } from "./SitlPhysics";
 import { useSitlLaunch } from "../lib/sitlLaunch";
 import { SitlRecent, setupOfLaunch, useRecordSitlRuns, type SitlLaunchSetup } from "./SitlRecent";
@@ -24,6 +24,9 @@ import {
 } from "../mav/sim";
 import type { Sample } from "../mav/types";
 import { useStorePicked } from "../mav/view";
+import { VEHICLES, asVehicle, vehicleOf, type Vehicle } from "../lib/vehicle";
+import { genericMark } from "../lib/vehicleHeader";
+import { VehicleMark } from "./ControllerBoard";
 
 const MOTOR_BITS = [0, 1, 2, 3];
 
@@ -115,14 +118,14 @@ const DEFAULT_HOME = "-35.363261,149.165230,584,353";
 type SitlEngine = "native" | "wasm";
 
 type SitlPrefs = {
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   wipe: boolean;
   home: string;
   speedup: number;
   /** Unset: the app's default build (first of `sitl_engines`). */
   engine?: SitlEngine;
   /** Physics model per vehicle, one of SITL_MODELS. */
-  models: Record<"copter" | "plane", string>;
+  models: Record<Vehicle, string>;
   /** Plane options added to the model name, such as `-catapult`. */
   options: string[];
   /** The JSON model file per physics id. */
@@ -171,15 +174,12 @@ function withSetup(prefs: SitlPrefs, s: SitlLaunchSetup): SitlPrefs {
 function loadSitlPrefs(): SitlPrefs {
   try {
     const raw = JSON.parse(localStorage.getItem(SITL_PREF) || "");
-    const vehicle = raw.vehicle === "plane" ? "plane" : "copter";
+    const vehicle = vehicleOf(raw.vehicle);
     const wipe = !!raw.wipe;
     const home = typeof raw.home === "string" && raw.home.trim() ? raw.home.trim() : DEFAULT_HOME;
     const speedup = Math.min(10, Math.max(1, Math.round(Number(raw.speedup) || 1)));
     const engine: SitlEngine | undefined = raw.engine === "wasm" || raw.engine === "native" ? raw.engine : undefined;
-    const models = {
-      copter: sitlModel("copter", raw.models?.copter)?.id ?? DEFAULT_SITL_MODEL.copter,
-      plane: sitlModel("plane", raw.models?.plane)?.id ?? DEFAULT_SITL_MODEL.plane,
-    };
+    const models = Object.fromEntries(VEHICLES.map((v) => [v, sitlModel(v, raw.models?.[v])?.id ?? DEFAULT_SITL_MODEL[v]])) as Record<Vehicle, string>;
     const options = Array.isArray(raw.options) ? raw.options.filter((o: unknown): o is string => typeof o === "string") : [];
     const files = raw.files && typeof raw.files === "object" ? (raw.files as Record<string, ModelFile>) : {};
     return { vehicle, wipe, home, speedup, engine, models, options, files };
@@ -192,7 +192,7 @@ function loadSitlPrefs(): SitlPrefs {
 export const SITL_LINK_EVENT = "arduloops:sitl-link";
 
 /** Start SITL with the saved rail settings for this frame, from outside the rail (the home page). */
-export function startSitl(vehicle: "copter" | "plane"): void {
+export function startSitl(vehicle: Vehicle): void {
   const prefs = { ...loadSitlPrefs(), vehicle };
   // Wipe is for one start: the next start keeps the parameters.
   saveSitlPrefs({ ...prefs, wipe: false });
@@ -252,7 +252,8 @@ function SecIcon({ id }: { id: string }) {
   );
 }
 
-function SitlThumb({ kind }: { kind: "copter" | "plane" }) {
+function SitlThumb({ kind }: { kind: Vehicle }) {
+  if (kind === "rover") return <VehicleMark shape={genericMark("rover")} />;
   if (kind === "copter") {
     return (
       <svg viewBox="0 0 96 72" aria-hidden="true">
@@ -283,7 +284,7 @@ function SitlThumb({ kind }: { kind: "copter" | "plane" }) {
 
 function sitlLine(sample: Sample, t: (key: string, vars?: Record<string, string | number>) => string): string {
   const phase = sample.sitl_phase || "idle";
-  const vehicle = sample.sitl_vehicle === "plane" ? "plane" : "copter";
+  const vehicle = vehicleOf(sample.sitl_vehicle);
   const detail = sample.sitl_detail || "";
   const load =
     sample.sitl_running && (sample.sitl_rss_mb || 0) > 0
@@ -295,11 +296,11 @@ function sitlLine(sample: Sample, t: (key: string, vars?: Record<string, string 
       : "";
   if (phase === "start") return t("Starting {vehicle}…", { vehicle: t(vehicle) });
   if (phase === "run") {
-    const hb = sample.frame === "plane" || sample.frame === "copter" ? sample.frame : "";
+    const hb = asVehicle(sample.frame);
     if (sample.ok && hb === vehicle) {
       const wasm = sample.sitl_engine === "wasm" ? " · WASM" : "";
       const model = sitlModel(vehicle, sample.sitl_model);
-      return t("Running {vehicle} · tcp 5770", { vehicle: t(vehicle) }) + (model ? ` · ${vehicle === "plane" ? t(model.label) : model.label}` : "") + wasm + load;
+      return t("Running {vehicle} · tcp 5770", { vehicle: t(vehicle) }) + (model ? ` · ${sitlLabel(model, t)}` : "") + wasm + load;
     }
     return t("Waiting for HEARTBEAT on 5770") + load;
   }
@@ -419,7 +420,7 @@ function SitlLaunch({
     writeSpeed(0.01, t("Pause") + " · SITL");
   }
 
-  const liveVehicle = sample.sitl_vehicle === "plane" ? "plane" : sample.sitl_vehicle === "copter" ? "copter" : "";
+  const liveVehicle = asVehicle(sample.sitl_vehicle);
   const live = running || isSitl(sample.params);
   const initTotal = sample.init_total || 0;
   const initDone = sample.init_done || 0;
@@ -433,9 +434,9 @@ function SitlLaunch({
       addLog(t("Init · disarm first"), "bad");
       return;
     }
-    const vehicle = sample.frame === "plane" ? "plane" : "copter";
+    const vehicle = vehicleOf(sample.frame);
     const params = runtimeLabParams(vehicle);
-    // The stand dump is a Quad X or a conventional plane. On SITL the frame and outputs follow the physics model.
+    // The stand dump is a Quad X, a conventional plane or a rover with steered wheels. On SITL the frame and outputs follow the physics model.
     Object.assign(params, sitlModel(vehicle, sample.sitl_model)?.params);
     send({ op: "init", params });
     addLog(
@@ -451,7 +452,7 @@ function SitlLaunch({
     <>
     <div className="sim-launch">
       <div className="sim-pick" role="group" aria-label={t("Simulation")}>
-        {(["copter", "plane"] as const).map((v) => {
+        {VEHICLES.map((v) => {
           const on = prefs.vehicle === v;
           const live = running && liveVehicle === v;
           const spin = busy && liveVehicle === v;
@@ -476,7 +477,7 @@ function SitlLaunch({
           const on = prefs.models[prefs.vehicle] === m.id;
           return (
             <button key={m.id} type="button" className={on ? "on" : undefined} aria-pressed={on} disabled={busy || running} onClick={() => setPref({ models: { ...prefs.models, [prefs.vehicle]: m.id } })}>
-              {prefs.vehicle === "plane" ? t(m.label) : m.label}
+              {sitlLabel(m, t)}
               {on && fileFor(m, prefs.files[m.id]) ? " ✎" : ""}
             </button>
           );
@@ -639,16 +640,21 @@ function SitlLaunch({
   );
 }
 
+/** The bits are servo outputs. A copter's motors sit on the first ones; on a rover they are the steering, a motor or nothing. */
+const failLabel = (bit: number, frame: string, t: (key: string, vars?: Record<string, string | number>) => string): string =>
+  frame === "rover" ? `SERVO${bit + 1}` : t("motor {n}", { n: bit + 1 });
+
 function sectionFaults(
   group: SimGroup,
   params: Record<string, number>,
+  frame: string,
   t: (key: string, vars?: Record<string, string | number>) => string,
 ): string[] {
   const faults: string[] = [];
   if (group.motors) {
     const mask = Math.round(params[SIM_ENGINE_FAIL] ?? 0);
     for (const bit of MOTOR_BITS) {
-      if ((mask & (1 << bit)) !== 0) faults.push(t("motor {n}", { n: bit + 1 }));
+      if ((mask & (1 << bit)) !== 0) faults.push(failLabel(bit, frame, t));
     }
   }
   for (const knob of group.knobs) {
@@ -684,7 +690,7 @@ function SimSection({ group, sample }: { group: SimGroup; sample: Sample }) {
     return resolveSimKey(k, params);
   });
   const motors = group.motors && params[SIM_ENGINE_FAIL] != null;
-  const faults = sectionFaults(group, params, t);
+  const faults = sectionFaults(group, params, sample.frame, t);
   if (!knobs.length && !motors) return null;
 
   return (
@@ -726,7 +732,7 @@ function MotorBits({ sample }: { sample: Sample }) {
             onClick={() => setBit(bit, !on)}
           >
             <span className="track" aria-hidden="true" />
-            {t("motor {n}", { n: bit + 1 })}
+            {failLabel(bit, sample.frame, t)}
           </button>
         );
       })}

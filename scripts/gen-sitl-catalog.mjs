@@ -1,4 +1,4 @@
-// Builds src/lib/sitlCatalog.json from ArduPilot's SITL sources: the physics models a copter or plane SITL can start,
+// Builds src/lib/sitlCatalog.json from ArduPilot's SITL sources: the physics models a copter, plane or rover SITL can start,
 // the parameters each one needs on a fresh EEPROM, and the fields of a JSON model file (frame and plane aerodynamics).
 // Usage: node scripts/gen-sitl-catalog.mjs [path/to/ardupilot]
 //
@@ -58,7 +58,7 @@ const files = (f) => (Array.isArray(f) ? f : f ? [f] : []);
  * The base file each vehicle's frames start from in sim_vehicle.py: sensor calibration, RC ranges, a battery monitor,
  * flight modes. A model names its base with `base`; the bridge writes the base before the model's own values.
  */
-const BASE_FILES = { copter: "default_params/copter.parm", plane: "models/plane.parm" };
+const BASE_FILES = { copter: "default_params/copter.parm", plane: "models/plane.parm", rover: "default_params/rover.parm" };
 const base = Object.fromEntries(Object.entries(BASE_FILES).map(([k, rel]) => [k, parm(rel)]));
 const baseOf = (list) => Object.keys(BASE_FILES).find((k) => list.includes(BASE_FILES[k])) ?? null;
 
@@ -175,6 +175,32 @@ for (const [id, meta] of Object.entries(PLANE)) {
   plane.push(entry);
 }
 
+// ── Rover ─────────────────────────────────────────────────────────────────────
+/** Rover physics this app offers: all of ArduPilot's own, without the external simulators. None reads a model file. */
+const ROVER = {
+  rover: { label: "Steered wheels", group: "Rover" },
+  "rover-skid": { label: "Skid steering", group: "Rover" },
+  "rover-omni3mecanum": { label: "Omni, 3 wheels", group: "Rover" },
+  "rover-vectored": { label: "Vectored thrust", group: "Rover" },
+  balancebot: { label: "Balance bot", group: "Rover" },
+  motorboat: { label: "Motorboat", group: "Boat" },
+  "motorboat-skid": { label: "Motorboat, two motors", group: "Boat" },
+  sailboat: { label: "Sailboat", group: "Boat" },
+  "sailboat-motor": { label: "Sailboat with a motor", group: "Boat" },
+};
+const rover = [];
+for (const [id, meta] of Object.entries(ROVER)) {
+  const f = info.Rover.frames[id];
+  if (!f) throw new Error(`vehicleinfo has no Rover frame ${id}`);
+  const list = files(f.default_params_filename);
+  // rover.parm is the base of every rover; the frame class and type name the vehicle even when they are the defaults.
+  const own = Object.assign({}, ...list.filter((p) => !p.endsWith("/rover.parm")).map(parm));
+  rover.push({ vehicle: "rover", id, model: f.model || id, label: meta.label, group: meta.group, base: baseOf(list), params: { FRAME_CLASS: 1, FRAME_TYPE: 0, ...own } });
+}
+for (const [frame, f] of Object.entries(info.Rover.frames)) {
+  if (!f.external && !(frame in ROVER)) console.warn(`left out ${frame}: a Rover frame without a label here`);
+}
+
 /** Model-name options the Plane physics reads with strstr(), with what each does. Checked against SIM_Plane.cpp. */
 // `does` is how SIM_Plane.cpp simulates it: the launcher fires while servo output 7 is above 1700 µs (`input.servos[6]`),
 // pushing forward at the acceleration and up at a third of it; steering reads output 5 (`input.servos[4]`).
@@ -261,7 +287,7 @@ aero_fields.push({ key: "CGOffset", label: "Centre of gravity offset x, y, z", u
 const catalog = {
   source: `ardupilot ${commit.slice(0, 10)}: Tools/autotest/pysim/vehicleinfo, Tools/autotest default_params and models, libraries/SITL. Regenerate with node scripts/gen-sitl-catalog.mjs ../ardupilot`,
   base,
-  models: [...copter, ...plane],
+  models: [...copter, ...plane, ...rover],
   plane_options: PLANE_OPTIONS,
   frame_fields: [...frame_fields, ...frame_extra],
   motor_fields,
@@ -269,4 +295,4 @@ const catalog = {
 };
 const out = join(root, "src", "lib", "sitlCatalog.json");
 writeFileSync(out, JSON.stringify(catalog, null, 1) + "\n");
-console.log(`${out}: ${copter.length} copter and ${plane.length} plane models, ${frame_fields.length} frame and ${aero_fields.length} plane fields`);
+console.log(`${out}: ${copter.length} copter, ${plane.length} plane and ${rover.length} rover models, ${frame_fields.length} frame and ${aero_fields.length} plane fields`);

@@ -13,6 +13,7 @@ import type { Axis } from "../mav/axis";
 import { send } from "../mav/cmd";
 import { getLatest, paramsComplete } from "../mav/store";
 import { usePicked, useVehicle } from "../mav/view";
+import type { Vehicle } from "../lib/vehicle";
 import { TracePanes } from "./TracePanes";
 
 const LINE_STORE = "arduloops.custom-lines.";
@@ -36,7 +37,7 @@ function saveLines(frame: string, keys: string[]) {
 }
 
 function scopePanes(
-  frame: "copter" | "plane",
+  frame: Vehicle,
   watch: string[],
   axis: Axis,
   catalog: CatalogTrace[],
@@ -61,16 +62,15 @@ export function Scope({
   onSel?: (id: string) => void;
   axis: Axis;
 }) {
-  const vehicle = useVehicle();
-  const frame = vehicle === "plane" ? "plane" : "copter";
+  const frame = useVehicle();
   const modeKey = usePicked((s) => (s.ok ? watchModeKey(frame, s) : ""));
   const paramN = usePicked((s) => Object.keys(s.params || {}).length);
   const liveSig = usePicked((s) => liveFieldSig(s.live_nums));
   const blocks = useMemo(() => liveNodes(frame, getLatest()), [frame, modeKey]);
   const near = useMemo(() => neighborIds(frame, sel, getLatest()), [frame, sel, modeKey]);
   const catalog = useMemo(
-    () => customCatalog(getLatest().params || {}, getLatest().live_nums),
-    [paramN, liveSig],
+    () => customCatalog(getLatest().params || {}, getLatest().live_nums, frame),
+    [paramN, liveSig, frame],
   );
   const [watch, setWatch] = useState<string[]>(() => defaultWatch(frame, sel, getLatest()));
   const [lines, setLines] = useState<string[]>(() => loadLines(frame));

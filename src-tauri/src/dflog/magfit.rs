@@ -296,7 +296,199 @@ struct MagPoint {
     raw: [f64; 3],
     orig_cal: [f64; 3],
     expected: [f64; 3],
-    motor_val: f64,
+    /// The throttle and the battery current at this moment.
+    motor: [f64; 2],
+}
+
+const MOTOR_SOURCES: [&str; 2] = ["throttle", "current"];
+
+/// One reading of what the motor compensation is measured by.
+struct MotSample {
+    us: u64,
+    val: f64,
+}
+
+/// The value at one moment, between the two samples around it. The samples are in time order.
+fn motor_at(samples: &[MotSample], us: u64) -> f64 {
+    match samples.binary_search_by_key(&us, |m| m.us) {
+        _ if samples.is_empty() => 0.0,
+        Ok(at) => samples[at].val,
+        Err(0) => samples[0].val,
+        Err(at) if at >= samples.len() => samples[samples.len() - 1].val,
+        Err(at) => {
+            let (m0, m1) = (&samples[at - 1], &samples[at]);
+            let dt = (m1.us - m0.us) as f64;
+            if dt < 500_000.0 && dt > 0.0 {
+                m0.val + (us - m0.us) as f64 / dt * (m1.val - m0.val)
+            } else {
+                m0.val
+            }
+        }
+    }
+}
+
+/// A calibration as the firmware applies it: field = iron * (scale * (raw + ofs)) + mot * motor.
+struct MagCal {
+    ofs: [f64; 3],
+    dia: [f64; 3],
+    odi: [f64; 3],
+    scale: f64,
+    mot: [f64; 3],
+}
+
+impl MagCal {
+    fn apply(&self, raw: [f64; 3], motor: f64) -> [f64; 3] {
+        let [x, y, z] = [0, 1, 2].map(|k| (raw[k] + self.ofs[k]) * self.scale);
+        let (dia, odi, mot) = (self.dia, self.odi, self.mot);
+        [
+            x * dia[0] + y * odi[0] + z * odi[1] + motor * mot[0],
+            x * odi[0] + y * dia[1] + z * odi[2] + motor * mot[1],
+            x * odi[1] + y * odi[2] + z * dia[2] + motor * mot[2],
+        ]
+    }
+
+    /// The values that ArduPilot's own compass calibration refuses (CompassCalibrator::fit_acceptable_status, fix_radius).
+    fn outside_limits(&self, stem: &str, offs_max: f64) -> Vec<String> {
+        let axes = ["X", "Y", "Z"];
+        let mut outside = Vec::new();
+        for (k, axis) in axes.iter().enumerate() {
+            if self.dia[k] <= 0.2 || self.dia[k] >= 5.0 {
+                outside.push(format!("COMPASS_DIA{stem}_{axis}"));
+            }
+        }
+        for (k, axis) in axes.iter().enumerate() {
+            if self.odi[k].abs() >= 1.0 {
+                outside.push(format!("COMPASS_ODI{stem}_{axis}"));
+            }
+        }
+        for (k, axis) in axes.iter().enumerate() {
+            if self.ofs[k].abs() >= offs_max {
+                outside.push(format!("COMPASS_OFS{stem}_{axis}"));
+            }
+        }
+        if (self.scale - 1.0).abs() > 0.3 {
+            outside.push(format!("COMPASS_SCALE{stem}"));
+        }
+        outside
+    }
+}
+
+/// Weighted least squares over the three axes of every sample: `rows` gives the factors of one sample, `target` what
+/// each axis has to come to.
+fn solve_samples<const N: usize>(
+    weights: &[f64],
+    rows: impl Fn(usize) -> [[f64; N]; 3],
+    target: impl Fn(usize) -> [f64; 3],
+) -> Option<[f64; N]> {
+    let mut a_mat = [[0.0f64; N]; N];
+    let mut b_vec = [0.0f64; N];
+    for (j, w) in weights.iter().enumerate() {
+        for (row, goal) in rows(j).iter().zip(target(j)) {
+            for r in 0..N {
+                b_vec[r] += w * row[r] * goal;
+                for c in 0..N {
+                    a_mat[r][c] += w * row[r] * row[c];
+                }
+            }
+        }
+    }
+    solve_linear_system(a_mat, b_vec)
+}
+
+/// The calibration of one kind that brings the readings closest to the earth's field, with the field of the motors
+/// when `source` names what it follows (an index of `MOTOR_SOURCES`). None when the samples do not settle it.
+fn fit_field(kind: &str, source: Option<usize>, raw: &[[f64; 3]], points: &[MagPoint], weights: &[f64]) -> Option<MagCal> {
+    let field = |j: usize| points[j].expected;
+    let motor = |j: usize| source.map_or(0.0, |at| points[j].motor[at]);
+    let plain = MagCal { ofs: [0.0; 3], dia: [1.0; 3], odi: [0.0; 3], scale: 1.0, mot: [0.0; 3] };
+    match kind {
+        "iron" => {
+            let iron = |j: usize| {
+                let r = raw[j];
+                [
+                    [1.0, 0.0, 0.0, r[0], 0.0, 0.0, r[1], r[2], 0.0],
+                    [0.0, 1.0, 0.0, 0.0, r[1], 0.0, r[0], 0.0, r[2]],
+                    [0.0, 0.0, 1.0, 0.0, 0.0, r[2], 0.0, r[0], r[1]],
+                ]
+            };
+            let (sol, mot) = if source.is_some() {
+                let sol = solve_samples::<12>(weights, |j| {
+                    let base = iron(j);
+                    let mut rows = [[0.0; 12]; 3];
+                    for k in 0..3 {
+                        rows[k][..9].copy_from_slice(&base[k]);
+                        rows[k][9 + k] = motor(j);
+                    }
+                    rows
+                }, field)?;
+                ([sol[0], sol[1], sol[2], sol[3], sol[4], sol[5], sol[6], sol[7], sol[8]], [sol[9], sol[10], sol[11]])
+            } else {
+                (solve_samples::<9>(weights, iron, field)?, [0.0; 3])
+            };
+            let (dia, odi) = ([sol[3], sol[4], sol[5]], [sol[6], sol[7], sol[8]]);
+            let inv = invert_symmetric_3x3(dia, odi)?;
+            let scale = (dia[0] + dia[1] + dia[2]) / 3.0;
+            (scale > 0.1).then(|| MagCal {
+                ofs: [0, 1, 2].map(|k| sol[0] * inv[0][k] + sol[1] * inv[1][k] + sol[2] * inv[2][k]),
+                dia: dia.map(|v| v / scale),
+                odi: odi.map(|v| v / scale),
+                scale,
+                mot,
+            })
+        }
+        "scale" => {
+            let sol = if source.is_some() {
+                solve_samples::<7>(weights, |j| {
+                    let (r, t) = (raw[j], motor(j));
+                    [
+                        [1.0, 0.0, 0.0, r[0], t, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, r[1], 0.0, t, 0.0],
+                        [0.0, 0.0, 1.0, r[2], 0.0, 0.0, t],
+                    ]
+                }, field)?
+            } else {
+                let sol = solve_samples::<4>(weights, |j| {
+                    let r = raw[j];
+                    [[1.0, 0.0, 0.0, r[0]], [0.0, 1.0, 0.0, r[1]], [0.0, 0.0, 1.0, r[2]]]
+                }, field)?;
+                [sol[0], sol[1], sol[2], sol[3], 0.0, 0.0, 0.0]
+            };
+            let scale = sol[3];
+            (scale.abs() > 0.1).then(|| MagCal {
+                ofs: [sol[0] / scale, sol[1] / scale, sol[2] / scale],
+                scale,
+                mot: [sol[4], sol[5], sol[6]],
+                ..plain
+            })
+        }
+        _ => {
+            let left = |j: usize| [0, 1, 2].map(|k| points[j].expected[k] - raw[j][k]);
+            if source.is_some() {
+                let sol = solve_samples::<6>(weights, |j| {
+                    let t = motor(j);
+                    [[1.0, 0.0, 0.0, t, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, t, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0, t]]
+                }, left)?;
+                Some(MagCal { ofs: [sol[0], sol[1], sol[2]], mot: [sol[3], sol[4], sol[5]], ..plain })
+            } else {
+                let ofs = solve_samples::<3>(weights, |_| [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], left)?;
+                Some(MagCal { ofs, ..plain })
+            }
+        }
+    }
+}
+
+/// The RMS error a calibration leaves, in mGauss, and the sample it fits worst with that error.
+fn fit_error(cal: &MagCal, source: Option<usize>, raw: &[[f64; 3]], points: &[MagPoint], weights: &[f64]) -> (f64, usize, f64) {
+    let (mut sum, mut worst, mut worst_err) = (0.0, 0, 0.0f64);
+    for (j, pt) in points.iter().enumerate() {
+        let got = cal.apply(raw[j], source.map_or(0.0, |at| pt.motor[at]));
+        let d: f64 = (0..3).map(|k| (got[k] - pt.expected[k]).powi(2)).sum();
+        if d.sqrt() > worst_err {
+            (worst, worst_err) = (j, d.sqrt());
+        }
+        sum += weights[j] * d;
+    }
+    ((sum / points.len() as f64).sqrt(), worst, worst_err)
 }
 
 /// Main entry point for MAGFit calculation from log file bytes.
@@ -415,12 +607,14 @@ pub fn magfit_bytes(
         ofs: [p_ofs_x, p_ofs_y, p_ofs_z],
         dia: [p_dia_x, p_dia_y, p_dia_z],
         odi: [p_odi_x, p_odi_y, p_odi_z],
-        scale: if p_scale > 0.2 && p_scale < 2.0 { p_scale } else { 1.0 },
+        // The firmware leaves out a scale outside these limits (Compass::have_scale_factor).
+        scale: if (1.0 / 1.5..=1.5).contains(&p_scale) { p_scale } else { 1.0 },
         mot: [p_mot_x, p_mot_y, p_mot_z],
         orientation: p_orient,
         external: p_external,
         dev_id: p_dev_id,
     };
+    let logged_iron_inv = if logged_params.dia == [0.0; 3] { None } else { invert_symmetric_3x3(logged_params.dia, logged_params.odi) };
 
     // 3. Collect attitude samples
     struct AttSample {
@@ -464,40 +658,33 @@ pub fn magfit_bytes(
     att_samples.sort_by_key(|a| a.us);
 
     // 4. Collect motor samples and peak battery current
-    struct MotSample {
-        us: u64,
-        val: f64,
-    }
-    let mut mot_samples: Vec<MotSample> = Vec::new();
+    let mut mot_samples: [Vec<MotSample>; 2] = [Vec::new(), Vec::new()];
     let mut max_curr = 0.0f64;
     let mut max_curr_us = 0u64;
-    let use_mot = motor_comp.eq_ignore_ascii_case("current") || motor_comp.eq_ignore_ascii_case("throttle");
-    let is_curr = motor_comp.eq_ignore_ascii_case("current");
 
     walk_only(bytes, &formats, &["BAT", "RATE", "CTUN"], |fmt, _, values| {
+        let Some(us) = time_us(fmt, values) else { return };
         if fmt.name == "BAT" {
             // Motor compensation uses the current of the primary battery, instance 0
             if field_u64(fmt, values, "Inst").is_some_and(|inst| inst != 0) {
                 return;
             }
-            if let (Some(us), Some(curr)) = (time_us(fmt, values), field_f64(fmt, values, "Curr")) {
+            if let Some(curr) = field_f64(fmt, values, "Curr") {
                 if curr > max_curr {
                     max_curr = curr;
                     max_curr_us = us;
                 }
-                if use_mot && is_curr {
-                    mot_samples.push(MotSample { us, val: curr });
-                }
+                mot_samples[1].push(MotSample { us, val: curr });
             }
-        } else if use_mot && !is_curr && (fmt.name == "RATE" || fmt.name == "CTUN") {
+        } else {
             let out = if fmt.name == "RATE" { field_f64(fmt, values, "AOut") } else { throttle_out(fmt, values) };
-            if let (Some(us), Some(tho)) = (time_us(fmt, values), out) {
-                mot_samples.push(MotSample { us, val: tho });
+            if let Some(val) = out {
+                mot_samples[0].push(MotSample { us, val });
             }
         }
     }, &mut incomplete);
-    if use_mot {
-        mot_samples.sort_by_key(|m| m.us);
+    for samples in &mut mot_samples {
+        samples.sort_by_key(|m| m.us);
     }
 
     // 5. Collect MAG samples
@@ -539,105 +726,43 @@ pub fn magfit_bytes(
         let ofs_x = field_f64(fmt, values, "OfsX").unwrap_or(p_ofs_x);
         let ofs_y = field_f64(fmt, values, "OfsY").unwrap_or(p_ofs_y);
         let ofs_z = field_f64(fmt, values, "OfsZ").unwrap_or(p_ofs_z);
+        // The firmware applies the offsets, the scale, the iron matrix and the motor compensation in this order
+        // (AP_Compass_Backend::correct_field). The sensor's own reading is the same steps taken back.
+        let mot = ["MOX", "MOY", "MOZ"].map(|name| field_f64(fmt, values, name).unwrap_or(0.0));
+        let mut raw = [mx - mot[0], my - mot[1], mz - mot[2]];
+        if let Some(inv) = &logged_iron_inv {
+            raw = [0, 1, 2].map(|row| inv[row][0] * raw[0] + inv[row][1] * raw[1] + inv[row][2] * raw[2]);
+        }
+        raw = [
+            raw[0] / logged_params.scale - ofs_x,
+            raw[1] / logged_params.scale - ofs_y,
+            raw[2] / logged_params.scale - ofs_z,
+        ];
+        if logged_params.external && logged_params.orientation != 0 {
+            if let Some(q) = quaternion_from_rotation(logged_params.orientation) {
+                raw = quaternion_rotate([q[0], -q[1], -q[2], -q[3]], raw);
+            }
+        }
 
-        // Interpolate attitude quaternion
-        let att_idx = match att_samples.binary_search_by_key(&us, |a| a.us) {
-            Ok(idx) => idx,
-            Err(0) => 0,
-            Err(idx) if idx >= att_samples.len() => att_samples.len() - 1,
+        // The attitude at this moment, between the two records around it
+        let q_att = match att_samples.binary_search_by_key(&us, |a| a.us) {
+            Ok(idx) => att_samples[idx].q,
+            Err(0) => att_samples[0].q,
+            Err(idx) if idx >= att_samples.len() => att_samples[att_samples.len() - 1].q,
             Err(idx) => {
-                let a0 = &att_samples[idx - 1];
-                let a1 = &att_samples[idx];
+                let (a0, a1) = (&att_samples[idx - 1], &att_samples[idx]);
                 let dt = (a1.us - a0.us) as f64;
                 if dt > 500_000.0 {
                     return; // Too large gap
                 }
-                let t = (us - a0.us) as f64 / dt;
-                let q_interp = quaternion_slerp(a0.q, a1.q, t);
-                // Rotate earth field into body frame
-                let q_inv = [q_interp[0], -q_interp[1], -q_interp[2], -q_interp[3]];
-                let expected = quaternion_rotate(q_inv, earth_field_ned);
-
-                // Recover raw sensor values:
-                let mut rx = mx - ofs_x;
-                let mut ry = my - ofs_y;
-                let mut rz = mz - ofs_z;
-                if logged_params.scale > 0.2 && logged_params.scale < 2.0 {
-                    rx /= logged_params.scale;
-                    ry /= logged_params.scale;
-                    rz /= logged_params.scale;
-                }
-                if logged_params.external && logged_params.orientation != 0 {
-                    if let Some(q_orient) = quaternion_from_rotation(logged_params.orientation) {
-                        let q_orient_inv = [q_orient[0], -q_orient[1], -q_orient[2], -q_orient[3]];
-                        let sensor_r = quaternion_rotate(q_orient_inv, [rx, ry, rz]);
-                        rx = sensor_r[0];
-                        ry = sensor_r[1];
-                        rz = sensor_r[2];
-                    }
-                }
-
-                // Interpolate motor value
-                let mut m_val = 0.0;
-                if use_mot && !mot_samples.is_empty() {
-                    match mot_samples.binary_search_by_key(&us, |m| m.us) {
-                        Ok(mi) => m_val = mot_samples[mi].val,
-                        Err(0) => m_val = mot_samples[0].val,
-                        Err(mi) if mi >= mot_samples.len() => m_val = mot_samples[mot_samples.len() - 1].val,
-                        Err(mi) => {
-                            let m0 = &mot_samples[mi - 1];
-                            let m1 = &mot_samples[mi];
-                            let m_dt = (m1.us - m0.us) as f64;
-                            if m_dt < 500_000.0 && m_dt > 0.0 {
-                                let mt = (us - m0.us) as f64 / m_dt;
-                                m_val = m0.val + mt * (m1.val - m0.val);
-                            } else {
-                                m_val = m0.val;
-                            }
-                        }
-                    }
-                }
-
-                points.push(MagPoint {
-                    us,
-                    raw: [rx, ry, rz],
-                    orig_cal: [mx, my, mz],
-                    expected,
-                    motor_val: m_val,
-                });
-                return;
+                quaternion_slerp(a0.q, a1.q, (us - a0.us) as f64 / dt)
             }
         };
+        // The earth's field in the body frame
+        let expected = quaternion_rotate([q_att[0], -q_att[1], -q_att[2], -q_att[3]], earth_field_ned);
 
-        let q_att = att_samples[att_idx].q;
-        let q_inv = [q_att[0], -q_att[1], -q_att[2], -q_att[3]];
-        let expected = quaternion_rotate(q_inv, earth_field_ned);
-
-        let mut rx = mx - ofs_x;
-        let mut ry = my - ofs_y;
-        let mut rz = mz - ofs_z;
-        if logged_params.scale > 0.2 && logged_params.scale < 2.0 {
-            rx /= logged_params.scale;
-            ry /= logged_params.scale;
-            rz /= logged_params.scale;
-        }
-        if logged_params.external && logged_params.orientation != 0 {
-            if let Some(q_orient) = quaternion_from_rotation(logged_params.orientation) {
-                let q_orient_inv = [q_orient[0], -q_orient[1], -q_orient[2], -q_orient[3]];
-                let sensor_r = quaternion_rotate(q_orient_inv, [rx, ry, rz]);
-                rx = sensor_r[0];
-                ry = sensor_r[1];
-                rz = sensor_r[2];
-            }
-        }
-
-        points.push(MagPoint {
-            us,
-            raw: [rx, ry, rz],
-            orig_cal: [mx, my, mz],
-            expected,
-            motor_val: 0.0,
-        });
+        let motor = [motor_at(&mot_samples[0], us), motor_at(&mot_samples[1], us)];
+        points.push(MagPoint { us, raw, orig_cal: [mx, my, mz], expected, motor });
     }, &mut incomplete);
 
     if points.len() < 30 {
@@ -763,276 +888,61 @@ pub fn magfit_bytes(
     }
     let orig_error_mgauss = ((orig_err_sq / n as f64).sqrt() * 10.0).round() / 10.0;
 
-    // 9. Least Squares Fitting
-    let fit_mot = use_mot && !mot_samples.is_empty();
-    let fit_mode = fit_type.to_ascii_lowercase();
-
-    let mut out_ofs = [0.0; 3];
-    let mut out_dia = [1.0; 3];
-    let mut out_odi = [0.0; 3];
-    let mut out_scale = 1.0;
-    let mut out_mot = [0.0; 3];
-
-    let mut fit_succeeded = false;
-
-    if fit_mode == "iron" {
-        // K = 9 or 12
-        if fit_mot {
-            let mut a_mat = [[0.0f64; 12]; 12];
-            let mut b_vec = [0.0f64; 12];
-            for j in 0..n {
-                let w = weights[j];
-                let r = body_raw[j];
-                let e = points[j].expected;
-                let t = points[j].motor_val;
-
-                // 3 rows for sample j:
-                let rows: [[f64; 12]; 3] = [
-                    [1.0, 0.0, 0.0, r[0], 0.0,  0.0,  r[1], r[2], 0.0,  t,   0.0, 0.0],
-                    [0.0, 1.0, 0.0, 0.0,  r[1], 0.0,  r[0], 0.0,  r[2], 0.0, t,   0.0],
-                    [0.0, 0.0, 1.0, 0.0,  0.0,  r[2], 0.0,  r[0], r[1], 0.0, 0.0, t  ],
-                ];
-                for row_idx in 0..3 {
-                    let a_row = rows[row_idx];
-                    let b_val = e[row_idx];
-                    for r_i in 0..12 {
-                        b_vec[r_i] += w * a_row[r_i] * b_val;
-                        for c_i in 0..12 {
-                            a_mat[r_i][c_i] += w * a_row[r_i] * a_row[c_i];
-                        }
-                    }
-                }
+    // 9. Least squares, for the asked calibration and for every other one the log can settle
+    let offs_max = parms.get("COMPASS_OFFS_MAX").copied().filter(|v| *v > 0.0).unwrap_or(1800.0);
+    let motor_spread = |at: usize| {
+        let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), pt| (lo.min(pt.motor[at]), hi.max(pt.motor[at])));
+        hi - lo
+    };
+    // A current or a throttle that never changes looks the same as an offset.
+    let source_logged = |at: usize| !mot_samples[at].is_empty() && motor_spread(at) > 1e-3;
+    let round1 = |v: f64| (v * 10.0).round() / 10.0;
+    let asked_kind = match fit_type.to_ascii_lowercase().as_str() {
+        "iron" => "iron",
+        "scale" => "scale",
+        _ => "offsets",
+    };
+    let asked_source = MOTOR_SOURCES.iter().position(|name| motor_comp.eq_ignore_ascii_case(name));
+    if let Some(at) = asked_source.filter(|at| !source_logged(*at)) {
+        return json!({
+            "ok": false,
+            "error": format!(
+                "motor_comp {name}: the log has no {what} that changes over these samples, so the field of the motors cannot be told from the offsets. Fit with motor_comp none{other}.",
+                name = MOTOR_SOURCES[at],
+                what = if at == 1 { "battery current (BAT.Curr)" } else { "throttle output (RATE.AOut, CTUN.ThO)" },
+                other = if source_logged(1 - at) { format!(" or {}", MOTOR_SOURCES[1 - at]) } else { String::new() },
+            )
+        });
+    }
+    let mut fits: Vec<Value> = Vec::new();
+    for kind in ["offsets", "scale", "iron"] {
+        for source in [None, Some(0), Some(1)] {
+            if source.is_some_and(|at| !source_logged(at)) {
+                continue;
             }
-            if let Some(sol) = solve_linear_system(a_mat, b_vec) {
-                let uncorr_ofs = [sol[0], sol[1], sol[2]];
-                let dia = [sol[3], sol[4], sol[5]];
-                let odi = [sol[6], sol[7], sol[8]];
-                let mot = [sol[9], sol[10], sol[11]];
-                if let Some(inv_iron) = invert_symmetric_3x3(dia, odi) {
-                    out_ofs[0] = uncorr_ofs[0] * inv_iron[0][0] + uncorr_ofs[1] * inv_iron[1][0] + uncorr_ofs[2] * inv_iron[2][0];
-                    out_ofs[1] = uncorr_ofs[0] * inv_iron[0][1] + uncorr_ofs[1] * inv_iron[1][1] + uncorr_ofs[2] * inv_iron[2][1];
-                    out_ofs[2] = uncorr_ofs[0] * inv_iron[0][2] + uncorr_ofs[1] * inv_iron[1][2] + uncorr_ofs[2] * inv_iron[2][2];
-
-                    let mean_scale = (dia[0] + dia[1] + dia[2]) / 3.0;
-                    if mean_scale > 0.1 {
-                        out_scale = mean_scale;
-                        out_dia = [dia[0] / mean_scale, dia[1] / mean_scale, dia[2] / mean_scale];
-                        out_odi = [odi[0] / mean_scale, odi[1] / mean_scale, odi[2] / mean_scale];
-                        out_mot = mot;
-                        fit_succeeded = true;
-                    }
-                }
-            }
-        } else {
-            let mut a_mat = [[0.0f64; 9]; 9];
-            let mut b_vec = [0.0f64; 9];
-            for j in 0..n {
-                let w = weights[j];
-                let r = body_raw[j];
-                let e = points[j].expected;
-
-                let rows: [[f64; 9]; 3] = [
-                    [1.0, 0.0, 0.0, r[0], 0.0,  0.0,  r[1], r[2], 0.0],
-                    [0.0, 1.0, 0.0, 0.0,  r[1], 0.0,  r[0], 0.0,  r[2]],
-                    [0.0, 0.0, 1.0, 0.0,  0.0,  r[2], 0.0,  r[0], r[1]],
-                ];
-                for row_idx in 0..3 {
-                    let a_row = rows[row_idx];
-                    let b_val = e[row_idx];
-                    for r_i in 0..9 {
-                        b_vec[r_i] += w * a_row[r_i] * b_val;
-                        for c_i in 0..9 {
-                            a_mat[r_i][c_i] += w * a_row[r_i] * a_row[c_i];
-                        }
-                    }
-                }
-            }
-            if let Some(sol) = solve_linear_system(a_mat, b_vec) {
-                let uncorr_ofs = [sol[0], sol[1], sol[2]];
-                let dia = [sol[3], sol[4], sol[5]];
-                let odi = [sol[6], sol[7], sol[8]];
-                if let Some(inv_iron) = invert_symmetric_3x3(dia, odi) {
-                    out_ofs[0] = uncorr_ofs[0] * inv_iron[0][0] + uncorr_ofs[1] * inv_iron[1][0] + uncorr_ofs[2] * inv_iron[2][0];
-                    out_ofs[1] = uncorr_ofs[0] * inv_iron[0][1] + uncorr_ofs[1] * inv_iron[1][1] + uncorr_ofs[2] * inv_iron[2][1];
-                    out_ofs[2] = uncorr_ofs[0] * inv_iron[0][2] + uncorr_ofs[1] * inv_iron[1][2] + uncorr_ofs[2] * inv_iron[2][2];
-
-                    let mean_scale = (dia[0] + dia[1] + dia[2]) / 3.0;
-                    if mean_scale > 0.1 {
-                        out_scale = mean_scale;
-                        out_dia = [dia[0] / mean_scale, dia[1] / mean_scale, dia[2] / mean_scale];
-                        out_odi = [odi[0] / mean_scale, odi[1] / mean_scale, odi[2] / mean_scale];
-                        fit_succeeded = true;
-                    }
-                }
-            }
-        }
-    } else if fit_mode == "scale" {
-        // Offsets + Scale
-        if fit_mot {
-            let mut a_mat = [[0.0f64; 7]; 7];
-            let mut b_vec = [0.0f64; 7];
-            for j in 0..n {
-                let w = weights[j];
-                let r = body_raw[j];
-                let e = points[j].expected;
-                let t = points[j].motor_val;
-
-                let rows: [[f64; 7]; 3] = [
-                    [1.0, 0.0, 0.0, r[0], t,   0.0, 0.0],
-                    [0.0, 1.0, 0.0, r[1], 0.0, t,   0.0],
-                    [0.0, 0.0, 1.0, r[2], 0.0, 0.0, t  ],
-                ];
-                for row_idx in 0..3 {
-                    let a_row = rows[row_idx];
-                    let b_val = e[row_idx];
-                    for r_i in 0..7 {
-                        b_vec[r_i] += w * a_row[r_i] * b_val;
-                        for c_i in 0..7 {
-                            a_mat[r_i][c_i] += w * a_row[r_i] * a_row[c_i];
-                        }
-                    }
-                }
-            }
-            if let Some(sol) = solve_linear_system(a_mat, b_vec) {
-                let s = sol[3];
-                if s.abs() > 0.1 {
-                    out_scale = s;
-                    out_ofs = [sol[0] / s, sol[1] / s, sol[2] / s];
-                    out_mot = [sol[4], sol[5], sol[6]];
-                    fit_succeeded = true;
-                }
-            }
-        } else {
-            let mut a_mat = [[0.0f64; 4]; 4];
-            let mut b_vec = [0.0f64; 4];
-            for j in 0..n {
-                let w = weights[j];
-                let r = body_raw[j];
-                let e = points[j].expected;
-
-                let rows: [[f64; 4]; 3] = [
-                    [1.0, 0.0, 0.0, r[0]],
-                    [0.0, 1.0, 0.0, r[1]],
-                    [0.0, 0.0, 1.0, r[2]],
-                ];
-                for row_idx in 0..3 {
-                    let a_row = rows[row_idx];
-                    let b_val = e[row_idx];
-                    for r_i in 0..4 {
-                        b_vec[r_i] += w * a_row[r_i] * b_val;
-                        for c_i in 0..4 {
-                            a_mat[r_i][c_i] += w * a_row[r_i] * a_row[c_i];
-                        }
-                    }
-                }
-            }
-            if let Some(sol) = solve_linear_system(a_mat, b_vec) {
-                let s = sol[3];
-                if s.abs() > 0.1 {
-                    out_scale = s;
-                    out_ofs = [sol[0] / s, sol[1] / s, sol[2] / s];
-                    fit_succeeded = true;
-                }
+            if let Some(cal) = fit_field(kind, source, &body_raw, &points, &weights) {
+                fits.push(json!({
+                    "fit_type": kind,
+                    "motor_comp": source.map_or("none", |at| MOTOR_SOURCES[at]),
+                    "error_mgauss": round1(fit_error(&cal, source, &body_raw, &points, &weights).0),
+                    "within_limits": cal.outside_limits(&stem_num, offs_max).is_empty(),
+                }));
             }
         }
     }
-
-    if !fit_succeeded {
-        // Offsets only (or fallback if iron/scale was ill-conditioned)
-        if fit_mot {
-            let mut a_mat = [[0.0f64; 6]; 6];
-            let mut b_vec = [0.0f64; 6];
-            for j in 0..n {
-                let w = weights[j];
-                let r = body_raw[j];
-                let e = points[j].expected;
-                let t = points[j].motor_val;
-
-                let diff = [e[0] - r[0], e[1] - r[1], e[2] - r[2]];
-                let rows: [[f64; 6]; 3] = [
-                    [1.0, 0.0, 0.0, t,   0.0, 0.0],
-                    [0.0, 1.0, 0.0, 0.0, t,   0.0],
-                    [0.0, 0.0, 1.0, 0.0, 0.0, t  ],
-                ];
-                for row_idx in 0..3 {
-                    let a_row = rows[row_idx];
-                    let b_val = diff[row_idx];
-                    for r_i in 0..6 {
-                        b_vec[r_i] += w * a_row[r_i] * b_val;
-                        for c_i in 0..6 {
-                            a_mat[r_i][c_i] += w * a_row[r_i] * a_row[c_i];
-                        }
-                    }
-                }
-            }
-            if let Some(sol) = solve_linear_system(a_mat, b_vec) {
-                out_ofs = [sol[0], sol[1], sol[2]];
-                out_mot = [sol[3], sol[4], sol[5]];
-                fit_succeeded = true;
-            }
-        } else {
-            let mut ofs_sum = [0.0; 3];
-            let mut w_sum = 0.0;
-            for j in 0..n {
-                let w = weights[j];
-                let r = body_raw[j];
-                let e = points[j].expected;
-                ofs_sum[0] += w * (e[0] - r[0]);
-                ofs_sum[1] += w * (e[1] - r[1]);
-                ofs_sum[2] += w * (e[2] - r[2]);
-                w_sum += w;
-            }
-            if w_sum > 0.0 {
-                out_ofs = [ofs_sum[0] / w_sum, ofs_sum[1] / w_sum, ofs_sum[2] / w_sum];
-                fit_succeeded = true;
-            }
-        }
-    }
-
-    if !fit_succeeded {
+    // Offsets alone when the samples do not settle the asked kind.
+    let asked = [asked_kind, "offsets"].into_iter()
+        .find_map(|kind| fit_field(kind, asked_source, &body_raw, &points, &weights).map(|cal| (kind, cal)));
+    let Some((fit_kind, cal)) = asked else {
         return json!({ "ok": false, "error": "Singular matrix: insufficient variance in magnetic measurements to solve calibration." });
-    }
+    };
 
-    // 10. Evaluate Fitted Error
-    let mut fit_err_sq = 0.0;
-    let mut worst_point_us = 0u64;
-    let mut max_point_err = 0.0f64;
-    for j in 0..n {
-        let r = body_raw[j];
-        let ex = points[j].expected;
-        let t = points[j].motor_val;
-
-        // Apply offsets
-        let mut x = r[0] + out_ofs[0];
-        let mut y = r[1] + out_ofs[1];
-        let mut z = r[2] + out_ofs[2];
-
-        // Apply scale
-        x *= out_scale;
-        y *= out_scale;
-        z *= out_scale;
-
-        // Apply iron matrix
-        let cx = x * out_dia[0] + y * out_odi[0] + z * out_odi[1];
-        let cy = x * out_odi[0] + y * out_dia[1] + z * out_odi[2];
-        let cz = x * out_odi[1] + y * out_odi[2] + z * out_dia[2];
-
-        // Apply motor
-        let fx = cx + t * out_mot[0];
-        let fy = cy + t * out_mot[1];
-        let fz = cz + t * out_mot[2];
-
-        let d = (fx - ex[0]).powi(2) + (fy - ex[1]).powi(2) + (fz - ex[2]).powi(2);
-        let err = d.sqrt();
-        if err > max_point_err {
-            max_point_err = err;
-            worst_point_us = points[j].us;
-        }
-        fit_err_sq += weights[j] * d;
-    }
-    let fit_error_mgauss = ((fit_err_sq / n as f64).sqrt() * 10.0).round() / 10.0;
+    // 10. What the fit leaves
+    let (fit_err, worst, max_point_err) = fit_error(&cal, asked_source, &body_raw, &points, &weights);
+    let worst_point_us = if max_point_err > 0.0 { points[worst].us } else { 0 };
+    let fit_error_mgauss = round1(fit_err);
     let reduction_pct = if orig_error_mgauss > 0.01 {
-        (((orig_error_mgauss - fit_error_mgauss) / orig_error_mgauss) * 1000.0).round() / 10.0
+        round1((orig_error_mgauss - fit_error_mgauss) / orig_error_mgauss * 100.0)
     } else {
         0.0
     };
@@ -1042,54 +952,35 @@ pub fn magfit_bytes(
     let round2 = |v: f64| (v * 100.0).round() / 100.0;
     let round3 = |v: f64| (v * 1000.0).round() / 1000.0;
 
-    params_map.insert(format!("COMPASS_OFS{}_X", stem_num), json!(round2(out_ofs[0])));
-    params_map.insert(format!("COMPASS_OFS{}_Y", stem_num), json!(round2(out_ofs[1])));
-    params_map.insert(format!("COMPASS_OFS{}_Z", stem_num), json!(round2(out_ofs[2])));
-
-    if fit_mode == "iron" {
-        params_map.insert(format!("COMPASS_DIA{}_X", stem_num), json!(round3(out_dia[0])));
-        params_map.insert(format!("COMPASS_DIA{}_Y", stem_num), json!(round3(out_dia[1])));
-        params_map.insert(format!("COMPASS_DIA{}_Z", stem_num), json!(round3(out_dia[2])));
-
-        params_map.insert(format!("COMPASS_ODI{}_X", stem_num), json!(round3(out_odi[0])));
-        params_map.insert(format!("COMPASS_ODI{}_Y", stem_num), json!(round3(out_odi[1])));
-        params_map.insert(format!("COMPASS_ODI{}_Z", stem_num), json!(round3(out_odi[2])));
+    // A kind that leaves the iron matrix or the scale alone was fitted without the ones in use: it takes them back to none.
+    let had_iron = logged_iron_inv.is_some() && (logged_params.dia != [1.0; 3] || logged_params.odi != [0.0; 3]);
+    let had_scale = logged_params.scale != 1.0;
+    for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
+        params_map.insert(format!("COMPASS_OFS{stem_num}_{axis}"), json!(round2(cal.ofs[k])));
+        if fit_kind == "iron" || had_iron {
+            params_map.insert(format!("COMPASS_DIA{stem_num}_{axis}"), json!(round3(cal.dia[k])));
+            params_map.insert(format!("COMPASS_ODI{stem_num}_{axis}"), json!(round3(cal.odi[k])));
+        }
+        if asked_source.is_some() {
+            params_map.insert(format!("COMPASS_MOT{stem_num}_{axis}"), json!(round2(cal.mot[k])));
+        }
     }
-
-    if fit_mode == "iron" || fit_mode == "scale" {
-        params_map.insert(format!("COMPASS_SCALE{}", stem_num), json!(round3(out_scale)));
+    if fit_kind != "offsets" || had_scale {
+        params_map.insert(format!("COMPASS_SCALE{stem_num}"), json!(round3(cal.scale)));
     }
-
-    if fit_mot {
-        params_map.insert(format!("COMPASS_MOT{}_X", stem_num), json!(round2(out_mot[0])));
-        params_map.insert(format!("COMPASS_MOT{}_Y", stem_num), json!(round2(out_mot[1])));
-        params_map.insert(format!("COMPASS_MOT{}_Z", stem_num), json!(round2(out_mot[2])));
+    if let Some(at) = asked_source {
+        // The switch of the compensation, 1 by throttle and 2 by current: at 0 the firmware ignores the values above.
+        params_map.insert("COMPASS_MOTCT".to_string(), json!(at + 1));
+    } else if parms.get("COMPASS_MOTCT").is_some_and(|kind| *kind != 0.0) {
+        // These offsets were fitted without the compensation the vehicle has now.
+        params_map.insert("COMPASS_MOTCT".to_string(), json!(0));
     }
 
     if effective_orientation != logged_params.orientation {
         params_map.insert(format!("COMPASS_ORIENT{}", stem_num), json!(effective_orientation));
     }
 
-    // The limits ArduPilot's own compass calibration accepts (CompassCalibrator::fit_acceptable_status, fix_radius).
-    let offs_max = parms.get("COMPASS_OFFS_MAX").copied().filter(|v| *v > 0.0).unwrap_or(1800.0);
-    let mut outside: Vec<String> = Vec::new();
-    for (name, value) in &params_map {
-        let Some(v) = value.as_f64() else { continue };
-        let bad = if name.starts_with("COMPASS_OFS") {
-            v.abs() >= offs_max
-        } else if name.starts_with("COMPASS_DIA") {
-            v <= 0.2 || v >= 5.0
-        } else if name.starts_with("COMPASS_ODI") {
-            v.abs() >= 1.0
-        } else if name.starts_with("COMPASS_SCALE") {
-            v != 0.0 && (v - 1.0).abs() > 0.3
-        } else {
-            false
-        };
-        if bad {
-            outside.push(name.clone());
-        }
-    }
+    let outside = cal.outside_limits(&stem_num, offs_max);
     let within_limits = outside.is_empty();
 
     let mut key_intervals = BTreeMap::new();
@@ -1108,62 +999,6 @@ pub fn magfit_bytes(
         }));
     }
 
-    // Chart lines of this compass only, when its samples are told apart by the I field
-    let mag_has_instance = formats.values().any(|fmt| fmt.name == target_msg_name && fmt.labels.iter().any(|l| l == "I"));
-    let mag_line = |field: &str| {
-        let mut line = json!({ "message": target_msg_name.clone(), "field": field, "name": field });
-        if mag_has_instance {
-            line["instance"] = json!(target_instance);
-        }
-        line
-    };
-    let suggested_chart = if max_curr_us > 0 && max_curr > 5.0 {
-        json!({
-            "title": format!("Compass {} Field Under Peak Current ({:.1} A)", compass_idx, max_curr),
-            "start_us": max_curr_us.saturating_sub(4_000_000),
-            "end_us": max_curr_us + 4_000_000,
-            "axes": [
-                {
-                    "label": "mGauss",
-                    "lines": [
-                        mag_line("MagX"),
-                        mag_line("MagY"),
-                        mag_line("MagZ")
-                    ]
-                },
-                {
-                    "label": "Amps",
-                    "lines": [
-                        { "message": "BAT", "field": "Curr", "name": "Current (A)", "instance": 0 }
-                    ]
-                }
-            ]
-        })
-    } else {
-        let chart_end = if last_mag_us > first_mag_us { (first_mag_us + 12_000_000).min(last_mag_us) } else { first_mag_us + 12_000_000 };
-        json!({
-            "title": format!("Compass {} Raw Field & Vehicle Yaw", compass_idx),
-            "start_us": first_mag_us,
-            "end_us": chart_end,
-            "axes": [
-                {
-                    "label": "mGauss",
-                    "lines": [
-                        mag_line("MagX"),
-                        mag_line("MagY"),
-                        mag_line("MagZ")
-                    ]
-                },
-                {
-                    "label": "deg",
-                    "lines": [
-                        { "message": "ATT", "field": "Yaw", "name": "Vehicle Yaw" }
-                    ]
-                }
-            ]
-        })
-    };
-
     json!({
         "ok": true,
         "compass": compass_idx,
@@ -1172,8 +1007,8 @@ pub fn magfit_bytes(
             "start_us": first_mag_us,
             "end_us": last_mag_us
         },
-        "suggested_chart": suggested_chart,
-        "fit_type": fit_mode,
+        "fit_type": fit_kind,
+        "motor_comp": asked_source.map_or("none", |at| MOTOR_SOURCES[at]),
         "samples": n,
         "coordinates": {
             "lat": lat_deg,
@@ -1188,17 +1023,15 @@ pub fn magfit_bytes(
         "params": Value::Object(params_map),
         "within_limits": within_limits,
         "outside_limits": outside,
-        "note": concat!(
-            "orig_error_mgauss is the field residual with the calibration active in the flight. ",
-            "fit_error_mgauss is the residual error with the newly calculated parameters. ",
-            "reduction_pct is the error reduction. ",
-            "coverage_pct is the spherical attitude coverage score (80-bin Fibonacci lattice). ",
-            "orientation states whether the logged COMPASS_ORIENT matches the best-fit rotation. ",
-            "cost_ratio is the second-best rotation's error over the best one's. Below 1.05 the attitudes in the log do not tell them apart: ",
-            "determined is false, matches is null, and the fit and params keep the logged rotation. ",
-            "within_limits is whether params are inside what ArduPilot's own compass calibration accepts: each DIA above 0.2 and below 5, ",
-            "each ODI below 1 in size, each OFS below COMPASS_OFFS_MAX (1800 when the log has none), and SCALE within 30% of 1. ",
-            "outside_limits names the ones that are not; ArduPilot would reject that fit. Low coverage_pct (attitudes seen from few directions) gives such a fit."
+        "fits": fits,
+        "note": note!(
+            "`orig_error_mgauss`: the field error with the calibration active in the flight, fit_error_mgauss with params, reduction_pct the difference.",
+            "`coverage_pct`: how much of the attitude sphere (80 bins) the flight has seen.",
+            "`orientation`: whether the logged COMPASS_ORIENT matches the best-fit rotation. cost_ratio is the second-best rotation's error over the best one's. Below 1.05 the attitudes in the log do not tell them apart: determined is false, matches is null, and the fit and params keep the logged rotation.",
+            "`COMPASS_MOTCT`: turns the motor compensation on for all compasses: 1 by throttle, 2 by battery current, 0 off, and at 0 the COMPASS_MOT values do nothing.",
+            "`within_limits`: whether params are inside what ArduPilot's own compass calibration accepts: each DIA above 0.2 and below 5, each ODI below 1 in size, each OFS below COMPASS_OFFS_MAX (1800 when the log has none), and SCALE within 30% of 1.",
+            "`outside_limits`: the params that are not inside. Low coverage_pct gives such a fit, and so does a field of the motors that a fit without motor_comp has to put into the iron matrix.",
+            "`fits`: the error of each fit_type and motor_comp on the same samples; params are of the asked one only. A motor_comp is missing there when the log has no current or throttle, or one that does not change. Each added value lowers the error a little on any log. A large gain with current or throttle means that the field at the compass follows the motors: an ordinary calibration, made with the motors stopped, does not remove that part.",
         )
     })
 }

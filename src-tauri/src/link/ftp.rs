@@ -208,7 +208,7 @@ impl<'a> Ftp<'a> {
                 Ok(ftp.filter(|payload| payload[2] == self.session))
             }
             Err(mavlink::error::MessageReadError::Io(err))
-                if err.kind() == std::io::ErrorKind::TimedOut || err.kind() == std::io::ErrorKind::WouldBlock =>
+                if crate::udp::no_data_yet(&err) =>
             {
                 Ok(None)
             }

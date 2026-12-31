@@ -316,7 +316,13 @@ fn provider_failure(err: &str) -> &'static str {
         "paused_limit"
     } else if lower.contains("ai budget") {
         "The AI budget for this period is used up."
-    } else if lower.contains("credit balance") || lower.contains("insufficient_quota") || lower.contains("billing") {
+    } else if lower.contains("credit balance")
+        || lower.contains("no credits")
+        || lower.contains("spend limit")
+        || lower.contains("spending limit")
+        || lower.contains("insufficient_quota")
+        || lower.contains("billing")
+    {
         "The provider account has no credit."
     } else if code_of(&lower) == 429 || lower.contains("resource_exhausted") || lower.contains("quota") {
         "quota exceeded"
@@ -887,12 +893,13 @@ fn test_tool(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) ->
         Some(value) => value,
         None => fit_result(name, run_tool_guarded(name, &args, sample, c, tx, &chat, log_id)),
     };
-    // What the model reads: a chart goes without its point arrays.
-    let model_text = tool_text(&result);
+    // What the model reads, as the first result of a turn.
+    let model_text = tool_text(&result, &mut crate::outline::Said::default());
     json!({
         "chat": chat,
         "ms": started.elapsed().as_millis() as u64,
         "model_bytes": model_text.len(),
+        "model_text": model_text,
         "result": result,
     })
 }

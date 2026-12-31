@@ -1,6 +1,6 @@
 # Setup
 
-**Controller → Setup** is the walk-through before the first flight. The steps follow the frame the heartbeat reported. The assistant can open the wizard that matches the vehicle on the link. See [Assistant](assistant.md) for a session that opened flight modes, read the six positions, and changed the switch channel from a card.
+**Controller → Setup** is the walk-through before the first flight or drive. The steps follow the frame the heartbeat reported. The assistant can open the wizard that matches the vehicle on the link. See [Assistant](assistant.md) for a session that opened flight modes, read the six positions, and changed the switch channel from a card.
 
 ## Copter
 
@@ -22,9 +22,18 @@
 4. **Airspeed.** If there is no airspeed sensor, say so here. The usual default expects a sensor that may not be fitted.
 5. **Battery.** The same step as on a copter.
 
+## Rover
+
+1. **Vehicle and drive.** Say what it is (rover, boat or balance bot), how it steers (a steering servo, two sides, or an omni layout), and which output drives what. A sail is on the same step.
+2. **Level, compass and battery.** The same steps as on a copter.
+3. **Motors & outputs.** Wheels or propeller off the ground. ArduPilot arms the vehicle for the length of a motor test, and refuses it until the radio is calibrated. Run each motor and turn the steering, and reverse the output that goes the wrong way. The type of the ESC, the lowest and highest throttle, and the turning radius are on the same step.
+4. **Radio.** The throttle stick is centred: its middle is stop, and its lower half is reverse.
+5. **Driving modes.** The switch channel is `MODE_CH`. A mode that needs a position is marked.
+6. **Failsafe.** One action answers a lost radio and a lost ground station. The battery has its own. The crash check is here too.
+
 ## OSD
 
-**Extras → OSD** sets what the goggles or the monitor draw over the video, on a copter and on a plane. ArduPilot draws this text; ArduLoops only places it.
+**Extras → OSD** sets what the goggles or the monitor draw over the video, on a copter, a plane and a rover. ArduPilot draws this text; ArduLoops only places it.
 
 1. **Display.** Pick the OSD type. For MSP and DisplayPort goggles, also pick the port they are wired to. These settings need a reboot, and the step says so.
 2. **Screens.** There are up to four. ArduPilot lists the elements of a screen only while the screen is on, so the editor offers to turn it on and read them.
@@ -35,6 +44,6 @@ The editor draws example values in its own characters. The goggles show their ow
 
 **General** and **Warnings** hold the shared settings, such as the units and the battery voltage that starts to blink. ArduPilot: [OSD overview](https://ardupilot.org/copter/docs/common-osd-overview.html).
 
-Copter: [First Time Setup](https://ardupilot.org/copter/docs/initial-setup.html). Plane: [First Time Setup](https://ardupilot.org/plane/docs/first-time-setup.html).
+Copter: [First Time Setup](https://ardupilot.org/copter/docs/initial-setup.html). Plane: [First Time Setup](https://ardupilot.org/plane/docs/first-time-setup.html). Rover: [First Drive](https://ardupilot.org/rover/docs/rover-first-drive.html).
 
 **Options → Init**, while the link is up and the vehicle is disarmed, writes the lab stand dump so a blank board can arm. That dump is for the stand. It is the wrong file to take outdoors.

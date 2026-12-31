@@ -2,12 +2,13 @@ import "./OutputSetup.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
-import { COPTER_FUNCTIONS, PLANE_FUNCTIONS } from "../lib/servoFunctionData";
+import { COPTER_FUNCTIONS, PLANE_FUNCTIONS, ROVER_FUNCTIONS } from "../lib/servoFunctionData";
+import type { Vehicle } from "../lib/vehicle";
 import { noteUi, sameParam, send as sendCmd, writeParam } from "../mav/cmd";
 import { getSnapshot } from "../mav/store";
 import { useStorePicked } from "../mav/view";
 import { openAssistant } from "../lib/assistantAsk";
-import { PARAM_ASK } from "../i18n/starters";
+import { paramAsk } from "../i18n/starters";
 import { setViewFocus, useViewDraft } from "../lib/setupView";
 
 export const OUTPUTS = 16;
@@ -189,7 +190,7 @@ export function FieldAsk({ name }: { name: string }) {
       onClick={(ev) => {
         ev.preventDefault();
         setViewFocus(name);
-        openAssistant(PARAM_ASK.map((q) => { const text = t(q.text, { name }); return { label: text, text, id: q.text }; }));
+        openAssistant(paramAsk(getSnapshot().frame).map((q) => { const text = t(q.text, { name }); return { label: text, text, id: q.text }; }));
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8c.35 3.1 1.55 5.2 3.7 7.35 2.15 2.15 4.25 3.35 7.35 3.7-3.1.35-5.2 1.55-7.35 3.7-2.15 2.15-3.35 4.25-3.7 7.35-.35-3.1-1.55-5.2-3.7-7.35-2.15-2.15-4.25-3.35-7.35-3.7 3.1-.35 5.2-1.55 7.35-3.7 2.15-2.15 3.35-4.25 3.7-7.35Z" /></svg>
@@ -218,7 +219,7 @@ export function NumField({ draft, name, label, unit, width = 74, scale = 1, step
             if (e.target.value !== "" && Number.isFinite(n)) draft.set(name, +(n * scale).toFixed(6));
           }}
         />
-        {unit ? <i>{unit}</i> : null}
+        {unit ? <i>{t(unit)}</i> : null}
       </span>
     </label>
   );
@@ -292,7 +293,7 @@ export function swapOutputs(draft: Draft, from: number, to: number): void {
 }
 
 /** Picks the output a function sits on; the list names what each other output carries now. */
-export function OutputPicker({ vehicle, draft, out, label }: { vehicle: "copter" | "plane"; draft: Draft; out: number; label: string }) {
+export function OutputPicker({ vehicle, draft, out, label }: { vehicle: Vehicle; draft: Draft; out: number; label: string }) {
   const t = useT();
   return (
     <select className="ops-pick" aria-label={label} title={t("Move to another output. The two outputs swap function, range and reverse.")} value={out} onChange={(e) => swapOutputs(draft, out, Number(e.target.value))}>
@@ -305,11 +306,13 @@ export function OutputPicker({ vehicle, draft, out, label }: { vehicle: "copter"
   );
 }
 
-export function functionList(vehicle: "copter" | "plane"): [number, string][] {
-  return vehicle === "plane" ? PLANE_FUNCTIONS : COPTER_FUNCTIONS;
+const FUNCTIONS: Record<Vehicle, [number, string][]> = { copter: COPTER_FUNCTIONS, plane: PLANE_FUNCTIONS, rover: ROVER_FUNCTIONS };
+
+export function functionList(vehicle: Vehicle): [number, string][] {
+  return FUNCTIONS[vehicle];
 }
 
-export function functionName(vehicle: "copter" | "plane", fn: number): string {
+export function functionName(vehicle: Vehicle, fn: number): string {
   return functionList(vehicle).find(([v]) => v === fn)?.[1] ?? `Function ${fn}`;
 }
 
@@ -325,7 +328,7 @@ export function OutputsTable({
   kind,
   locked,
 }: {
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   draft: Draft;
   live: (number | null)[];
   kind: (out: number, fn: number) => "skip" | "locked" | "row";

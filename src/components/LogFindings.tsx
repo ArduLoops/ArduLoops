@@ -2,7 +2,7 @@ import "./LogFindings.css";
 import { useEffect, useState } from "react";
 import { useT } from "../i18n/i18n";
 import { openAssistant } from "../lib/assistantAsk";
-import { LOG_PRESETS, type LogPreset } from "../i18n/starters";
+import { LOG_PRESETS, ROVER_LOG_PRESETS, type LogPreset } from "../i18n/starters";
 import FINDING_TEXTS from "../lib/findingTexts.json";
 import { WHY, type AxisResponse } from "../lib/flightScore";
 import { APP_HTTP } from "../mav/link";
@@ -84,16 +84,18 @@ function presetOrder(flags: Flag[], findings: Finding[], changed?: number): LogP
 /**
  * Opens the assistant with the log attached and the log presets as one-tap questions; nothing is sent.
  * The backend puts every tool call, its numbers and the findings in the assistant's context
- * (log_tool_results) while the log is attached, so the prompts carry the intent, not the data.
+ * (log_tool_results) while the log is attached, so the prompts carry the intent, not the data. `drive`: a log of a rover.
  */
-export function askAboutLog(id: string, t: Tr, flags: Flag[] = [], found?: Findings | null, changed?: number): void {
-  const starters = presetOrder(flags, found?.findings ?? [], changed).map((key) => ({ label: t(LOG_PRESETS[key].label), text: t(LOG_PRESETS[key].text), id: LOG_PRESETS[key].label }));
+export function askAboutLog(id: string, t: Tr, flags: Flag[] = [], found?: Findings | null, changed?: number, drive = false): void {
+  const phrases = drive ? ROVER_LOG_PRESETS : LOG_PRESETS;
+  const starters = presetOrder(flags, found?.findings ?? [], changed).map((key) => ({ label: t(phrases[key].label), text: t(phrases[key].text), id: phrases[key].label }));
   openAssistant(starters, id);
 }
 
-/** Opens the assistant with the log attached and the question about the flight before it in the composer, not sent. */
-export function askToCompare(id: string, t: Tr): void {
-  openAssistant([], id, t(LOG_PRESETS.compare.text), LOG_PRESETS.compare.label);
+/** Opens the assistant with the log attached and the question about the flight or drive before it in the composer, not sent. */
+export function askToCompare(id: string, t: Tr, drive = false): void {
+  const { label, text } = (drive ? ROVER_LOG_PRESETS : LOG_PRESETS).compare;
+  openAssistant([], id, t(text), label);
 }
 
 type CallDetail = { tool: string; args: ToolArgs & { file?: string }; result: Record<string, any> };
@@ -105,6 +107,8 @@ function noResult(error: string | undefined, t: Tr): string {
   if (/^(The log has no gyro batch|No gyro vibration data)/.test(error)) return t("the log has no gyro records for it");
   if (error.startsWith("The log holds the gyro after the filters only")) return t("the log has the gyro only after the filters");
   if (error.startsWith("The log has no MAG")) return t("the log has no compass records");
+  if (/^too few samples.*MANUAL and HOLD/.test(error)) return t("the loop hardly ran: it does not run in MANUAL or HOLD, or while the vehicle stands");
+  if (error.startsWith("A rover wrote this log.")) return t("a rover's motors do not hold it up, so there is no thrust balance to measure");
   if (/^(No gyro records in flight|Insufficient armed in-flight|too few samples|no unbroken stretch)/.test(error)) return t("too few records in flight for it");
   if (error.startsWith("No GPS or origin")) return t("the log has no GPS position");
   if (error.startsWith("Singular matrix")) return t("too few turns to calibrate the compass by");
@@ -163,7 +167,7 @@ function callNumbers(call: CallDetail, t: Tr): string {
 }
 
 /** What the findings window shows: the stored log, its scan flags and the findings. Also the payload of its detached window. */
-export type FindingsData = { id: string; name: string; flags: Flag[]; findings: Findings | null; pending: boolean; changed?: number };
+export type FindingsData = { id: string; name: string; flags: Flag[]; findings: Findings | null; pending: boolean; changed?: number; drive?: boolean };
 
 /** One log's flags and findings, with the numbers of each tool call, and the way to the assistant. */
 export function FindingsWindow({ data, onClose, detached = false }: { data: FindingsData; onClose: () => void; detached?: boolean }) {
@@ -233,7 +237,7 @@ export function FindingsWindow({ data, onClose, detached = false }: { data: Find
         ) : error ? <p className="log-dim">{t(error)}</p> : null}
       </div>
       <footer className="log-fd-foot">
-        <button type="button" className="log-act ai" onClick={() => askAboutLog(data.id, t, data.flags, data.findings, data.changed)}>✦ {t("Analyze with the assistant")}</button>
+        <button type="button" className="log-act ai" onClick={() => askAboutLog(data.id, t, data.flags, data.findings, data.changed, data.drive)}>✦ {t("Analyze with the assistant")}</button>
       </footer>
     </FloatWindow>
   );

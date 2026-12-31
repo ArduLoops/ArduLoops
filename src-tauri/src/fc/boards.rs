@@ -115,6 +115,7 @@ fn trim_manifest(bytes: &[u8]) -> Result<Vec<Image>, String> {
         let vehicle = match r.vehicletype.as_str() {
             "Copter" if r.mav_type != "HELICOPTER" => "copter",
             "Plane" => "plane",
+            "Rover" => "rover",
             _ => continue,
         };
         // Only this image carries the bootloader, so only it can go on a board that has none.
@@ -138,12 +139,17 @@ fn trim_manifest(bytes: &[u8]) -> Result<Vec<Image>, String> {
     Ok(out)
 }
 
+/// How many vehicle types the saved list keeps; a copy with another count is read again.
+const VEHICLES: u64 = 3;
+
 /// The official images that carry a bootloader. Read once a day; an older copy serves when offline.
 pub fn images() -> Result<Vec<Image>, String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = root().join("fc").join("images.json");
     let saved = load(&path).ok();
+    // A copy an older version of the app saved has no rover images.
+    let saved = saved.filter(|v| v["vehicles"].as_u64() == Some(VEHICLES));
     let read = |v: &Value| serde_json::from_value::<Vec<Image>>(v["images"].clone()).map_err(|e| e.to_string());
     if let Some(v) = saved.as_ref().filter(|v| now() - v["saved_at"].as_f64().unwrap_or(0.) < MANIFEST_AGE_S) {
         if let Ok(list) = read(v) {
@@ -162,7 +168,7 @@ pub fn images() -> Result<Vec<Image>, String> {
     });
     match (fresh, saved) {
         (Ok(list), _) => {
-            save(&path, &json!({ "saved_at": now(), "images": list }))?;
+            save(&path, &json!({ "saved_at": now(), "vehicles": VEHICLES, "images": list }))?;
             Ok(list)
         }
         (Err(_), Some(v)) => read(&v),
@@ -170,7 +176,7 @@ pub fn images() -> Result<Vec<Image>, String> {
     }
 }
 
-/// `4.7.3`, `stable`, `beta` or `dev`; stable when empty.
+/// `4.7.3`, a series such as `4.7` for its newest release, `stable`, `beta` or `dev`; stable when empty.
 pub fn pick<'a>(images: &'a [Image], board: &str, vehicle: &str, version: &str) -> Result<&'a Image, String> {
     let rows: Vec<&Image> = images.iter().filter(|i| i.board == board && i.vehicle == vehicle).collect();
     need(!rows.is_empty(), format!("ArduPilot publishes no {vehicle} image with a bootloader for {board}"))?;
@@ -178,6 +184,12 @@ pub fn pick<'a>(images: &'a [Image], board: &str, vehicle: &str, version: &str) 
     rows.iter()
         .find(|i| i.kind == want)
         .or_else(|| rows.iter().find(|i| i.version == want))
+        .or_else(|| {
+            let number = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+            rows.iter()
+                .filter(|i| i.version.strip_prefix(want).is_some_and(|rest| rest.starts_with('.')))
+                .max_by_key(|i| (i.kind == "stable" || i.kind == "release", number(&i.version)))
+        })
         .copied()
         .ok_or_else(|| {
             let have: BTreeSet<&str> = rows.iter().map(|i| i.version.as_str()).collect();
@@ -266,13 +278,17 @@ pub fn list(a: &Value) -> Result<Value, String> {
             "gyros": b.imus.iter().map(|i| &i.chip).collect::<BTreeSet<_>>(), "barometers": b.baros,
             "outputs": b.outputs.len(), "serial_ports": b.uarts.len(), "osd": b.pins.contains_key("osd"),
             "log_storage": if b.pins.contains_key("flash") { "flash" } else if b.pins.contains_key("sdcard") { "sd" } else { "see detail" },
-            "copter": latest(rows, &b.board, "copter"), "plane": latest(rows, &b.board, "plane"),
+            "copter": latest(rows, &b.board, "copter"), "plane": latest(rows, &b.board, "plane"), "rover": latest(rows, &b.board, "rover"),
         })
     }).collect();
-    Ok(json!({
-        "total": total, "offset": offset, "boards": boards, "images_error": problem,
-        "note": format!("The wiring is from the ArduPilot source at {}; `detail` reads it at a chosen version. `copter` and `plane` are the newest official images that carry a bootloader, null when there is none. Several `gyros` are the variants the firmware looks for at start.", catalog().revision),
-    }))
+    let mut out = json!({
+        "total": total, "offset": offset, "boards": boards,
+        "note": format!("The wiring is from the ArduPilot source at {}; `detail` reads it at a chosen version.\n`copter`, `plane`, `rover`: the newest official images that carry a bootloader, null when there is none.\n`gyros`: several are the variants the firmware looks for at start.", catalog().revision),
+    });
+    if let Some(problem) = problem {
+        out["images_error"] = json!(problem);
+    }
+    Ok(out)
 }
 
 pub fn detail(a: &Value) -> Result<Value, String> {
@@ -281,7 +297,12 @@ pub fn detail(a: &Value) -> Result<Value, String> {
     let vehicle = a["vehicle"].as_str().unwrap_or("copter");
     let version = a["version"].as_str().unwrap_or("").trim();
     let images = images().unwrap_or_default();
-    let image = pick(&images, &board, vehicle, version).ok();
+    let picked = pick(&images, &board, vehicle, version);
+    // A release number is no name of a branch: with no image for it there is nothing to read.
+    if let (Err(e), true, false) = (&picked, version.starts_with(|c: char| c.is_ascii_digit()), images.is_empty()) {
+        return Err(e.clone());
+    }
+    let image = picked.ok();
     let rev = match image {
         Some(i) => i.git.clone(),
         None if version.is_empty() || version == "dev" => "master".into(),
@@ -304,10 +325,17 @@ pub fn detail(a: &Value) -> Result<Value, String> {
     Ok(json!({
         "board": board, "vehicle": vehicle, "version": image.map(|i| &i.version), "kind": image.map(|i| &i.kind), "source_revision": rev,
         "name": image.map(|i| &i.brand), "maker": image.map(|i| &i.maker),
-        "wiring": at.hw, "serial_ports": serial, "features_off": off,
+        "wiring": at.hw, "serial_ports": serial, "battery_inputs": hw::batteries(&at.lines), "features_off": off,
         "first_flash_image": image.map(|i| &i.url), "versions": versions,
         "hwdef": format!("{HWDEF}/{board}/hwdef.dat"),
-        "note": "`wiring.outputs` are the output pins in order, output 1 first, and `bidir` the outputs that can read RPM over DShot. `uarts` are TX/RX, `spi` SCK/MISO/MOSI. `features_off` is what the board definition itself leaves out of the build at this version; the build also drops features by flash size, which the custom build catalog lists. `first_flash_image` null means that version has no official image with a bootloader.",
+        "note": crate::outline::note!(
+            "`outputs`: the output pins in order, output 1 first, and bidir the outputs that can read RPM over DShot.",
+            "`uarts`: TX/RX; spi is SCK/MISO/MOSI.",
+            "`battery_inputs`: the analog battery inputs the board definition sets defaults for, one set of parameters each; a second set is a second input of the board, or of the power module sold with it, with its own divider. The first battery monitor can read either: its pin and multiplier are BATT_VOLT_PIN and BATT_VOLT_MULT.",
+            "`reads_up_to_v`: the battery voltage at which the pin of that input is at the top of its range, by the divider the board definition gives. Above it the reading stands still at that figure, and a larger multiplier only makes the figure wrong; a higher battery is measured on an input that reads up to more. Which voltage the pad and the regulator of the board withstand is in the maker's documentation.",
+            "`features_off`: what the board definition itself leaves out of the build at this version; the build also drops features by flash size, which the custom build catalog lists.",
+            "`first_flash_image` null: that version has no official image with a bootloader.",
+        ),
     }))
 }
 
@@ -379,16 +407,21 @@ mod tests {
     fn only_images_with_a_bootloader_are_kept() {
         let raw = br#"{"firmware":[
           {"vehicletype":"Copter","platform":"X","mav-type":"QUADROTOR","mav-firmware-version-type":"OFFICIAL","mav-firmware-version":"4.7.3","url":"https://f/arducopter_with_bl.hex","git-sha":"ab"},
+          {"vehicletype":"Rover","platform":"X","mav-type":"GROUND_ROVER","mav-firmware-version-type":"OFFICIAL","mav-firmware-version":"4.7.3","url":"https://f/ardurover_with_bl.hex","git-sha":"ab"},
           {"vehicletype":"Copter","platform":"X","mav-type":"HELICOPTER","mav-firmware-version-type":"OFFICIAL","mav-firmware-version":"4.7.3","url":"https://f/heli_with_bl.hex"},
           {"vehicletype":"Copter","platform":"X","mav-type":"QUADROTOR","mav-firmware-version-type":"OFFICIAL","mav-firmware-version":"4.7.3","url":"https://f/arducopter.apj","brand_name":"X one","manufacturer":"Y"},
           {"vehicletype":"Copter","platform":"X","mav-type":"QUADROTOR","mav-firmware-version-type":"STABLE-4.6.0","mav-firmware-version":"4.6.0","url":"https://f/4.6/arducopter_with_bl.hex"}]}"#;
         let list = trim_manifest(raw).unwrap();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0].brand, "X one");
         assert_eq!(pick(&list, "X", "copter", "").unwrap().version, "4.7.3");
         assert_eq!(pick(&list, "X", "copter", "4.6.0").unwrap().kind, "release");
         assert!(pick(&list, "X", "copter", "4.5.0").unwrap_err().contains("4.6.0"));
+        assert_eq!(pick(&list, "X", "copter", "4.7").unwrap().version, "4.7.3");
+        assert_eq!(pick(&list, "X", "copter", "4.6").unwrap().version, "4.6.0");
+        assert!(pick(&list, "X", "copter", "4").is_ok() && pick(&list, "X", "copter", "4.").is_err());
         assert!(pick(&list, "X", "plane", "").is_err());
+        assert_eq!(pick(&list, "X", "rover", "").unwrap().url, "https://f/ardurover_with_bl.hex");
     }
 
     #[test]

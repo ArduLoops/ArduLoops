@@ -26,6 +26,13 @@ export const ukSitl: Record<string, string> = {
   "Reverse thrust": "Реверс тяги",
   "Ground steering": "Кермування на землі",
 
+  // Rover and boat physics; the drives of a rover are in uk_rover.ts
+  "Vectored thrust": "Векторна тяга",
+  "Motorboat": "Моторний човен",
+  "Motorboat, two motors": "Моторний човен, два мотори",
+  "Sailboat": "Вітрильник",
+  "Sailboat with a motor": "Вітрильник з мотором",
+
   // Frame fields
   "Mass": "Маса",
   "Motor-to-motor diagonal": "Діагональ між моторами",
@@ -98,7 +105,7 @@ export const ukSitl: Record<string, string> = {
   // SITL rail: Physics section
   "model, options, model file": "модель, опції, файл моделі",
   "-M {model} · {n} parameters on a fresh EEPROM": "-M {model} · {n} параметрів на чистому EEPROM",
-  "{n} motors": "{n} моторів",
+  "{n} motors": "моторів: {n}",
   "Plane options": "Опції літака",
   "Import": "Імпорт",
   "Load a JSON model file": "Завантажити JSON-файл моделі",

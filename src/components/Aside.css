@@ -67,6 +67,15 @@
   .sticks.axis-d .stick.thr .cross::before { background: var(--cyan); }
   .sticks.axis-d .stick.thr .tag.n,
   .sticks.axis-d .stick.thr .tag.s { color: var(--cyan); }
+  .sticks.one { grid-template-columns: minmax(0, 62%); justify-content: center; }
+  /* Whole words here, longer than "Roll+": they cover the line they stand on. */
+  .sticks.drive .tag.w, .sticks.drive .tag.e { padding: 0 3px; background: var(--sunk); }
+  .sticks.drive.axis-yaw .stick:not(.thr) .cross::after { background: var(--cyan); }
+  .sticks.drive.axis-yaw .stick:not(.thr) .tag.w,
+  .sticks.drive.axis-yaw .stick:not(.thr) .tag.e { color: var(--cyan); }
+  .sticks.drive.axis-spd .stick:not(.thr) .cross::before { background: var(--cyan); }
+  .sticks.drive.axis-spd .stick:not(.thr) .tag.n,
+  .sticks.drive.axis-spd .stick:not(.thr) .tag.s { color: var(--cyan); }
   /* Base button states (styles/buttons.css) are in a lower layer now; these keep the ones that used to win here. */
   button:where(.arm-sw.on):disabled:hover { background: var(--btn); }
   .tune-empty { flex: none; margin: 4px 0 8px; font-size: 12px; color: var(--dim); }

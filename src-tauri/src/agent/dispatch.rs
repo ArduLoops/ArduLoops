@@ -95,13 +95,23 @@ fn saved_set_note(sample: &Sample, out: &mut Value) {
     out["note"] = json!("No vehicle is on the link. These are the saved parameters of the board open on screen, as they were when the set was saved, not its values now; `source` cached marks each.");
 }
 
+/// The switch that keeps a parameter out of the vehicle's list, with its value there: the first one in front of the
+/// parameter that is off, or that the vehicle does not list either.
+fn switch_in_front(book: &ParamBook, name: &str) -> Option<(String, Option<f64>)> {
+    let mut switches: Vec<(String, Option<f64>)> = crate::research::switches_of(&book.frame, name)
+        .into_iter()
+        .map(|s| (s.name.clone(), book.values.get(&s.name).map(|seen| seen.value)))
+        .collect();
+    let off = switches.iter().position(|(_, value)| value.is_none_or(|v| v == 0.0));
+    off.map(|at| switches.swap_remove(at)).or_else(|| switches.pop())
+}
+
 fn param_rows(book: &ParamBook, names: &[String]) -> Value {
     let params: Vec<_> = names.iter().map(|pname| match book.values.get(pname) {
         Some(seen) => {
             let mut row = json!({
                 "name": pname,
                 "value": seen.value,
-                "known": true,
                 "source": if seen.live { "live" } else { "cached" },
             });
             if let Some(default) = seen.default {
@@ -109,7 +119,14 @@ fn param_rows(book: &ParamBook, names: &[String]) -> Value {
             }
             row
         }
-        None => json!({ "name": pname, "known": false, "note": "This spelling is not in the live link or the saved set." }),
+        None => {
+            let mut row = json!({ "name": pname, "known": false });
+            if let Some((switch, value)) = switch_in_front(book, pname) {
+                row["group_switch"] = json!(switch);
+                row["switch_value"] = json!(value);
+            }
+            row
+        }
     }).collect();
     json!({
         "linked": book.linked,
@@ -117,7 +134,12 @@ fn param_rows(book: &ParamBook, names: &[String]) -> Value {
         "frame": book.frame,
         "board": book.board_name,
         "params": params,
-        "note": "`known: false` means that spelling is not on this vehicle. `source: live` is the link. `source: cached` is the last saved set. `default` is what this firmware on this board holds before anyone changes it, read from the vehicle; a value that differs from it is a setting someone made. A row without it came from a vehicle that does not report defaults.",
+        "note": note!(
+            "`source`: live is the link; cached is the last saved set.",
+            "`default`: what this firmware on this board holds before anyone changes it, read from the vehicle; a value that differs from it is a setting someone made. A row without it came from a vehicle that does not report defaults.",
+            "`known`: false means that spelling is not on this vehicle: neither on the link nor in the saved set. With a `group_switch` in its row the firmware has the parameter, and the row says what keeps it out of the list.",
+            "`group_switch`, `switch_value`: the parameter that turns on the group the name is in, and its value on this vehicle. At 0 the group is off and its names are left out of the list until the switch is set. At another value the switch selects a driver, and this name belongs to another driver of the group or appears after a reboot. With no value the vehicle does not list the switch either: this firmware build is without the feature.",
+        ),
     })
 }
 
@@ -153,6 +175,7 @@ fn mav_cmd_name(id: u16) -> &'static str {
         183 => "Set servo",
         184 => "Repeat servo",
         192 => "Reposition",
+        194 => "Set reverse",
         195 => "Set ROI",
         203 => "Camera control",
         205 => "Mount control",
@@ -162,6 +185,7 @@ fn mav_cmd_name(id: u16) -> &'static str {
         210 => "Inverted flight",
         211 => "Gripper",
         212 => "Autotune enable",
+        213 => "Set heading and speed",
         214 => "Camera trigger distance",
         241 => "Preflight calibration",
         246 => "Reboot/shutdown",
@@ -201,6 +225,7 @@ fn resolve_mav_cmd(name: &str) -> Option<(u16, &'static str)> {
         "DO_SET_SERVO" | "SET_SERVO" => Some((183, "Set servo")),
         "DO_REPEAT_SERVO" => Some((184, "Repeat servo")),
         "DO_REPOSITION" | "REPOSITION" => Some((192, "Reposition")),
+        "DO_SET_REVERSE" | "SET_REVERSE" => Some((194, "Set reverse")),
         "DO_SET_ROI" => Some((195, "Set ROI")),
         "DO_DIGICAM_CONTROL" => Some((203, "Camera control")),
         "DO_MOUNT_CONTROL" => Some((205, "Mount control")),
@@ -221,7 +246,17 @@ fn resolve_mav_cmd(name: &str) -> Option<(u16, &'static str)> {
     }
 }
 
-fn parse_mav_cmd_spec(val: &Value) -> Result<MavCmdSpec, String> {
+/// Commands that carry a place, with the frame of their altitude: 0 above sea level, 3 above home.
+/// They go as COMMAND_INT: ArduPilot refuses a DO_REPOSITION sent as COMMAND_LONG.
+fn place_frame(cmd: u16) -> Option<u8> {
+    match cmd {
+        179 => Some(0),
+        192 | 195 | 201 => Some(3),
+        _ => None,
+    }
+}
+
+fn parse_mav_cmd_spec(val: &Value, frame: &str) -> Result<MavCmdSpec, String> {
     let cmd_str = match val.get("command") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
@@ -234,9 +269,9 @@ fn parse_mav_cmd_spec(val: &Value) -> Result<MavCmdSpec, String> {
     let mut p1 = p.get("param1").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     let mut p2 = p.get("param2").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     let p3 = p.get("param3").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-    let mut p4 = p.get("param4").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-    let mut p5 = p.get("param5").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-    let mut p6 = p.get("param6").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let p4 = p.get("param4").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let p5 = p.get("param5").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let p6 = p.get("param6").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
     let mut p7 = p.get("param7").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
 
     if cmd_id == 22 {
@@ -264,21 +299,46 @@ fn parse_mav_cmd_spec(val: &Value) -> Result<MavCmdSpec, String> {
         if let Some(on) = p.get("on").and_then(|v| v.as_bool()) {
             p2 = if on { 1.0 } else { 0.0 };
         }
+    } else if cmd_id == 194 {
+        // Without a direction it would be 0: forwards.
+        match (p.get("on").and_then(|v| v.as_bool()), p.get("param1").is_some_and(Value::is_number)) {
+            (Some(on), _) => p1 = if on { 1.0 } else { 0.0 },
+            (None, true) => {}
+            (None, false) => return Err("DO_SET_REVERSE needs `on`: true drives in reverse, false forwards".into()),
+        }
     } else if cmd_id == 192 {
+        // param1 is the ground speed, param2 the flags: 1 lets the vehicle change to GUIDED for it.
         if let Some(spd) = p.get("speed_mps").and_then(|v| v.as_f64()) {
-            p2 = spd as f32;
+            p1 = spd as f32;
         }
-        if let Some(yaw) = p.get("yaw_deg").and_then(|v| v.as_f64()) {
-            p4 = yaw as f32;
+        if p.get("param2").is_none() {
+            p2 = 1.0;
         }
-        if let Some(lat) = p.get("lat").and_then(|v| v.as_f64()) {
-            p5 = lat as f32;
-        }
-        if let Some(lon) = p.get("lon").and_then(|v| v.as_f64()) {
-            p6 = lon as f32;
-        }
+    }
+    let place = |word: &str, raw: &str| p.get(word).or_else(|| p.get(raw)).and_then(|v| v.as_f64());
+    let (lat, lon) = (place("lat", "param5"), place("lon", "param6"));
+    if place_frame(cmd_id).is_some() {
         if let Some(alt) = p.get("alt_m").or_else(|| p.get("alt")).and_then(|v| v.as_f64()) {
             p7 = alt as f32;
+        }
+    }
+    // Home without an altitude would go to sea level.
+    if cmd_id == 179 && (lat.is_some() || lon.is_some()) && !["alt_m", "alt", "param7"].iter().any(|key| p.get(key).is_some_and(Value::is_number)) {
+        return Err("DO_SET_HOME at a place needs `alt_m`, in metres above sea level".into());
+    }
+    if cmd_id == 192 {
+        if lat.is_none() || lon.is_none() {
+            return Err("DO_REPOSITION needs `lat` and `lon`, in degrees".into());
+        }
+        if ["yaw_deg", "yaw"].iter().any(|key| p.get(key).is_some()) {
+            return Err("DO_REPOSITION takes no heading: the vehicle turns to the place itself".into());
+        }
+        if frame != "rover" && ["speed_mps", "speed"].iter().any(|key| p.get(key).is_some()) {
+            return Err("Only a rover takes a speed with DO_REPOSITION. DO_CHANGE_SPEED sets it for the others".into());
+        }
+        // Without an altitude it would be 0: down to the height of home.
+        if frame != "rover" && !["alt_m", "alt", "param7"].iter().any(|key| p.get(key).is_some_and(Value::is_number)) {
+            return Err("DO_REPOSITION needs `alt_m`, in metres above home".into());
         }
     }
 
@@ -292,6 +352,8 @@ fn parse_mav_cmd_spec(val: &Value) -> Result<MavCmdSpec, String> {
         format!("Set servo {p1} = {p2}")
     } else if cmd_id == 178 && p2 > 0.0 {
         format!("Change speed ({p2} m/s)")
+    } else if cmd_id == 194 {
+        if p1 == 1.0 { "Drive in reverse".to_string() } else { "Drive forwards".to_string() }
     } else if cmd_id == 176 {
         format!("Set mode (custom={p2})")
     } else {
@@ -300,17 +362,31 @@ fn parse_mav_cmd_spec(val: &Value) -> Result<MavCmdSpec, String> {
 
     let reason = val.get("reason").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
 
-    let payload = json!({
-        "op": "command_long",
-        "command": cmd_id,
-        "param1": p1,
-        "param2": p2,
-        "param3": p3,
-        "param4": p4,
-        "param5": p5,
-        "param6": p6,
-        "param7": p7,
-    });
+    let payload = match place_frame(cmd_id) {
+        Some(frame) => json!({
+            "op": "command_int",
+            "command": cmd_id,
+            "frame": frame,
+            "param1": p1,
+            "param2": p2,
+            "param3": p3,
+            "param4": p4,
+            "lat": lat.unwrap_or(0.0),
+            "lon": lon.unwrap_or(0.0),
+            "alt": p7,
+        }),
+        None => json!({
+            "op": "command_long",
+            "command": cmd_id,
+            "param1": p1,
+            "param2": p2,
+            "param3": p3,
+            "param4": p4,
+            "param5": p5,
+            "param6": p6,
+            "param7": p7,
+        }),
+    };
 
     Ok(MavCmdSpec {
         command_id: cmd_id,
@@ -337,7 +413,7 @@ fn mav_command_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -
 
     let mut parsed = Vec::new();
     for raw in &raw_cmds {
-        match parse_mav_cmd_spec(raw) {
+        match parse_mav_cmd_spec(raw, &sample.frame) {
             Ok(spec) => parsed.push(spec),
             Err(err) => return json!({ "ok": false, "error": err }),
         }
@@ -361,26 +437,22 @@ fn mav_command_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -
 
         audit(c, &format!("mav_cmd {}", spec.title), &spec.reason, "requested", actor);
         let before = state_texts(&bridge_get("/state", 2));
-        let res = bridge_post("/cmd", &spec.payload, 15);
-        if action_failed(&res) {
-            results.push(json!({
-                "command": spec.title,
-                "status": "failed",
-                "error": error_text(&res)
-            }));
+        let res = bridge_post("/command", &spec.payload, 15);
+        let refused = action_failed(&res);
+        // The vehicle's reason, or what the command started, comes as a status text beside the answer.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let texts = new_lines(&before, &state_texts(&bridge_get("/state", 2)), 3);
+        let mut res_item = json!({ "command": spec.title, "id": spec.command_id, "ack": res["ack"] });
+        if !texts.is_empty() {
+            res_item["status_text"] = json!(texts);
+        }
+        if refused {
+            res_item["status"] = json!("failed");
+            res_item["error"] = json!(error_text(&res));
+            results.push(res_item);
             break;
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let cur = bridge_get("/state", 2);
-            let mut res_item = json!({
-                "command": spec.title,
-                "status": "applied",
-                "id": spec.command_id
-            });
-            let texts = new_lines(&before, &state_texts(&cur), 3);
-            if !texts.is_empty() {
-                res_item["status_text"] = json!(texts);
-            }
+            res_item["status"] = json!(if res["ack"].is_null() { "sent" } else { "applied" });
             record_applied_change(
                 c,
                 chat,
@@ -726,6 +798,12 @@ pub(crate) fn library_brief(mut value: Value) -> Value {
             other_boards = before - rows.len();
         }
         rows.iter_mut().for_each(&mut trim);
+        // The features of an image are read when it runs (`running`); a list of 300 names per file is not.
+        for row in rows.iter_mut() {
+            if let Some(Value::Array(features)) = row.as_object_mut().and_then(|row| row.remove("features")) {
+                row["feature_count"] = json!(features.len());
+            }
+        }
         if linked {
             rows.iter_mut().filter_map(Value::as_object_mut).for_each(|row| {
                 row.remove("compatible");
@@ -775,8 +853,10 @@ pub(crate) fn list_logs_brief(mut listed: Value, args: &Value) -> Value {
     let count = matched.len();
     let logs: Vec<Value> = matched.into_iter().take(limit).map(|row| {
         let mut item = serde_json::Map::new();
-        for key in ["id", "bytes", "saved_at", "flight_utc", "armed_s", "params_changed", "board", "original_name", "note"] {
-            if !row[key].is_null() {
+        // A file loaded from this computer has its own name in the id already.
+        let named = row["original_name"].as_str().is_some_and(|name| row["id"].as_str().is_some_and(|id| id.ends_with(&format!("_{name}"))));
+        for key in ["id", "bytes", "saved_at", "flight_utc", "armed_s", "params_changed", "flight_before", "board", "original_name", "note"] {
+            if !row[key].is_null() && !(named && key == "original_name") {
                 item.insert(key.into(), row[key].clone());
             }
         }
@@ -786,18 +866,17 @@ pub(crate) fn list_logs_brief(mut listed: Value, args: &Value) -> Value {
         }
         Value::Object(item)
     }).collect();
-    let mut note = String::from(concat!(
-        "These files are on this computer, newest download first; `count` match and the first `limit` are listed. ",
-        "An id is {vehicle}/{sha256_16}_{flight stamp}_{onboard_id}.bin: the vehicle's boot uid (or imported), the hash of the contents, ",
-        "the flight time in UTC, and the number the vehicle gave it. ",
-        "`flight_utc` is the first GPS time in the file and `board` the board in its startup line; they are left out when the file has none. ",
-        "`armed_s` is how long the vehicle was armed; 0 is a log of the bench. It is left out when the log does not show its arming, or the app has not read that log yet. ",
-        "`params_changed` counts the parameters that differ from the log before it of the same vehicle, a bench log included; it is left out when there is none before it. ",
-        "`note` is what the user wrote about that flight. ",
-        "This is not the on-board list; that is vehicle_logs.",
+    let mut note = String::from(note!(
+        "These files are on this computer, newest download first; `count` match and the first `limit` are listed. This is not the on-board list; that is vehicle_logs.",
+        "An id is {vehicle}/{sha256_16}_{flight stamp}_{onboard_id}.bin: the vehicle's boot uid (or imported), the hash of the contents, the flight time in UTC, and the number the vehicle gave it.",
+        "`flight_utc`: the first GPS time in the file; `board` is the board in its startup line. They are left out when the file has none.",
+        "`armed_s`: how long the vehicle was armed; 0 is a log of the bench. It is left out when the log does not show its arming, or the app has not read that log yet.",
+        "`params_changed`: counts the parameters that differ from the log before it of the same vehicle, a bench log included; it is left out when there is none before it.",
+        "`flight_before`: the id of the flight before it of the same vehicle, by flight time; bench logs and second copies of one flight are passed over. It is left out when there is none before it on this computer, when the app has not read a log between the two yet, and for logs in imported/, which can be of different vehicles.",
+        "`note` is what the user wrote about that flight.",
     ));
     if logs.iter().any(|row| row["source"] == "cloud") {
-        note.push_str(" An id starting with cloud: is only in the account's cloud storage; the first tool that reads it downloads it.");
+        note.push_str("An id starting with cloud: is only in the account's cloud storage; the first tool that reads it downloads it.\n");
     }
     json!({ "count": count, "limit": limit, "logs": logs, "note": note })
 }
@@ -860,15 +939,11 @@ pub(crate) fn vehicle_logs_brief(mut value: Value, limit: usize, sample: &Sample
     obj.insert("logs".into(), json!(shown));
     obj.remove("source");
     insert_vehicle(obj, sample);
-    obj.insert("note".into(), json!(concat!(
-        "These logs are on the vehicle. `logs` are the newest `shown` of `count`; `limit` lists more. ",
-        "`time` is UTC; null means the vehicle sent no clock time. ",
-        "`boot_uid`, `board`, and `frame` are the linked vehicle. ",
-        "`local`, when present, is a file already on this computer with this onboard id and this exact size. ",
-        "`local.id` is the file for the local tools. ",
-        "`local.sha256_16` is the hash of those bytes when the file name carries it. ",
-        "`local.vehicle` is the directory, and `local.flight_stamp` is the time in the file name. ",
-        "A different size is a different recording and has no `local`.",
+    obj.insert("note".into(), json!(note!(
+        "These logs are on the vehicle: the newest `shown` of `count`; `limit` lists more. boot_uid, board, and frame are the linked vehicle.",
+        "`time`: UTC.",
+        "`time` null: the vehicle sent no clock time.",
+        "`local`: a file already on this computer with this onboard id and this exact size. local.id is the file for the local tools, sha256_16 the hash of those bytes when the file name carries it, vehicle the directory, and flight_stamp the time in the file name. A different size is a different recording and has no `local`.",
     )));
     value
 }
@@ -904,6 +979,18 @@ pub(crate) fn alt_reached(start: Option<f64>, alt: f64, want: f64) -> bool {
     }
 }
 
+/// The throttle that holds a rover still: its throttle stick stops at the trim, and the low end is full reverse.
+/// None on a vehicle whose throttle is zero at the low end.
+fn stick_rest(sample: &Sample) -> Option<i32> {
+    (sample.frame == "rover").then(|| crate::link::throttle_rest(sample))
+}
+
+/// A stick from -1 to 1 as PWM, where 0 is `rest`.
+fn stick_pwm(at: f64, rest: i32) -> i32 {
+    let rest = rest as f64;
+    (rest + at * if at < 0.0 { rest - 1000.0 } else { 2000.0 - rest }).round() as i32
+}
+
 fn rc_stick_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> Value {
     let safe = safe_on_for(c, sample);
     let actor = if sample.is_simulator() { "agent (sitl)" } else { "agent (safe_mode)" };
@@ -925,14 +1012,17 @@ fn rc_stick_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
         return json!({ "ok": true, "status": "applied", "released": true });
     }
 
+    let rest = stick_rest(sample);
+    // `def` is the stick at rest: a rover's throttle rests at its trim.
     let parse_pwm = |val: Option<&Value>, def: i32| -> i32 {
+        let zero = if rest.is_some() { def } else { 1500 };
         match val {
             Some(Value::Number(n)) => {
                 let v = n.as_f64().unwrap_or(def as f64);
                 if v >= 800.0 && v <= 2200.0 {
                     v.round() as i32
                 } else if v >= -1.0 && v <= 1.0 {
-                    (1500.0 + v * 500.0).round() as i32
+                    stick_pwm(v, zero)
                 } else {
                     def
                 }
@@ -940,6 +1030,7 @@ fn rc_stick_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
             Some(Value::String(s)) => {
                 let s = s.trim().to_ascii_lowercase();
                 match s.as_str() {
+                    "neutral" | "center" | "mid" | "zero" | "idle" if rest.is_some() => def,
                     "neutral" | "center" | "hover" | "mid" => 1500,
                     "zero" | "min" | "down" | "bottom" | "idle" => 1000,
                     "max" | "up" | "top" => 2000,
@@ -949,7 +1040,7 @@ fn rc_stick_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
                         if v >= 800.0 && v <= 2200.0 {
                             v.round() as i32
                         } else if v >= -1.0 && v <= 1.0 {
-                            (1500.0 + v * 500.0).round() as i32
+                            stick_pwm(v, zero)
                         } else {
                             def
                         }
@@ -960,19 +1051,17 @@ fn rc_stick_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
         }
     };
 
-    let (mut roll, mut pitch, mut yaw, mut thr) = if preset == "zero_throttle" {
-        (1500, 1500, 1500, 1000)
-    } else {
-        (1500, 1500, 1500, 1500)
-    };
+    let (mut roll, mut pitch, mut yaw, mut thr) = (1500, 1500, 1500, rest.unwrap_or(if preset == "zero_throttle" { 1000 } else { 1500 }));
 
     if let Some(v) = args.get("roll") { roll = parse_pwm(Some(v), roll); }
     if let Some(v) = args.get("pitch") { pitch = parse_pwm(Some(v), pitch); }
     if let Some(v) = args.get("yaw") { yaw = parse_pwm(Some(v), yaw); }
     if let Some(v) = args.get("thr").or_else(|| args.get("throttle")) { thr = parse_pwm(Some(v), thr); }
 
-    let summary = if thr == 1500 && roll == 1500 && pitch == 1500 && yaw == 1500 {
-        "Sticks neutral (thr=1500)".to_string()
+    let summary = if thr == rest.unwrap_or(1500) && roll == 1500 && pitch == 1500 && yaw == 1500 {
+        format!("Sticks neutral (thr={thr})")
+    } else if rest.is_some() {
+        format!("Sticks (steering:{roll} throttle:{thr}{})", if yaw == 1500 { String::new() } else { format!(" sideways:{yaw}") })
     } else if thr == 1000 && roll == 1500 && pitch == 1500 && yaw == 1500 {
         "Sticks throttle zero (thr=1000)".to_string()
     } else {
@@ -1052,6 +1141,7 @@ fn run_tool(
                 "yaw_deg": num("yaw", json!(sample.yaw)),
                 "alt_m": num("alt", json!(sample.alt)),
                 "climb_mps": num("climb", json!(sample.climb)),
+                "groundspeed_mps": num("groundspeed", json!(sample.gspd)),
                 "throttle_pct": sample.thr_out,
                 "attitude_hz": sample.att_hz,
                 "status_text": texts.into_iter().take(5).collect::<Vec<_>>(),
@@ -1067,19 +1157,19 @@ fn run_tool(
                 "sensors": stored_sensors(sample),
                 "firmware_age": board_firmware_age(sample),
             });
-            let mut note = String::from("`linked: false` means a change cannot be sent. `detail` is the url while the link is up. `sitl` is true when this link is a simulator; a null `controller_key` is not that signal. `controller_key` is the id for the `vehicle_comment` tool. An empty `vehicle_comment` means none is stored.");
-            if out["vehicle_profile"].is_null() {
-                note.push_str(" `vehicle_profile: null` means the user saved no airframe profile.");
-            } else {
-                note.push_str(" `vehicle_profile` is what the user saved about the airframe: `props_in` (inches), `blades`, `cells`, `chemistry`, `cell_v_max` and `cell_v_min` (per cell, only when they differ from the chemistry's usual pair), `capacity_mah`, `weight_g` (ready to fly), `span_mm` (plane wingspan, copter motor-to-motor diagonal), `motors`, `style` (copter), `plane_type`. A null field means not given.");
-            }
+            let mut note = String::from(note!(
+                "`linked`: false means a change cannot be sent.",
+                "`detail`: the url while the link is up.",
+                "`sitl`: true when this link is a simulator; a null `controller_key` is not that signal.",
+                "`controller_key`: the id for the vehicle_comment tool.",
+                "`vehicle_comment` null: none is stored.",
+                "`vehicle_profile` null: the user saved no airframe profile.",
+                "`vehicle_profile`: what the user saved about the airframe: props_in (inches), blades, cells, chemistry, cell_v_max and cell_v_min (per cell, only when they differ from the chemistry's usual pair), capacity_mah, weight_g (ready to fly), span_mm (plane wingspan, copter motor-to-motor diagonal, rover or boat length), motors, style (copter), plane_type. A null field means not given.",
+                "`firmware_age`: compares the firmware the linked vehicle reports with the latest stable release of its type: series_behind counts the major.minor series between them; newer_than_stable marks a development or beta build.",
+            ));
             if !sample.ok && book.saved_at.is_some() {
-                note.push_str(" No vehicle is on the link: `board`, `frame` and `params_saved` are from the vehicle or simulator linked earlier, which is the vehicle in the question only when the user said so.");
+                note.push_str("No vehicle is on the link: board, frame and params_saved are from the vehicle or simulator linked earlier, which is the vehicle in the question only when the user said so.\n");
             }
-            if !out["firmware_age"].is_null() {
-                note.push_str(" `firmware_age` compares the firmware the linked vehicle reports with the latest stable release of its type: `series_behind` counts the major.minor series between them; `newer_than_stable` marks a development or beta build.");
-            }
-            note.push(' ');
             note.push_str(SENSORS_NOTE);
             out["note"] = json!(note);
             out
@@ -1092,6 +1182,7 @@ fn run_tool(
             if let Some(unlinked) = unlinked_params(sample) {
                 return unlinked;
             }
+            sync_board_firmware(sample);
             let mut out = param_rows(&param_book(sample), &names);
             saved_set_note(sample, &mut out);
             out
@@ -1100,6 +1191,7 @@ fn run_tool(
             if let Some(unlinked) = unlinked_params(sample) {
                 return unlinked;
             }
+            sync_board_firmware(sample);
             let book = param_book(sample);
             let glob = args["glob"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let prefix = args["prefix"].as_str().unwrap_or("").trim().to_ascii_uppercase();
@@ -1130,8 +1222,31 @@ fn run_tool(
                 "count": total,
                 "source": source,
                 "params": params,
-                "note": "`source: live` is the link. `source: cached` is the last saved set, saved at `saved_at`. `mixed` lists the cached names in `cached`. `defaults_known` true: the vehicle reported its defaults, `off_default` holds the default of each listed name whose value differs from it, and every other listed name is at its default. Sensor ids and calibration values are in it too: a board writes them itself.",
+                "note": note!(
+                    "`source`: live is the link; cached is the last saved set, saved at saved_at; mixed lists the cached names in cached.",
+                    "`hidden`: groups that are off, each by the parameter that turns it on (0 now), with how many names that fit this search the vehicle leaves out of its list because of it.",
+                    "`defaults_known`: true means the vehicle reported its defaults: off_default holds the default of each listed name whose value differs from it, and every other listed name is at its default. Sensor ids and calibration values are in it too: a board writes them itself.",
+                ),
             });
+            // What a search by name does not find because its group is off.
+            if !only_changed && glob.map_or(!prefix.is_empty(), |pattern| pattern.chars().any(|c| c != '*')) {
+                let mut hidden: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                for name in crate::research::switched_names(&book.frame) {
+                    let asked = match glob {
+                        Some(pattern) => crate::http::glob_match(pattern, &name),
+                        None => name.starts_with(&prefix),
+                    };
+                    if !asked || book.values.contains_key(&name) {
+                        continue;
+                    }
+                    if let Some((switch, _)) = switch_in_front(&book, &name).filter(|(_, value)| *value == Some(0.0)) {
+                        *hidden.entry(switch).or_default() += 1;
+                    }
+                }
+                if !hidden.is_empty() {
+                    out["hidden"] = json!(hidden);
+                }
+            }
             out["defaults_known"] = json!(defaults_known);
             if defaults_known {
                 out["off_default"] = json!(changed);
@@ -1182,7 +1297,11 @@ fn run_tool(
             let comment = args["comment"].as_str().map(str::trim).filter(|s| !s.is_empty());
             let mut out = crate::dflog::board_from_log(file, comment, None);
             if out["ok"].as_bool() == Some(true) {
-                out["note"] = json!("`key` is the board's id for `board_summary`, `vehicle_comment`, and `profile_widget`. `created` false: the board was already saved, and only what this call changed is new. `params_saved` counts the log parameters stored as its saved set; `params_kept` true: a set read from a link was kept instead. The board is in the view picker under the saved boards.");
+                out["note"] = json!(note!(
+                    "`key`: the board's id for board_summary, vehicle_comment, and profile_widget. The board is in the view picker under the saved boards.",
+                    "`created`: false means the board was already saved, and only what this call changed is new.",
+                    "`params_saved`: counts the log parameters stored as its saved set; params_kept true means a set read from a link was kept instead.",
+                ));
             }
             out
         }
@@ -1274,7 +1393,17 @@ fn run_tool(
         "board_list" => {
             let linked = if sample.ok { sample.boot_uid.as_str() } else { "" };
             let mut out = crate::board_sync::boards(linked).unwrap_or_else(|error| json!({ "boards": [], "error": error }));
-            out["note"] = json!("`key` is the board's MCU UID, the id for `board_summary`. `linked: true` is the board on the link now. `source: \"cloud\"` is a board from the user's account that was never linked on this device (read only; its `logs` and `chats` are on other devices); `cloud` says whether a board here is synced with the account. `params_source: \"cloud\"` means the newest saved parameters came from another device. `comment` is the user's note; its first line is the name. `profile` is what the user saved about the airframe. `params` is how many parameters were saved and `params_at` when (unix seconds). `logs` counts the logs on this computer, `chats` the assistant chats about this board. `last_seen` is unix seconds.");
+            out["note"] = json!(note!(
+                "`key`: the board's MCU UID, the id for board_summary. linked true is the board on the link now.",
+                "`source`: cloud is a board from the user's account that was never linked on this device (read only; its logs and chats are on other devices).",
+                "`cloud`: whether a board here is synced with the account.",
+                "`params_source`: cloud means the newest saved parameters came from another device.",
+                "`comment`: the user's note; its first line is the name.",
+                "`profile`: what the user saved about the airframe.",
+                "`params`: how many parameters were saved, and params_at when (unix seconds).",
+                "`logs`: counts the logs on this computer, and chats the assistant chats about this board.",
+                "`last_seen`: unix seconds.",
+            ));
             out
         }
         "board_summary" => board_summary_tool(args, sample),
@@ -1356,12 +1485,9 @@ fn run_tool(
                         "name": local["name"],
                         "path": local["path"],
                         "bytes": local["bytes"],
-                        "note": concat!(
-                            "This recording is already on this computer. ",
-                            "file is the id for the local tools. ",
-                            "sha256_16 is the hash of those bytes when the name carries it. ",
-                            "Nothing was transferred. ",
-                            "force_download transfers it again, and only when the user asked to download this recording again.",
+                        "note": note!(
+                            "This recording is already on this computer. Nothing was transferred. force_download transfers it again, and only when the user asked to download this recording again.",
+                            "`file`: the id for the local tools. sha256_16 is the hash of those bytes when the name carries it.",
                         ),
                     });
                     if let Some(obj) = row.as_object_mut() {
@@ -1391,9 +1517,9 @@ fn run_tool(
                                 obj.entry(key).or_insert(value);
                             }
                         }
-                        let reading = "file is the id for the local tools. sha256_16 is the hash of the file contents when the name carries it. vehicle is the directory. flight_stamp is the time in that name.";
+                        let reading = "`file`: the id for the local tools. sha256_16 is the hash of the file contents when the name carries it. vehicle is the directory. flight_stamp is the time in that name.";
                         let note = match obj.get("note").and_then(|v| v.as_str()) {
-                            Some(have) => format!("{have} {reading}"),
+                            Some(have) => crate::outline::add_line(have, reading),
                             None => reading.to_string(),
                         };
                         obj.insert("note".into(), json!(note));
@@ -1520,7 +1646,7 @@ fn run_tool(
                     "status": "failed",
                     "error": "Autopilot rejected arming. Vehicle is still disarmed.",
                     "status_text": latest_texts,
-                    "tip": "Check pre-arm warnings in status_text. If throttle is too high, set rc_stick(preset: \"zero_throttle\") before arming.",
+                    "tip": "Check pre-arm warnings in status_text. If the throttle is too high or not neutral, set rc_stick(preset: \"zero_throttle\") before arming.",
                 })
             }
         }
@@ -1636,7 +1762,10 @@ fn publish_setup_status(body: &Value) -> Result<Value, (u16, String)> {
     Ok(json!({ "ok": true }))
 }
 
-const SENSORS_NOTE: &str = "`sensors` is the list on the Hardware page of Setup; null means no vehicle is linked or the app has not published it. Each row: `kind`, `n` (instance), `name` (chip from the device id, or the driver the TYPE parameter names), `where` (bus and address, or serial port), `source` (found: the firmware probed it at boot and saved its device id; set: a TYPE parameter tells the firmware to look for it), `param` (the parameter the row comes from), `health` (ok and bad from SYS_STATUS; missing: set but the vehicle does not report it; off: turned off in parameters; unknown: no SYS_STATUS flag for this kind), `notes`. SYS_STATUS has one flag per kind, so every row of a kind has the same health. Rangefinders, optical flow and similar sensors are probed only when their TYPE is set, and only at boot. `absent` lists the usual kinds with no row: nothing found and nothing set.";
+const SENSORS_NOTE: &str = note!(
+    "`sensors`: the list on the Hardware page of Setup. Each row: kind, n (instance), name (chip from the device id, or the driver the TYPE parameter names), where (bus and address, or serial port), source (found: the firmware probed it at boot and saved its device id; set: a TYPE parameter tells the firmware to look for it), param (the parameter the row comes from), health (ok and bad from SYS_STATUS; missing: set but the vehicle does not report it; off: turned off in parameters; unknown: no SYS_STATUS flag for this kind), notes. SYS_STATUS has one flag per kind, so every row of a kind has the same health. Rangefinders, optical flow and similar sensors are probed only when their TYPE is set, and only at boot. absent lists the usual kinds with no row: nothing found and nothing set.",
+    "`sensors` null: no vehicle is linked or the app has not published it.",
+);
 
 /// The sensor list the app last published with the Setup state.
 fn stored_sensors(sample: &Sample) -> Value {
@@ -1645,6 +1774,10 @@ fn stored_sensors(sample: &Sample) -> Value {
     }
     SETUP_STATUS.lock().ok().and_then(|slot| slot.as_ref().map(|(status, _)| status["sensors"].clone())).unwrap_or(Value::Null)
 }
+
+/// The app's window posts the Setup verdicts every 20 s (SetupStatusFeed); an older copy is from a closed or sleeping window.
+const SETUP_STALE_S: i64 = 60;
+const SETUP_STALE_NOTE: &str = "`age_s`: the app's window has not published for this long, so the state, reason and prearm are as they were then, before any later change; params are the values on the link now.\n";
 
 fn setup_status(section: &str, sample: &Sample) -> Value {
     let stored = SETUP_STATUS.lock().ok().and_then(|slot| slot.clone());
@@ -1679,7 +1812,12 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
             "steps": lines,
             "sensors": status["sensors"],
             "age_s": age_s,
-            "note": "`state` is done, warn (needs attention), fail (a current PreArm line blocks arming), todo, or opt (optional, not counted). `reason` is the text the Setup list shows. `prearm` lines are ArduPilot's own text; the step they sit on is the app's match by keyword. `ready_to_arm` is ready, failing, armed, or unknown (no report yet). `hidden` steps have no parameters on this firmware. `age_s` is how old this copy is. ".to_string() + SENSORS_NOTE,
+            "note": format!("{}{}{SENSORS_NOTE}", note!(
+                "`state`: done, warn (needs attention), fail (a current PreArm line blocks arming), todo, or opt (optional, not counted). reason is the text the Setup list shows.",
+                "`prearm`: ArduPilot's own text; the step it sits on is the app's match by keyword.",
+                "`ready_to_arm`: ready, failing, armed, or unknown (no report yet).",
+                "`hidden`: these steps have no parameters on this firmware.",
+            ), if age_s > SETUP_STALE_S { SETUP_STALE_NOTE } else { "" }),
         });
     }
     if section == "hardware" {
@@ -1688,7 +1826,7 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
             "title": "Hardware",
             "sensors": status["sensors"],
             "age_s": age_s,
-            "note": format!("The Hardware page lists the sensors, the board memory read from its hwdef.dat, and its README. {SENSORS_NOTE}"),
+            "note": format!("The Hardware page lists the sensors, the board memory read from its hwdef.dat, and its README.\n{SENSORS_NOTE}"),
         });
     }
     let Some(step) = steps.iter().find(|step| step["id"].as_str() == Some(section)) else {
@@ -1704,12 +1842,18 @@ fn setup_status(section: &str, sample: &Sample) -> Value {
     }
     let params: serde_json::Map<String, Value> = names.iter().map(|name| (name.clone(), sample.params.get(name).map(|v| json!(v)).unwrap_or(Value::Null))).collect();
     let downloaded = sample.param_count > 0 && sample.param_indices.len() >= sample.param_count as usize;
-    let mut note = String::from("`params` are the names this step reads, with the value on the link now; null means it has not arrived. At most 160 names are listed; `list_params` finds the rest. `wizard` is the wizard_widget id for this step, when it has one.");
+    let mut note = String::from(note!(
+        "`params`: the names this step reads, with the value on the link now; null means it has not arrived. At most 160 names are listed; list_params finds the rest.",
+        "`wizard`: the wizard_widget id for this step.",
+    ));
+    if age_s > SETUP_STALE_S {
+        note.push_str(SETUP_STALE_NOTE);
+    }
     if !downloaded {
-        note.push_str(" `params_complete: false`: the parameter download is still running, so a step can list fewer names than it reads.");
+        note.push_str("`params_complete`: false means the parameter download is still running, so a step can list fewer names than it reads.\n");
     }
     if screens.is_some() {
-        note.push_str(" `params` here are the shared `OSD_*` settings. `screens` is each display screen: `shown` maps an element to its [X, Y] character cell from the top left, `not_shown` lists the elements this board has but does not draw. The parameters of element E on screen n are `OSDn_E_EN`, `OSDn_E_X` and `OSDn_E_Y`. ArduPilot hides the elements of a screen that is off (`OSDn_ENABLE` 0), and every other OSD parameter while `OSD_TYPE` is 0, so their absence then does not mean the firmware lacks them. `ARMING`, `BATTBAR`, `CELLVOLT`, `CRSSHAIR`, `HOMEDIR`, `HOMEDIST` and `POWER` are drawn only by `OSD_TYPE` 3 (MSP), whatever `_EN` says.");
+        note.push_str("`params`: here the shared `OSD_*` settings.\n`screens`: each display screen: `shown` maps an element to its [X, Y] character cell from the top left, `not_shown` lists the elements this board has but does not draw. The parameters of element E on screen n are `OSDn_E_EN`, `OSDn_E_X` and `OSDn_E_Y`. ArduPilot hides the elements of a screen that is off (`OSDn_ENABLE` 0), and every other OSD parameter while `OSD_TYPE` is 0, so their absence then does not mean the firmware lacks them. `ARMING`, `BATTBAR`, `CELLVOLT`, `CRSSHAIR`, `HOMEDIR`, `HOMEDIST` and `POWER` are drawn only by `OSD_TYPE` 3 (MSP), whatever `_EN` says.\n");
     }
     let mut out = json!({
         "id": step["id"],
@@ -1839,7 +1983,12 @@ fn board_summary_tool(args: &Value, sample: &Sample) -> Value {
         "truncated": total > 2_000,
         "params": rows,
         "logs": logs,
-        "note": "`params` are the values saved when this board was last linked, not live values; `params_source: cloud` means they were saved on another device and came through the user's account. With `compare`, each row has `saved` (this board) and `linked` (the board on the link now); null means that board has no such parameter. With no board on the link, `linked` is the last saved set of the link. `logs` are the newest 20 on this computer; `id` goes to the log tools. A change to the board on the link goes through `set_param`, `vehicle_comment`, or `profile_widget`.",
+        "note": note!(
+            "`params`: the values saved when this board was last linked, not live values. A change to the board on the link goes through set_param, vehicle_comment, or profile_widget.",
+            "`params_source`: cloud means they were saved on another device and came through the user's account.",
+            "`compare`: each row has saved (this board) and linked (the board on the link now); null means that board has no such parameter. With no board on the link, linked is the last saved set of the link.",
+            "`logs`: the newest 20 on this computer; id goes to the log tools.",
+        ),
     })
 }
 
@@ -1931,7 +2080,7 @@ fn note_interval(obj: &mut serde_json::Map<String, Value>) {
     if note.contains("does not describe one of those stretches") {
         return;
     }
-    let note = format!("{note} Every number is the interval of this job. Time outside start_us and end_us is not in the number. An interval that contains more than one mode stretch does not describe one of those stretches.");
+    let note = crate::outline::add_line(note, "Every number is the interval of this job. Time outside start_us and end_us is not in the number. An interval that contains more than one mode stretch does not describe one of those stretches.");
     obj.insert("note".into(), json!(note));
 }
 
@@ -2061,8 +2210,8 @@ fn log_pid_review_tool(args: &Value, file: &str) -> Value {
     let axis = args.get("axis").and_then(|v| v.as_str());
     let start_us = args.get("start_us").and_then(|v| v.as_u64());
     let end_us = args.get("end_us").and_then(|v| v.as_u64());
-    // PID review reads roll when no axis is given; the cache keys it the same way.
-    let axis = Some(axis.map(str::to_ascii_lowercase).unwrap_or_else(|| "roll".into()));
+    // With no axis the review reads the first loop of the vehicle: roll, or a rover's steering.
+    let axis = axis.map(str::to_ascii_lowercase).filter(|axis| !axis.is_empty());
     let axis = axis.as_deref();
     let val = crate::dflog::cached_tool(file, "log_pid_review", axis, start_us, end_us, || crate::dflog::pid_review(file, axis, start_us, end_us));
     with_log_hash(file, val)

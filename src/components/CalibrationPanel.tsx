@@ -5,7 +5,7 @@ import { APP_HTTP } from "../mav/link";
 import { getLatest, subscribe } from "../mav/store";
 import { paramNum, type WizardClose } from "../wizards/close";
 import { Icon, Toggle } from "./MotorSetup";
-import { FACES, FaceArt, FaceStrip, HoldRing, SensorWizard } from "./SensorWizard";
+import { FACES, FaceArt, FaceStrip, HoldRing, SensorWizard, craftOf } from "./SensorWizard";
 
 const ACCEL_SUCCESS = 16777215;
 const ACCEL_FAILED = 16777216;
@@ -118,7 +118,8 @@ export function AccelWizard({ ready, onClose, fromAssistant }: { ready: boolean;
   const sensed = sensedFace(accel);
   const taken = asked && sentFor === pos;
   const imus = imuOffsets(sample.params);
-  const craft = sample.frame === "plane" ? "plane" : "copter";
+  const craft = craftOf(sample);
+  const drives = craft === "rover" || craft === "boat";
 
   function leave(rebooted = false) {
     onClose(accelClose(phaseRef.current, rebooted));
@@ -200,7 +201,7 @@ export function AccelWizard({ ready, onClose, fromAssistant }: { ready: boolean;
   if (phase === "ready") {
     left = (
       <div className="mw-safety">
-        <Toggle on={props} icon={Icon.propOff} label={t("Propellers off")} sub={t("On every motor")} onToggle={() => setProps(!props)} />
+        <Toggle on={props} icon={Icon.propOff} label={t(drives ? "Hands clear of what turns" : "Propellers off")} sub={t(drives ? "A wheel or a propeller can start while you hold it" : "On every motor")} onToggle={() => setProps(!props)} />
         <Toggle on={flat} icon={TABLE_ICON} label={t("Flat surface")} sub={t("A table, with room to turn it over")} onToggle={() => setFlat(!flat)} />
       </div>
     );

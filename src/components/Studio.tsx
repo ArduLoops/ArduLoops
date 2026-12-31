@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type PointerEve
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/i18n";
 import { popStudioPane, returnStudioPane, usePoppedPanes, type StudioPane } from "../lib/studioFocus";
+import type { Vehicle } from "../lib/vehicle";
 
 const PaneHeadCtx = createContext<HTMLElement | null>(null);
 
@@ -164,7 +165,7 @@ export function Studio({
   scope,
   toolbar,
 }: {
-  frame: "copter" | "plane";
+  frame: Vehicle;
   col1Default: number;
   scheme: ReactNode;
   loop: (compact: boolean) => ReactNode;

@@ -2,19 +2,20 @@
  * SITL physics models (`-M`) per vehicle, with the parameters each needs on a fresh EEPROM, and the keys of a JSON
  * model file. All of it is `sitlCatalog.json`, built by `scripts/gen-sitl-catalog.mjs` from the ArduPilot tree; the
  * bridge (`sitl_catalog.rs`) and the assistant's SITL tools read the same file. Init writes a model's parameters over
- * the stand dump. Copter labels are frame names and stay as they are; plane labels and field labels are UI phrases.
+ * the stand dump. Copter labels are frame names and stay as they are; the other labels and field labels are UI phrases.
  */
 import catalog from "./sitlCatalog.json";
+import { VEHICLES, type Vehicle } from "./vehicle";
 
 /** `layout`: the plane surface layout the physics has, as `classifyLayout` names it. */
 export type SitlModel = {
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   /** The app's id, stored by the rail; `model` is the `-M` name. */
   id: string;
   model: string;
   label: string;
   group: string;
-  /** The vehicle base sim_vehicle.py loads first (`copter`, `plane`); the bridge writes it before `params`. */
+  /** The vehicle base sim_vehicle.py loads first (`copter`, `plane`, `rover`); the bridge writes it before `params`. */
   base?: string | null;
   params: Record<string, number>;
   motors?: number | null;
@@ -36,10 +37,7 @@ export type ModelFile = Record<string, number | number[]>;
 
 const MODELS = catalog.models as SitlModel[];
 
-export const SITL_MODELS: Record<"copter" | "plane", SitlModel[]> = {
-  copter: MODELS.filter((m) => m.vehicle === "copter"),
-  plane: MODELS.filter((m) => m.vehicle === "plane"),
-};
+export const SITL_MODELS = Object.fromEntries(VEHICLES.map((v) => [v, MODELS.filter((m) => m.vehicle === v)])) as Record<Vehicle, SitlModel[]>;
 
 export const PLANE_OPTIONS = catalog.plane_options as SitlOption[];
 export const FRAME_FIELDS = catalog.frame_fields as SitlField[];
@@ -47,14 +45,20 @@ export const MOTOR_FIELDS = catalog.motor_fields as SitlField[];
 export const AERO_FIELDS = catalog.aero_fields as SitlField[];
 
 /** The physics the rail shows as buttons: the first release's set. The rest are in the Physics section. */
-export const FEATURED_SITL_MODELS: Record<"copter" | "plane", string[]> = {
+export const FEATURED_SITL_MODELS: Record<Vehicle, string[]> = {
   copter: ["+", "x", "bfx", "hexa", "hexax", "octa"],
   plane: ["plane", "plane-elevon", "plane-vtail"],
+  rover: ["rover", "rover-skid", "motorboat"],
 };
 
-export const DEFAULT_SITL_MODEL = { copter: "x", plane: "plane" } as const;
+export const DEFAULT_SITL_MODEL: Record<Vehicle, string> = { copter: "x", plane: "plane", rover: "rover" };
 
-export function sitlModel(vehicle: "copter" | "plane", id: string | undefined): SitlModel | null {
+/** A model's label on screen: a copter's is its frame name and stays as it is. */
+export function sitlLabel(m: SitlModel, t: (s: string) => string): string {
+  return m.vehicle === "copter" ? m.label : t(m.label);
+}
+
+export function sitlModel(vehicle: Vehicle, id: string | undefined): SitlModel | null {
   const key = (id || "").toLowerCase();
   return SITL_MODELS[vehicle].find((m) => m.id.toLowerCase() === key) ?? null;
 }

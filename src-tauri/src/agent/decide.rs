@@ -122,7 +122,7 @@ fn decide(c: &Connection, body: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Re
         send_param(&param, value)
     } else {
         match run_saved(&kind, &param, value, &payload, tx) {
-            Ok(()) => json!({"status": "applied", "name": param}),
+            Ok(result) => json!({"status": "applied", "name": param, "result": result}),
             Err(error) => json!({"status": "failed", "error": error}),
         }
     };
@@ -597,7 +597,7 @@ fn bench(c: &Connection, body: &Value) -> Result<Value, (u16, String)> {
          ON CONFLICT(id) DO UPDATE SET until_ms=excluded.until_ms, params=excluded.params",
         [until],
     ).map_err(|e| (500, e.to_string()))?;
-    audit(c, "bench", "Props off, workspace clear, power confirmed", "active", "ui");
+    audit(c, "bench", "Propellers off or wheels off the ground, workspace clear, power confirmed", "active", "ui");
     Ok(json!({"ok": true, "until_ms": until}))
 }
 
@@ -774,7 +774,7 @@ fn apply_or_hold(
     audit(c, &format!("{kind} {title}"), "direct write", "requested", actor);
     let (tx, _rx) = std::sync::mpsc::channel();
     match run_saved(kind, title, new_value, payload, &tx) {
-        Ok(()) => {
+        Ok(_) => {
             record_applied_change(c, chat, kind, title, old, new_value, reason, payload);
             json!({ "ok": true, "status": "applied", "action": title })
         }
@@ -791,11 +791,12 @@ fn action_failed(value: &Value) -> bool {
         || (value.get("error").is_some() && value.get("ok") != Some(&Value::Bool(true)))
 }
 
-fn run_saved(kind: &str, param: &str, value: f64, payload: &str, tx: &Sender<Cmd>) -> Result<(), String> {
+/// Runs an approved change. The value is what the model is told of it: a command's `ack`, else null.
+fn run_saved(kind: &str, param: &str, value: f64, payload: &str, tx: &Sender<Cmd>) -> Result<Value, String> {
     let result = match kind {
         "param" | "" => {
             tx.send(Cmd::Param { name: param.to_string(), value }).map_err(|_| "Link stopped".to_string())?;
-            return Ok(());
+            return Ok(Value::Null);
         }
         "mode" => bridge_post("/cmd", &json!({"op": "mode", "mode": param}), 15),
         "arm" => bridge_post("/cmd", &json!({"op": "arm", "on": true}), 8),
@@ -804,7 +805,7 @@ fn run_saved(kind: &str, param: &str, value: f64, payload: &str, tx: &Sender<Cmd
         "erase_logs" => bridge_post("/logs/erase", &json!({"confirm": true}), 15),
         "mav_cmd" => {
             let cmd: Value = serde_json::from_str(payload).unwrap_or_else(|_| json!({}));
-            bridge_post("/cmd", &cmd, 15)
+            bridge_post("/command", &cmd, 15)
         }
         "stick" => {
             let cmd: Value = serde_json::from_str(payload).unwrap_or_else(|_| json!({}));
@@ -839,5 +840,5 @@ fn run_saved(kind: &str, param: &str, value: f64, payload: &str, tx: &Sender<Cmd
         let message = result.get("error").and_then(|v| v.as_str()).unwrap_or("The vehicle refused the action");
         return Err(message.to_string());
     }
-    Ok(())
+    Ok(if kind == "mav_cmd" { json!({ "ack": result["ack"] }) } else { Value::Null })
 }

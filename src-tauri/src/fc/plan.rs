@@ -116,7 +116,12 @@ fn store(text: &str, diff: Option<&str>, dump: &Dump, port: Option<&Port>, uid: 
         "ports": dump.ports.iter().map(|(n, f)| (format!("UART{n}"), json!(f))).collect::<serde_json::Map<_, _>>(),
         "features": dump.features, "receiver": dump.get("serialrx_provider"), "switches": dump.aux.len(),
         "settings": dump.settings.len(), "file": file.display().to_string(),
-        "note": "The whole `dump all` text is saved in `file` on this computer; it restores the old setup when pasted into the command line of the same firmware. Nothing on the board changed. `gyro` and `barometer` are the chips the old firmware found; null when it did not say.",
+        "note": crate::outline::note!(
+            "The whole `dump all` text is saved in file on this computer; it restores the old setup when pasted into the command line of the same firmware. Nothing on the board changed.",
+            "`gyro`, `barometer`: the chips the old firmware found.",
+            "`gyro` null: the old firmware did not say.",
+            "`barometer` null: the old firmware did not say.",
+        ),
     }))
 }
 
@@ -196,7 +201,10 @@ pub fn migrate(a: &Value) -> Result<Value, String> {
             fs::write(dir.join("hwdef-bl.dat"), &files.bootloader).map_err(|e| e.to_string())?;
             Ok(json!({
                 "read_id": r.id, "folder": dir.display().to_string(), "hwdef": files.hwdef, "hwdef_bl": files.bootloader, "open_points": files.open, "taken_from": files.donors,
-                "note": "A draft for a new port, not a firmware. `open_points` are what a person has to settle on the bench before a motor is connected. The official build service builds only the boards of its catalog, so a new board is built from the ArduPilot source with these two files in `libraries/AP_HAL_ChibiOS/hwdef/<name>/`: first the bootloader (`Tools/scripts/build_bootloaders.py <name>`), then the vehicle.",
+                "note": crate::outline::note!(
+                    "A draft for a new port, not a firmware. The official build service builds only the boards of its catalog, so a new board is built from the ArduPilot source with these two files in `libraries/AP_HAL_ChibiOS/hwdef/<name>/`: first the bootloader (`Tools/scripts/build_bootloaders.py <name>`), then the vehicle.",
+                    "`open_points`: what a person has to settle on the bench before a motor is connected.",
+                ),
             }))
         }
         _ => Err("Unknown migration action".into()),
@@ -214,7 +222,11 @@ fn compare(a: &Value) -> Result<Value, String> {
         "pinio_config": r.dump.get("pinio_config"), "pinio_box": r.dump.get("pinio_box"),
         "note": "One value per PINIO, in order: `pinio_box` is the id of the mode that switches the pin (0 ARM, 255 none), and 128 added in `pinio_config` inverts it.",
     }));
-    let note = "`verdict`: `same_wiring` and `same_wiring_with_notes` have the processor, the motor pins and the gyro in the same places; `different_board` has a `critical` difference and the app refuses to flash it; `unknown` lacks data. `check` differences do not stop a flash and are looked at after it. Two revisions with the same pins look equal. `stable_image` is the newest official image that can go on a board without an ArduPilot bootloader.";
+    let note = crate::outline::note!(
+        "`verdict`: same_wiring and same_wiring_with_notes have the processor, the motor pins and the gyro in the same places; different_board has a critical difference and the app refuses to flash it; unknown lacks data. Two revisions with the same pins look equal.",
+        "`differences`: one with the weight check does not stop a flash and is looked at after it.",
+        "`stable_image`: the newest official image that can go on a board without an ArduPilot bootloader.",
+    );
     if let Some(name) = a["board"].as_str() {
         let board = boards::find(name).map(|b| b.board.clone()).unwrap_or_else(|| name.to_string());
         let rev = match boards::pick(&images, &board, vehicle, a["version"].as_str().unwrap_or("")) {

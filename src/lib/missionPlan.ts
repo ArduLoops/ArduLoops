@@ -14,12 +14,14 @@
 // board keeps, so an unedited plan uploads back as the same mission.
 
 import type { MissionItem } from "../mav/cmd";
+import { VEHICLES, type Vehicle } from "./vehicle";
 import {
   COMMANDS,
   cmdById,
   cmdByKind,
   isNav,
   keptParams,
+  runsOn,
   sameValue,
   storedOn,
   type CmdSpec,
@@ -45,6 +47,7 @@ export type ActKind =
   | "delay"
   | "distance"
   | "yaw"
+  | "set_reverse"
   | "cmd";
 
 /**
@@ -59,9 +62,10 @@ export type Pt = LatLon & { kind?: PointKind; hold?: number; acts?: Act[]; alt?:
 /**
  * `pre`: items between the takeoff and the first point. `takeoff`: false when the mission has
  * no takeoff as its first item; `p1` is the takeoff's param1 (ArduPlane's minimum pitch).
+ * A rover never has one, whatever the plan says.
  */
 export type Plan = { points: Pt[]; alt: number; finish: Finish; pre?: Act[]; takeoff?: { p1: number } | false };
-export type Vehicle = "copter" | "plane";
+export type { Vehicle };
 
 export const MAX_POINTS = 100;
 export const MAX_ACTS = 16;
@@ -71,7 +75,7 @@ export type ActSpec = {
   /** English source phrase for the menu and the list. */
   label: string;
   cond?: boolean;
-  only?: Vehicle;
+  only?: Vehicle[];
   a?: Field;
   b?: Field;
   /** Which param `a` and `b` set. */
@@ -103,23 +107,47 @@ export const ACTS: Record<ActKind, ActSpec> = {
     pa: "p1",
     pb: "p2",
   },
-  roi: { label: "Look at point", only: "copter", a: { label: "point", min: 0, max: MAX_POINTS - 1, step: 1, def: 0, point: true } },
-  land_start: { label: "Landing starts here", only: "plane" },
+  roi: { label: "Look at point", only: ["copter", "rover"], a: { label: "point", min: 0, max: MAX_POINTS - 1, step: 1, def: 0, point: true } },
+  land_start: { label: "Landing starts here", only: ["plane"] },
   delay: { label: "Wait", cond: true, a: { label: "s", min: 0, max: 600, step: 1, def: 10 }, pa: "p1" },
   distance: { label: "Wait until near next point", cond: true, a: { label: "m", min: 0, max: 2000, step: 10, def: 100 }, pa: "p1" },
-  yaw: { label: "Wait for heading", cond: true, only: "copter", a: { label: "deg", min: 0, max: 359, step: 5, def: 0 }, pa: "p1" },
+  yaw: { label: "Wait for heading", cond: true, only: ["copter"], a: { label: "deg", min: 0, max: 359, step: 5, def: 0 }, pa: "p1" },
+  set_reverse: { label: "Drive in reverse", only: ["rover"], a: { label: "on", min: 0, max: 1, step: 1, def: 1 }, pa: "p1" },
   cmd: { label: "Other command" },
 };
 
+const ROVER_SPEED: ActSpec = { ...ACTS.speed, a: { label: "m/s", min: 0.1, max: 30, step: 0.1, def: 2 } };
+
+/** What an action's fields may hold on this vehicle: a rover's speeds are slow and need a decimal. */
+export function actSpec(kind: ActKind, vehicle: Vehicle): ActSpec {
+  return kind === "speed" && vehicle === "rover" ? ROVER_SPEED : ACTS[kind];
+}
+
+function offers(only: Vehicle[] | undefined, vehicle: Vehicle): boolean {
+  return !only || only.includes(vehicle);
+}
+
 /** `spline` is ArduCopter's NAV_SPLINE_WAYPOINT: a curved path through the point. ArduPlane does not fly it. */
-export const POINT_KINDS: Record<PointKind, { label: string; hold?: Field; only?: Vehicle }> = {
+export const POINT_KINDS: Record<PointKind, { label: string; hold?: Field; only?: Vehicle[] }> = {
   wp: { label: "Waypoint" },
-  spline: { label: "Spline waypoint", only: "copter" },
+  spline: { label: "Spline waypoint", only: ["copter"] },
   time: { label: "Circle for time", hold: { label: "s", min: 1, max: 3600, step: 5, def: 30 } },
   turns: { label: "Circle turns", hold: { label: "turns", min: 1, max: 100, step: 1, def: 2 } },
-  land: { label: "Land" },
+  land: { label: "Land", only: ["copter", "plane"] },
   cmd: { label: "Other command" },
 };
+
+/** A point kind's name: a rover stops at a LOITER_TIME point and waits, where the others circle it. */
+export function pointLabel(kind: PointKind, vehicle: Vehicle): string {
+  return kind === "time" && vehicle === "rover" ? "Stop and wait" : POINT_KINDS[kind].label;
+}
+
+/** What a new point of this kind holds. A rover takes a circle's radius of 0 as its TURN_RADIUS, so it gets one to see. */
+export function newKind(kind: PointKind, vehicle: Vehicle): Partial<Pt> {
+  if (kind === "wp") return {};
+  const hold = POINT_KINDS[kind].hold;
+  return { kind, ...(hold ? { hold: hold.def } : {}), ...(kind === "turns" && vehicle === "rover" ? { p: [hold!.def, 0, 10, 0] } : {}) };
+}
 
 /** The catalog command a point flies as (before the finish turns a last waypoint into a loiter). */
 const POINT_CMD: Record<Exclude<PointKind, "cmd">, string> = {
@@ -140,24 +168,24 @@ export function actCmd(a: Act): CmdSpec | undefined {
 }
 
 export function pointKindsFor(vehicle: Vehicle): PointKind[] {
-  return (Object.keys(POINT_KINDS) as PointKind[]).filter((k) => k !== "cmd" && (!POINT_KINDS[k].only || POINT_KINDS[k].only === vehicle));
+  return (Object.keys(POINT_KINDS) as PointKind[]).filter((k) => k !== "cmd" && offers(POINT_KINDS[k].only, vehicle));
 }
 
 /** Navigation commands with a place that a point can be, beyond the point kinds. */
 export function otherPointCmds(vehicle: Vehicle): CmdSpec[] {
   const own = new Set(Object.values(POINT_CMD));
-  return COMMANDS.filter((c) => c.loc && isNav(c) && !own.has(c.kind) && c.kind !== "takeoff" && (!c.for || c.for === vehicle));
+  return COMMANDS.filter((c) => c.loc && isNav(c) && !own.has(c.kind) && c.kind !== "takeoff" && runsOn(c, vehicle));
 }
 
 /** Commands an act can be, beyond ACTS: everything without a point of its own. */
 export function otherActCmds(vehicle: Vehicle): CmdSpec[] {
   const own = new Set(Object.keys(ACTS));
-  const points = new Set([...Object.values(POINT_CMD), ...otherPointCmds("copter"), ...otherPointCmds("plane")].map((c) => (typeof c === "string" ? c : c.kind)));
-  return COMMANDS.filter((c) => !own.has(c.kind) && !points.has(c.kind) && (!c.for || c.for === vehicle));
+  const points = new Set([...Object.values(POINT_CMD), ...VEHICLES.flatMap(otherPointCmds)].map((c) => (typeof c === "string" ? c : c.kind)));
+  return COMMANDS.filter((c) => !own.has(c.kind) && !points.has(c.kind) && runsOn(c, vehicle));
 }
 
 export function actsFor(vehicle: Vehicle): ActKind[] {
-  return (Object.keys(ACTS) as ActKind[]).filter((k) => k !== "cmd" && (!ACTS[k].only || ACTS[k].only === vehicle));
+  return (Object.keys(ACTS) as ActKind[]).filter((k) => k !== "cmd" && offers(ACTS[k].only, vehicle));
 }
 
 function clampField(v: unknown, f: Field | undefined): number {
@@ -167,8 +195,8 @@ function clampField(v: unknown, f: Field | undefined): number {
   return Math.min(f.max, Math.max(f.min, f.step >= 1 ? Math.round(n) : n));
 }
 
-export function newAct(kind: ActKind, point: number): Act {
-  const spec = ACTS[kind];
+export function newAct(kind: ActKind, point: number, vehicle: Vehicle): Act {
+  const spec = actSpec(kind, vehicle);
   // A jump goes back to the first point by default; a ROI looks at the next one.
   const a = spec.a?.point ? (kind === "roi" ? point + 1 : 0) : (spec.a?.def ?? 0);
   return { kind, a, b: spec.b?.def ?? 0 };
@@ -209,9 +237,9 @@ function cleanPlace(v: unknown): Place | undefined {
 export function cleanAct(raw: unknown, vehicle: Vehicle): Act | null {
   const o = raw as Record<string, unknown> | null;
   const k = o?.kind as ActKind;
-  if (!o || !ACTS[k] || (ACTS[k].only && ACTS[k].only !== vehicle)) return null;
+  if (!o || !ACTS[k] || !offers(ACTS[k].only, vehicle)) return null;
   if (k === "cmd" && !cmdByKind(String(o.cmd ?? ""))) return null;
-  const act: Act = k === "cmd" ? { kind: k, a: 0, b: 0, cmd: String(o.cmd) } : { kind: k, a: clampField(o.a, ACTS[k].a), b: clampField(o.b, ACTS[k].b) };
+  const act: Act = k === "cmd" ? { kind: k, a: 0, b: 0, cmd: String(o.cmd) } : { kind: k, a: clampField(o.a, actSpec(k, vehicle).a), b: clampField(o.b, actSpec(k, vehicle).b) };
   const p = num4(o.p);
   if (p) act.p = p;
   const xyz = Array.isArray(o.xyz) && o.xyz.length === 3 && o.xyz.every((v) => Number.isFinite(Number(v))) ? (o.xyz.map(Number) as [number, number, number]) : undefined;
@@ -230,7 +258,7 @@ export function cleanPoint(raw: unknown, vehicle: Vehicle): Pt | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
   const cmd = r.kind === "cmd" ? cmdByKind(String(r.cmd ?? "")) : undefined;
   const kind: PointKind =
-    r.kind === "time" || r.kind === "turns" || r.kind === "land" || (r.kind === "spline" && vehicle === "copter")
+    r.kind === "time" || r.kind === "turns" || ((r.kind === "land" || r.kind === "spline") && offers(POINT_KINDS[r.kind].only, vehicle))
       ? r.kind
       : cmd && cmd.loc && isNav(cmd)
         ? "cmd"
@@ -269,11 +297,16 @@ function withParams(item: MissionItem, p: Params): MissionItem {
   return { ...item, p1: p[0], p2: p[1], p3: p[2], p4: p[3] };
 }
 
+/** Whether the mission starts with a takeoff. A rover has none to start with. */
+export function hasTakeoff(plan: Plan, vehicle: Vehicle): boolean {
+  return vehicle !== "rover" && plan.takeoff !== false;
+}
+
 /** Item 0 home, then the takeoff, the actions before the first point, each point followed by its actions, then the finish. */
 export function buildMission(origin: LatLon, plan: Plan, vehicle: Vehicle): Built {
   const { points, alt, finish } = plan;
   const pre = plan.pre ?? [];
-  const takeoff = plan.takeoff !== false;
+  const takeoff = hasTakeoff(plan, vehicle);
   const pointSeq: number[] = [];
   let seq = 1 + (takeoff ? 1 : 0) + pre.length;
   points.forEach((p) => {
@@ -337,7 +370,7 @@ function actItem(act: Act, at: Pt | undefined, points: Pt[], pointSeq: number[],
     set(spec.pa, act.a);
     set(spec.pb, act.b);
   }
-  // Plane: airspeed (0). Copter: ground speed (1); both set the horizontal speed.
+  // Plane: airspeed (0). Copter and rover: ground speed (1); each sets the horizontal speed.
   if (act.kind === "speed" && !act.p) p[0] = vehicle === "plane" ? 0 : 1;
   let place: Place = { lat: 0, lon: 0, alt: 0 };
   if (act.at) place = act.at;
@@ -428,7 +461,7 @@ export function boardToPlan(board: BoardItem[], vehicle: Vehicle, fallbackAlt: n
   let skipped = 0;
   let alt = fallbackAlt;
   let takeoff: Plan["takeoff"] = false;
-  if (items[0]?.cmd === 22) {
+  if (vehicle !== "rover" && items[0]?.cmd === 22) {
     if (items[0].alt > 0) alt = items[0].alt;
     takeoff = items[0].p1 ? { p1: items[0].p1 } : undefined;
     items = items.slice(1);
@@ -441,7 +474,7 @@ export function boardToPlan(board: BoardItem[], vehicle: Vehicle, fallbackAlt: n
   const lastPoint = pointIdx[pointIdx.length - 1] ?? -1;
   // How the mission ends: a final RTL (unless it follows a landing), or a last loiter point.
   let finish: Finish = "none";
-  if (items.length && items[items.length - 1].cmd === 20 && (lastPoint < 0 || items[lastPoint].cmd !== 21)) {
+  if (items.length && items[items.length - 1].cmd === 20 && (lastPoint < 0 || items[lastPoint].cmd !== 21 || vehicle === "rover")) {
     finish = "rtl";
     items = items.slice(0, -1);
   } else if (lastPoint >= 0 && items[lastPoint].cmd === 17 && lastPoint === items.length - 1) {
@@ -470,7 +503,7 @@ export function boardToPlan(board: BoardItem[], vehicle: Vehicle, fallbackAlt: n
       const kept = keptParams(c, boardParams(it));
       if (it.cmd === 19) Object.assign(p, { kind: "time", hold: it.p1 });
       else if (it.cmd === 18) Object.assign(p, { kind: "turns", hold: it.p1 });
-      else if (it.cmd === 21) p.kind = "land";
+      else if (it.cmd === 21 && vehicle !== "rover") p.kind = "land";
       else if (it.cmd === 82 && vehicle === "copter") p.kind = "spline";
       else if (it.cmd === 17 && finish === "loiter" && i === lastPoint) {
         /* a waypoint the finish turns into this loiter */
@@ -509,7 +542,7 @@ export function boardToPlan(board: BoardItem[], vehicle: Vehicle, fallbackAlt: n
 function boardAct(it: BoardItem, c: CmdSpec, vehicle: Vehicle): Act {
   const p = keptParams(c, boardParams(it));
   const known = (Object.keys(ACTS) as ActKind[]).includes(c.kind as ActKind) ? (c.kind as ActKind) : null;
-  const allowed = known && known !== "cmd" && (!ACTS[known].only || ACTS[known].only === vehicle);
+  const allowed = known && known !== "cmd" && offers(ACTS[known].only, vehicle);
   const place: Place | undefined = c.loc ? { lat: it.lat, lon: it.lon, alt: it.alt, ...(frameOf(it.frame) ? { frame: frameOf(it.frame) } : {}) } : undefined;
   if (allowed && known) {
     const spec = ACTS[known];

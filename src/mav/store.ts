@@ -266,7 +266,8 @@ export function startStream(opts: { passive?: boolean } = {}): () => void {
             if (!(mode === "again" && serial)) {
               const detail = sample.detail || "";
               const already = detail.includes(`(${url})`) || detail === url;
-              if (!already) send({ op: "connect", url });
+              // The app links its own simulator itself: a page that opens in a gap of that link must not take it away.
+              if (!already && !sample.sitl_running) send({ op: "connect", url });
             }
           }
         }

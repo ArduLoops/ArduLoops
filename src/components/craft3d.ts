@@ -6,6 +6,7 @@ import {
   CylinderGeometry,
   DirectionalLight,
   EdgesGeometry,
+  ExtrudeGeometry,
   Group,
   LineBasicMaterial,
   LineSegments,
@@ -13,6 +14,7 @@ import {
   MeshLambertMaterial,
   PerspectiveCamera,
   Scene,
+  Shape,
   SRGBColorSpace,
   WebGLRenderer,
   type BufferGeometry,
@@ -20,16 +22,19 @@ import {
   type Object3D,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { OMNI_SEATS, omniTurn, type DriveKind, type RoverClass } from "../lib/roverDrive";
+import type { Vehicle } from "../lib/vehicle";
 
-export type CraftVehicle = "plane" | "copter";
 /**
  * What to draw beyond the vehicle kind. Copter: one entry per arm end (x right, y forward, outermost at 1; `coax` for a
- * stacked pair). Plane: the surface layout. `key` tells two shapes apart. Without a shape: Quad X, conventional plane.
+ * stacked pair). Plane: the surface layout. Rover: its class and drive. `key` tells two shapes apart. Without a shape:
+ * Quad X, conventional plane, a rover that steers its front wheels.
  */
 export type CraftShape = {
   key: string;
   arms?: { x: number; y: number; coax: boolean }[];
   layout?: "conventional" | "wing" | "vtail";
+  rover?: { cls: RoverClass; drive: DriveKind | null };
 };
 export type CraftViewCam = "rear" | "side" | "top";
 
@@ -37,6 +42,8 @@ export type CraftPose = {
   roll: number;
   pitch: number;
   yaw: number;
+  /** How far the front wheels or the rudder are turned, degrees, positive to the right. */
+  steer?: number;
 };
 
 const CYAN = 0x4fc3f7;
@@ -59,13 +66,14 @@ function addPart(
   ry = 0,
   rz = 0,
   threshold = 1,
-) {
+): Group {
   const wrap = new Group();
   wrap.position.set(x, y, z);
   wrap.rotation.set(rx, ry, rz);
   wrap.add(new Mesh(geom, fill));
   wrap.add(new LineSegments(new EdgesGeometry(geom, threshold), edge));
   root.add(wrap);
+  return wrap;
 }
 
 function buildPlane(fill: Material, edge: Material, layout: CraftShape["layout"]): Group {
@@ -113,7 +121,86 @@ function buildCopter(fill: Material, edge: Material, shape: CraftShape["arms"]):
   return g;
 }
 
-function buildVehicle(vehicle: CraftVehicle, shape: CraftShape | null, fill: Material, edge: Material): Group {
+/** Parts of a rover that turn with the steering. */
+const STEERED = "steered";
+
+function buildRover(fill: Material, edge: Material, rover: CraftShape["rover"]): Group {
+  const { cls, drive } = rover ?? { cls: "rover", drive: "steer" };
+  // The craft turns about the centre of the view; the body sits a little above or below it.
+  const outer = new Group();
+  const g = new Group();
+  outer.add(g);
+  const steered = (part: Group) => {
+    part.name = STEERED;
+  };
+  /** A wheel seen from above at x, z; `turn` in degrees clockwise. */
+  const wheel = (x: number, y: number, z: number, r: number, turn = 0) =>
+    addPart(g, new CylinderGeometry(r, r, r * 0.56, 16), fill, edge, x, y, z, 0, -turn * DEG, Math.PI / 2, 40);
+  const seats = (drive && OMNI_SEATS[drive]) || null;
+  const nose = (y: number, z: number, r = 0.06) => addPart(g, new ConeGeometry(r, 0.16, 6), fill, edge, 0, y, z, -Math.PI / 2, 0, 0, 35);
+  if (cls === "boat") {
+    const outline = new Shape();
+    outline.moveTo(-0.24, -0.52);
+    outline.lineTo(0.24, -0.52);
+    outline.lineTo(0.26, 0.12);
+    outline.quadraticCurveTo(0.2, 0.46, 0, 0.72);
+    outline.quadraticCurveTo(-0.2, 0.46, -0.26, 0.12);
+    outline.closePath();
+    // The outline lies in x, y; turned about x its y points at the bow and its depth up.
+    addPart(g, new ExtrudeGeometry(outline, { depth: 0.16, bevelEnabled: false, curveSegments: 6 }), fill, edge, 0, -0.08, 0, -Math.PI / 2, 0, 0, 30);
+    if (seats) {
+      for (const deg of seats) wheel(0.34 * Math.sin(deg * DEG), -0.12, -0.46 * Math.cos(deg * DEG), 0.08, omniTurn("omnix", deg));
+    } else if (drive === "skid") {
+      for (const x of [-0.15, 0.15]) addPart(g, new BoxGeometry(0.1, 0.22, 0.12), fill, edge, x, -0.04, 0.58);
+    } else {
+      // The rudder hangs from its front edge.
+      const rudder = new BoxGeometry(0.025, 0.24, 0.18);
+      rudder.translate(0, 0, 0.09);
+      steered(addPart(g, rudder, fill, edge, 0, -0.08, 0.53));
+    }
+    if (drive === "sail") {
+      addPart(g, new CylinderGeometry(0.014, 0.014, 0.82, 8), fill, edge, 0, 0.46, -0.16, 0, 0, 0, 40);
+      const cloth = new Shape();
+      cloth.moveTo(0, 0);
+      cloth.lineTo(0.56, 0);
+      cloth.lineTo(0, 0.68);
+      cloth.closePath();
+      // Turned about the mast so the sail runs aft, a little to one side as wind sets it.
+      addPart(g, new ExtrudeGeometry(cloth, { depth: 0.01, bevelEnabled: false }), fill, edge, 0.01, 0.16, -0.15, 0, -Math.PI / 2 + 0.3, 0);
+      g.position.y = -0.24;
+    } else {
+      addPart(g, new BoxGeometry(0.26, 0.14, 0.26), fill, edge, 0, 0.15, 0.08);
+    }
+    return outer;
+  }
+  if (cls === "balancebot") {
+    addPart(g, new BoxGeometry(0.34, 0.66, 0.16), fill, edge, 0, 0.16, 0);
+    nose(0.32, -0.16, 0.05);
+    for (const x of [-0.27, 0.27]) wheel(x, -0.24, 0, 0.22);
+    return outer;
+  }
+  if (seats) {
+    addPart(g, new CylinderGeometry(0.34, 0.34, 0.12, 24), fill, edge, 0, 0, 0, 0, 0, 0, 40);
+    nose(0.02, -0.42);
+    for (const deg of seats) wheel(0.44 * Math.sin(deg * DEG), -0.05, -0.44 * Math.cos(deg * DEG), 0.13, omniTurn(drive!, deg));
+    return outer;
+  }
+  addPart(g, new BoxGeometry(0.42, 0.14, 0.94), fill, edge, 0, 0.02, 0);
+  addPart(g, new BoxGeometry(0.28, 0.1, 0.34), fill, edge, 0, 0.14, 0.12);
+  nose(0.02, -0.55);
+  if (drive === "skid") {
+    for (const x of [-0.3, 0.3]) for (const z of [-0.32, 0, 0.32]) wheel(x, -0.06, z, 0.14);
+  } else {
+    for (const x of [-0.31, 0.31]) {
+      steered(wheel(x, -0.06, -0.3, 0.16));
+      wheel(x, -0.06, 0.3, 0.16);
+    }
+  }
+  return outer;
+}
+
+function buildVehicle(vehicle: Vehicle, shape: CraftShape | null, fill: Material, edge: Material): Group {
+  if (vehicle === "rover") return buildRover(fill, edge, shape?.rover);
   return vehicle === "plane" ? buildPlane(fill, edge, shape?.layout) : buildCopter(fill, edge, shape?.arms);
 }
 
@@ -151,6 +238,9 @@ function applyAtt(obj: Group, pose: CraftPose, cam: CraftViewCam) {
   obj.rotation.x = pose.pitch * DEG;
   obj.rotation.z = -pose.roll * DEG;
   obj.rotation.y = cam === "top" ? -pose.yaw * DEG : 0;
+  obj.traverse((part) => {
+    if (part.name === STEERED) part.rotation.y = -(pose.steer ?? 0) * DEG;
+  });
 }
 
 function snapCam(camera: PerspectiveCamera, controls: OrbitControls, cam: CraftViewCam) {
@@ -172,7 +262,7 @@ function lookingDown(camera: PerspectiveCamera, controls: OrbitControls): boolea
 }
 
 export type CraftView = {
-  setVehicle: (vehicle: CraftVehicle, shape?: CraftShape | null) => void;
+  setVehicle: (vehicle: Vehicle, shape?: CraftShape | null) => void;
   setCam: (cam: CraftViewCam) => void;
   setAlive: (on: boolean) => void;
   setGrounded: (on: boolean) => void;
@@ -217,7 +307,7 @@ export function createCraftView(
   controls.minPolarAngle = 0.06;
   controls.maxPolarAngle = Math.PI - 0.06;
 
-  let vehicle: CraftVehicle = "plane";
+  let vehicle: Vehicle = "plane";
   let cam: CraftViewCam = "rear";
   let alive = true;
   let grounded = false;

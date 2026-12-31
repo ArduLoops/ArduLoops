@@ -68,6 +68,11 @@ mod diagnostics_tests {
         assert_eq!(mode_custom("plane", "QHOVER"), Some(18));
         assert_eq!(mode_custom("plane", "FLY_BY_WIRE_A"), Some(5));
         assert_eq!(mode_custom("plane", "ALT_HOLD"), None);
+        assert_eq!(mode_custom("rover", "STEERING"), Some(3));
+        assert_eq!(mode_custom("rover", "SMART_RTL"), Some(12));
+        assert_eq!(mode_custom("rover", "ALT_HOLD"), None);
+        assert_eq!(rover_mode(2), "mode2");
+        assert_eq!(mode_label("rover", 12, "Smart RTL"), "SMART_RTL");
     }
 
     #[test]
@@ -131,6 +136,29 @@ mod diagnostics_tests {
     }
 
     #[test]
+    fn another_vehicle_type_behind_the_link_is_flagged() {
+        let mut st = LinkState::new();
+        let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+        handle_msg(&mut st, &hdr, rover_beat(MavType::MAV_TYPE_GROUND_ROVER, 0, MavState::MAV_STATE_ACTIVE, false));
+        handle_msg(&mut st, &hdr, rover_beat(MavType::MAV_TYPE_SURFACE_BOAT, 0, MavState::MAV_STATE_ACTIVE, false));
+        assert!(!st.other_vehicle, "a boat is a rover too");
+        handle_msg(&mut st, &hdr, rover_beat(MavType::MAV_TYPE_QUADROTOR, 0, MavState::MAV_STATE_ACTIVE, false));
+        assert!(st.other_vehicle);
+    }
+
+    /// A rover that is still sending its list when the app connects must not get a copter's names.
+    #[test]
+    fn a_mode_list_before_the_first_heartbeat_is_left_out() {
+        let mut st = LinkState::new();
+        let hdr = MavHeader { system_id: 1, component_id: st.target_component, sequence: 0 };
+        handle_msg(&mut st, &hdr, mode_msg(1, 3, 0, true));
+        assert!(st.sample.modes.is_empty());
+        handle_msg(&mut st, &hdr, rover_beat(MavType::MAV_TYPE_GROUND_ROVER, 0, MavState::MAV_STATE_ACTIVE, false));
+        handle_msg(&mut st, &hdr, mode_msg(1, 3, 0, true));
+        assert_eq!((st.sample.mode.as_str(), st.sample.modes[0].name.as_str()), ("MANUAL", "MANUAL"));
+    }
+
+    #[test]
     fn a_refresh_without_a_list_tries_twice_more() {
         let mut st = LinkState::new();
         st.modes_asks = MODES_FIRST_TRIES;
@@ -174,6 +202,130 @@ mod diagnostics_tests {
         assert_eq!(beat(MavState::MAV_STATE_STANDBY), Some(false));
         assert_eq!(beat(MavState::MAV_STATE_ACTIVE), Some(true));
         assert_eq!(beat(MavState::MAV_STATE_CRITICAL), Some(true));
+    }
+
+    fn rover_beat(kind: MavType, mode: u32, status: MavState, guided: bool) -> MavMessage {
+        let auto = if guided { MavModeFlag::MAV_MODE_FLAG_GUIDED_ENABLED } else { MavModeFlag::empty() };
+        MavMessage::HEARTBEAT(HEARTBEAT_DATA {
+            mavtype: kind,
+            autopilot: MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            system_status: status,
+            custom_mode: mode,
+            base_mode: MavModeFlag::MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | auto,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_rover_and_a_boat_link_as_a_rover() {
+        for kind in [MavType::MAV_TYPE_GROUND_ROVER, MavType::MAV_TYPE_SURFACE_BOAT] {
+            let mut st = LinkState::new();
+            let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+            handle_msg(&mut st, &hdr, rover_beat(kind, 10, MavState::MAV_STATE_ACTIVE, true));
+            assert_eq!((st.sample.ok, st.sample.frame.as_str(), st.sample.mode.as_str()), (true, "rover", "AUTO"));
+            // HOLD reports STANDBY and every other mode ACTIVE: neither is about the ground.
+            assert_eq!(st.sample.flying, None);
+            handle_msg(&mut st, &hdr, rover_beat(kind, 4, MavState::MAV_STATE_STANDBY, false));
+            assert_eq!((st.sample.mode.as_str(), st.sample.flying), ("HOLD", None));
+        }
+    }
+
+    #[test]
+    fn rover_controllers_fill_the_turn_and_speed_fields() {
+        use mavlink::dialects::ardupilotmega::{NAV_CONTROLLER_OUTPUT_DATA, PID_TUNING_DATA};
+        let mut st = LinkState::new();
+        let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+        let pid = |axis, desired, achieved| MavMessage::PID_TUNING(PID_TUNING_DATA { axis, desired, achieved, FF: 0.4, P: 0.1, ..Default::default() });
+        handle_msg(&mut st, &hdr, rover_beat(MavType::MAV_TYPE_GROUND_ROVER, 10, MavState::MAV_STATE_ACTIVE, true));
+        handle_msg(&mut st, &hdr, pid(PidTuningAxis::PID_TUNING_STEER, 30.0, 25.0));
+        handle_msg(&mut st, &hdr, pid(PidTuningAxis::PID_TUNING_ACCZ, 5.0, -1.0));
+        // Degrees per second come as degrees per second, and the speed keeps its sign.
+        assert_eq!((st.sample.yaw_des, st.sample.yaw_rate), (Some(30.0), 25.0));
+        assert_eq!((st.sample.spd_des, st.sample.spd), (Some(5.0), Some(-1.0)));
+        assert!((st.sample.yaw_ff.unwrap() - 0.4).abs() < 1e-6);
+        let nav = NAV_CONTROLLER_OUTPUT_DATA { nav_bearing: -90, wp_dist: 12, xtrack_error: -1.5, ..Default::default() };
+        handle_msg(&mut st, &hdr, MavMessage::NAV_CONTROLLER_OUTPUT(nav));
+        assert_eq!((st.sample.nav_hdg, st.sample.wp_dist, st.sample.xtrack), (Some(270.0), Some(12.0), Some(-1.5)));
+        assert_eq!((st.sample.tar, st.sample.pitch_tar, st.sample.alt_tar), (None, None, None));
+        // Out of an autopilot mode the message stops, so its last targets go.
+        handle_msg(&mut st, &hdr, rover_beat(MavType::MAV_TYPE_GROUND_ROVER, 0, MavState::MAV_STATE_ACTIVE, false));
+        assert_eq!((st.sample.nav_hdg, st.sample.wp_dist, st.sample.xtrack), (None, None, None));
+    }
+
+    #[test]
+    fn a_plane_nosewheel_does_not_read_as_yaw() {
+        use mavlink::dialects::ardupilotmega::PID_TUNING_DATA;
+        let mut st = LinkState::new();
+        st.sample.frame = "plane".into();
+        let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+        handle_msg(&mut st, &hdr, MavMessage::PID_TUNING(PID_TUNING_DATA { axis: PidTuningAxis::PID_TUNING_STEER, desired: 9.0, ..Default::default() }));
+        assert_eq!(st.sample.yaw_des, None);
+    }
+
+    /// VFR_HUD carries the size of the throttle: the sign comes from the live outputs.
+    #[test]
+    fn a_rovers_throttle_has_the_sign_of_its_motors() {
+        let mut s = Sample { frame: "rover".into(), ..Sample::empty() };
+        let set = |s: &mut Sample, params: &[(&str, f64)], raw: &[(u8, f64)]| {
+            s.params.clear();
+            s.live_nums.clear();
+            for (name, v) in params {
+                s.params.insert((*name).into(), *v);
+            }
+            for (out, pwm) in raw {
+                s.live_nums.insert(format!("SERVO_OUTPUT_RAW.servo{out}_raw"), *pwm);
+            }
+        };
+        assert!(!drives_back(&s), "nothing has arrived yet");
+        set(&mut s, &[("SERVO1_FUNCTION", 26.0), ("SERVO3_FUNCTION", 70.0)], &[(1, 1100.0), (3, 1600.0)]);
+        assert!(!drives_back(&s), "a steering output is no throttle");
+        set(&mut s, &[("SERVO1_FUNCTION", 26.0), ("SERVO3_FUNCTION", 70.0)], &[(1, 1900.0), (3, 1400.0)]);
+        assert!(drives_back(&s));
+        set(&mut s, &[("SERVO3_FUNCTION", 70.0), ("SERVO3_REVERSED", 1.0)], &[(3, 1400.0)]);
+        assert!(!drives_back(&s));
+        set(&mut s, &[("SERVO1_FUNCTION", 73.0), ("SERVO3_FUNCTION", 74.0)], &[(1, 1300.0), (3, 1600.0)]);
+        assert!(drives_back(&s), "it turns while it backs up");
+        // The + frame: motors 2 and 4 drive ahead, 1 and 3 sideways.
+        set(&mut s, &[("FRAME_TYPE", 3.0), ("SERVO1_FUNCTION", 33.0), ("SERVO2_FUNCTION", 34.0), ("SERVO3_FUNCTION", 35.0), ("SERVO4_FUNCTION", 36.0)], &[(1, 1900.0), (2, 1400.0), (3, 1900.0), (4, 1400.0)]);
+        assert!(drives_back(&s));
+        s.frame = "copter".into();
+        assert!(!drives_back(&s));
+    }
+
+    #[test]
+    fn a_rovers_stick_is_read_from_its_calibration() {
+        let mut s = Sample { frame: "rover".into(), ..Sample::empty() };
+        assert_eq!((rover_stick(&s, "roll", 1750), rover_stick(&s, "throttle", 1500)), (50.0, 0.0), "before the parameters arrive");
+        for (name, v) in [("RC3_MIN", 1000.0), ("RC3_MAX", 1900.0), ("RC3_TRIM", 1100.0), ("RC3_DZ", 30.0)] {
+            s.params.insert(name.into(), v);
+        }
+        assert_eq!((rover_stick(&s, "throttle", 1100), rover_stick(&s, "throttle", 1125)), (0.0, 0.0));
+        assert_eq!((rover_stick(&s, "throttle", 1515), rover_stick(&s, "throttle", 2000), rover_stick(&s, "throttle", 1000)), (50.0, 100.0, -100.0));
+        s.params.insert("RC3_REVERSED".into(), 1.0);
+        assert_eq!(rover_stick(&s, "throttle", 1515), -50.0);
+        assert_eq!(throttle_rest(&s), 1100);
+    }
+
+    #[test]
+    fn a_raw_command_must_be_one_the_dialect_knows() {
+        assert!(sendable(192, 0.0).is_some() && sendable(245, 1.0).is_some());
+        assert!(sendable(245, 2.0).is_none(), "it erases the storage");
+        assert!(sendable(65_000, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_rover_motor_test_goes_both_ways_and_the_servo_all_the_way() {
+        let mut s = Sample::empty();
+        s.frame = "copter".into();
+        assert!(motor_test_fits(&s, 8, 10.0, 2.0));
+        assert!(!motor_test_fits(&s, 1, -10.0, 2.0) && !motor_test_fits(&s, 1, 30.0, 2.0) && !motor_test_fits(&s, 1, 10.0, 5.0));
+        s.frame = "rover".into();
+        s.params.insert("SERVO1_FUNCTION".into(), 26.0);
+        assert!(motor_test_fits(&s, 1, -10.0, 2.0) && motor_test_fits(&s, 2, 100.0, 2.0));
+        assert!(!motor_test_fits(&s, 1, 100.0, 2.0) && !motor_test_fits(&s, 5, 10.0, 2.0) && !motor_test_fits(&s, 1, 0.0, 2.0));
+        // On an omni frame number 2 is a motor.
+        s.params.insert("SERVO1_FUNCTION".into(), 34.0);
+        assert!(!motor_test_fits(&s, 2, 100.0, 2.0));
     }
 
     #[test]
@@ -220,7 +372,7 @@ mod diagnostics_tests {
 
 #[cfg(test)]
 mod live_buffer_tests {
-    use super::{handle_msg, live_meta, wall_time, with_live_cleared, LinkState, Sample};
+    use super::{board_interval, handle_msg, live_meta, waits_for_boot, wall_time, with_live_cleared, LinkState, Sample};
     use mavlink::dialects::ardupilotmega::{
         ATTITUDE_DATA, DISTANCE_SENSOR_DATA, ESC_TELEMETRY_1_TO_4_DATA, GLOBAL_POSITION_INT_DATA, OPTICAL_FLOW_DATA,
         RANGEFINDER_DATA, SIM_STATE_DATA, SIMSTATE_DATA, MavMessage,
@@ -524,6 +676,42 @@ mod live_buffer_tests {
     }
 
     #[test]
+    fn a_rovers_radio_failsafe_switched_off_without_a_radio_waits_for_a_boot() {
+        let needs = |frame: &str, value: f64, rc: Option<u16>| {
+            let mut st = LinkState::new();
+            st.sample.frame = frame.into();
+            if let Some(thr) = rc {
+                st.sample.rc = vec![1500, 1500, thr, 1500];
+            }
+            waits_for_boot(&st, "FS_THR_ENABLE", value)
+        };
+        assert!(needs("rover", 0.0, None) && needs("rover", 0.0, Some(0)) && needs("rover", 0.0, Some(900)));
+        assert!(!needs("rover", 0.0, Some(1500)) && !needs("rover", 1.0, None) && !needs("copter", 0.0, None));
+        // Without the metadata too: it is not read yet on the first link of a vehicle type.
+        assert!(waits_for_boot(&LinkState::new(), "BATT_MONITOR", 0.0));
+    }
+
+    #[test]
+    fn a_message_is_asked_no_faster_than_the_main_loop_allows() {
+        let at = |frame: &str, hz: Option<f64>, us: f32| {
+            let mut st = LinkState::new();
+            st.sample.frame = frame.into();
+            if let Some(hz) = hz {
+                st.sample.params.insert("SCHED_LOOP_RATE".into(), hz);
+            }
+            board_interval(&st, us)
+        };
+        // 0.8 of 50 Hz is one message in 25 ms; ArduPilot refuses 20 ms.
+        assert_eq!(at("rover", None, 20_000.0), 25_000.0);
+        assert_eq!(at("plane", Some(50.0), 20_000.0), 25_000.0);
+        assert_eq!(at("rover", Some(100.0), 20_000.0), 20_000.0);
+        assert_eq!(at("copter", Some(400.0), 20_000.0), 20_000.0);
+        assert_eq!(at("plane", None, 20_000.0), 20_000.0);
+        assert_eq!(at("rover", None, 100_000.0), 100_000.0);
+        assert_eq!((at("rover", None, -1.0), at("rover", None, 0.0), at("copter", Some(400.0), 0.0)), (-1.0, 25_000.0, 0.0));
+    }
+
+    #[test]
     fn a_named_float_keeps_the_script_name() {
         let mut st = LinkState::new();
         let hdr = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
@@ -650,11 +838,15 @@ mod storage_wipe_tests {
 
 #[cfg(test)]
 mod connect_fill_tests {
-    use super::PRIORITY_PARAMS;
+    use super::{priority_params, PRIORITY_PARAMS};
     use std::collections::HashSet;
 
     #[test]
     fn live_screen_params_are_named_once() {
+        for name in priority_params("rover") {
+            assert_eq!(priority_params("rover").iter().filter(|n| *n == name).count(), 1, "{name}");
+        }
+        assert!(priority_params("rover").contains(&"ATC_STR_RAT_FF"));
         let mut seen = HashSet::new();
         for name in PRIORITY_PARAMS {
             assert!(seen.insert(*name), "{name}");
@@ -692,7 +884,7 @@ mod param_file_tests {
 
 #[cfg(test)]
 mod reboot_wait {
-    use super::{reboot_back_at, reboot_gap, reboot_heartbeat, reboot_started, rebooting, wall_time};
+    use super::{reboot_back_at, reboot_clock, reboot_gap, reboot_heartbeat, reboot_started, rebooting, wall_time};
 
     #[test]
     fn a_reboot_ends_on_a_heartbeat_after_the_gap() {
@@ -709,6 +901,10 @@ mod reboot_wait {
         reboot_heartbeat(wall_time() + 1.0);
         assert!(!rebooting());
         assert!(reboot_back_at() >= sent - 0.001, "the return time is what a waiting caller reads");
+        // A simulator boots in less than a second: no gap, but its clock starts again.
+        reboot_started();
+        reboot_clock();
+        assert!(!rebooting(), "a new clock ends the reboot without a gap");
     }
 }
 
@@ -887,7 +1083,7 @@ mod param_file_live {
         };
         let mut differ = Vec::new();
         for (name, value) in &st.sample.params {
-            if moves(name) || PRIORITY_PARAMS.contains(&name.as_str()) && !by_file.contains_key(name) {
+            if moves(name) || priority_params(&st.sample.frame).contains(&name.as_str()) && !by_file.contains_key(name) {
                 continue;
             }
             match by_file.get(name) {
@@ -1419,11 +1615,100 @@ mod init_reboot {
         let next = HashMap::from([("BATT_MONITOR".to_string(), 0.0), ("ATC_RAT_RLL_P".to_string(), 0.2), ("SERIAL1_PROTOCOL".to_string(), 2.0)]);
         let at_boot = |name: &str| name == "BATT_MONITOR" || name == "SERIAL1_PROTOCOL";
         let now = HashMap::from([("BATT_MONITOR".to_string(), 4.0), ("ATC_RAT_RLL_P".to_string(), 0.1), ("SERIAL1_PROTOCOL".to_string(), 2.0)]);
-        assert_eq!(init_reboot_names(&names, &next, &now, at_boot), vec!["BATT_MONITOR".to_string()]);
+        assert_eq!(init_reboot_names(&names, &next, &now, false, at_boot), vec!["BATT_MONITOR".to_string()]);
         let same = HashMap::from([("BATT_MONITOR".to_string(), 0.0), ("SERIAL1_PROTOCOL".to_string(), 2.0)]);
-        assert!(init_reboot_names(&names, &next, &same, at_boot).is_empty());
+        assert!(init_reboot_names(&names, &next, &same, true, at_boot).is_empty());
+        // The whole set is read and the vehicle has no such parameter: nothing to wait for. A sailboat's airspeed
+        // parameters, hidden while the sensor is off, are such a case.
+        let hidden = HashMap::from([("BATT_MONITOR".to_string(), 0.0)]);
+        assert!(init_reboot_names(&names, &next, &hidden, true, at_boot).is_empty());
         // Not read yet: counted as a change.
-        assert_eq!(init_reboot_names(&names, &next, &HashMap::new(), at_boot), vec!["BATT_MONITOR".to_string(), "SERIAL1_PROTOCOL".to_string()]);
+        assert_eq!(init_reboot_names(&names, &next, &HashMap::new(), false, at_boot), vec!["BATT_MONITOR".to_string(), "SERIAL1_PROTOCOL".to_string()]);
     }
 }
 
+#[cfg(test)]
+mod restore {
+    use super::*;
+    use mavlink::dialects::ardupilotmega::{PARAM_VALUE_DATA, MavParamType};
+    use mavlink::error::{MessageReadError, MessageWriteError};
+    use std::collections::VecDeque;
+
+    /// A vehicle that answers reads and writes by name, as ArduPilot does also for a group that is off, and says
+    /// nothing about a name it does not have.
+    struct Board {
+        params: Mutex<HashMap<String, f32>>,
+        out: Mutex<VecDeque<MavMessage>>,
+        asked: Mutex<usize>,
+    }
+
+    impl MavConnection<MavMessage> for Board {
+        fn recv(&self) -> Result<(MavHeader, MavMessage), MessageReadError> {
+            match self.out.lock().unwrap().pop_front() {
+                Some(msg) => Ok((MavHeader { system_id: 1, component_id: 1, sequence: 0 }, msg)),
+                None => Err(MessageReadError::Io(std::io::ErrorKind::WouldBlock.into())),
+            }
+        }
+        fn send(&self, _: &MavHeader, data: &MavMessage) -> Result<usize, MessageWriteError> {
+            let name = match data {
+                MavMessage::PARAM_REQUEST_READ(ask) => {
+                    *self.asked.lock().unwrap() += 1;
+                    param_name(&ask.param_id[..])
+                }
+                MavMessage::PARAM_SET(set) => {
+                    let name = param_name(&set.param_id[..]);
+                    if let Some(value) = self.params.lock().unwrap().get_mut(&name) {
+                        *value = set.param_value;
+                    }
+                    name
+                }
+                _ => return Ok(0),
+            };
+            if let Some(value) = self.params.lock().unwrap().get(&name) {
+                self.out.lock().unwrap().push_back(MavMessage::PARAM_VALUE(PARAM_VALUE_DATA {
+                    param_id: param_id(&name),
+                    param_value: *value,
+                    param_type: MavParamType::MAV_PARAM_TYPE_REAL32,
+                    param_count: 2,
+                    param_index: u16::MAX,
+                }));
+            }
+            Ok(0)
+        }
+        fn recv_raw(&self) -> Result<mavlink::MAVLinkMessageRaw, MessageReadError> { unimplemented!() }
+        fn try_recv(&self) -> Result<(MavHeader, MavMessage), MessageReadError> { self.recv() }
+        fn send_raw(&self, _: &mavlink::MAVLinkMessageRaw) -> Result<usize, MessageWriteError> { unimplemented!() }
+        fn set_protocol_version(&mut self, _: mavlink::MavlinkVersion) {}
+        fn protocol_version(&self) -> mavlink::MavlinkVersion { mavlink::MavlinkVersion::V2 }
+        fn set_allow_recv_any_version(&mut self, _: bool) {}
+        fn allow_recv_any_version(&self) -> bool { true }
+    }
+
+    #[test]
+    fn a_restore_reaches_the_parameters_of_a_group_that_is_off() {
+        let on_board = [("Q_ENABLE", 0.0), ("ARSPD_TYPE", 0.0), ("Q_ANGLE_MAX", 3000.0), ("Q_RTL_ALT", 15.0), ("BATT2_MONITOR", 0.0)];
+        let board = Board {
+            params: Mutex::new(on_board.iter().map(|(name, value)| (name.to_string(), *value)).collect()),
+            out: Mutex::default(),
+            asked: Mutex::default(),
+        };
+        let mut st = LinkState::new();
+        st.sample.ok = true;
+        st.sample.armed = false;
+        st.sample.heartbeat_at = wall_time();
+        st.sample.frame = "plane".into();
+        // The list the vehicle sent: the switches, and not what stands behind them.
+        for name in ["Q_ENABLE", "BATT2_MONITOR"] {
+            st.sample.params.insert(name.into(), 0.0);
+        }
+        st.sample.param_count = 2;
+        st.sample.param_indices = [0, 1].into();
+        let file: Vec<(String, f64)> = [("BATT2_MONITOR", 4.0), ("BATT2_VOLT_PIN", 18.0), ("Q_ANGLE_MAX", 2500.0), ("Q_ENABLE", 1.0), ("Q_RTL_ALT", 15.0), ("NOT_A_NAME", 1.0)]
+            .map(|(name, value)| (name.to_string(), value)).into();
+        let report = restore_params(&board, &mut st, &file, |_| {}).unwrap();
+        assert_eq!((report.wrote, report.unchanged, report.missing, report.after_reboot, report.failed), (3, 1, 1, 1, 0));
+        let now = board.params.lock().unwrap();
+        assert_eq!((now["Q_ENABLE"], now["Q_ANGLE_MAX"], now["Q_RTL_ALT"], now["BATT2_MONITOR"]), (1.0, 2500.0, 15.0, 4.0));
+        assert_eq!(*board.asked.lock().unwrap(), 4, "only the names the list lacks are asked for, once each");
+    }
+}

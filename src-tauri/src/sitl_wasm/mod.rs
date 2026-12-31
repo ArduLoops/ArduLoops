@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tungstenite::handshake::server::{Request, Response};
 use tungstenite::{Message, WebSocket};
@@ -20,7 +20,7 @@ const HOST_HTML: &str = include_str!("host.html");
 const WORKER_JS: &str = include_str!("worker.js");
 
 /// Firmware files the page may load. Anything else is 404.
-const FILES: &[&str] = &["arducopter.js", "arducopter.wasm", "arduplane.js", "arduplane.wasm"];
+const FILES: &[&str] = &["arducopter.js", "arducopter.wasm", "arduplane.js", "arduplane.wasm", "ardurover.js", "ardurover.wasm"];
 
 const SERIAL_APP: u8 = 0;
 const SERIAL_GCS: u8 = 1;
@@ -88,6 +88,10 @@ struct State {
     error: Option<String>,
     /// The WebSocket closed after `up`.
     ended: bool,
+    /// Why it closed, for the status.
+    why: String,
+    /// The firmware rebooted at this time: the page starts a new worker, which connects again.
+    rebooting: Option<Instant>,
 }
 
 /// One running WASM SITL. Dropping it does not stop it: call `stop`.
@@ -100,8 +104,13 @@ pub struct WasmRun {
 impl WasmRun {
     /// Bind the ports and the page server. The caller opens `url` in a WebView.
     pub fn start(launch: Launch) -> Result<Self, String> {
-        let app = TcpListener::bind(APP_ADDR).map_err(|e| format!("TCP {APP_ADDR}: {e}"))?;
-        let gcs = TcpListener::bind(GCS_ADDR).map_err(|e| format!("TCP {GCS_ADDR}: {e}"))?;
+        // Without it the page would only wait for a vehicle that never comes.
+        let program = format!("{}.wasm", launch.binary);
+        if firmware_file(&program).is_none() {
+            return Err(format!("no {program} in this build"));
+        }
+        let app = bind_free(APP_ADDR)?;
+        let gcs = bind_free(GCS_ADDR)?;
         let udp = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("UDP: {e}"))?;
         let http = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("SITL page server: {e}"))?;
         let port = http.local_addr().map_err(|e| e.to_string())?.port();
@@ -137,7 +146,16 @@ impl WasmRun {
 
     /// The WebSocket closed: the window or the worker is gone.
     pub fn ended(&self) -> bool {
-        self.state.lock().map(|s| s.ended || s.error.is_some()).unwrap_or(true)
+        self.state.lock().map(|s| s.ended || s.error.is_some() || s.rebooting.is_some_and(|at| at.elapsed() > START_TIMEOUT)).unwrap_or(true)
+    }
+
+    /// Why the run ended, as far as it is known.
+    pub fn end_reason(&self) -> String {
+        let Ok(s) = self.state.lock() else { return String::new() };
+        if let Some(err) = &s.error {
+            return err.clone();
+        }
+        if s.rebooting.is_some() { "the firmware rebooted and did not start again".into() } else { s.why.clone() }
     }
 
     pub fn stop(&self) {
@@ -148,6 +166,21 @@ impl WasmRun {
 impl Drop for WasmRun {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Bind a TCP port. The listeners of the run that was just stopped close within their next poll, so a port in use
+/// gets a moment to come free.
+fn bind_free(addr: &str) -> Result<TcpListener, String> {
+    let mut tries = 0;
+    loop {
+        match TcpListener::bind(addr) {
+            Err(e) if e.kind() == ErrorKind::AddrInUse && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            bound => return bound.map_err(|e| format!("TCP {addr}: {e}")),
+        }
     }
 }
 
@@ -217,11 +250,7 @@ impl Relay {
                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
                 }
             }
-            if let Ok(mut c) = relay.clients.lock() {
-                for s in c.iter_mut().filter_map(Option::take) {
-                    let _ = s.shutdown(std::net::Shutdown::Both);
-                }
-            }
+            relay.hang_up();
         });
     }
 
@@ -252,7 +281,7 @@ impl Relay {
                             return;
                         }
                     }
-                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                    Err(e) if crate::udp::no_data_yet(&e) => {}
                     Err(_) => return,
                 }
             }
@@ -293,6 +322,15 @@ impl Relay {
         if let Some(s) = slot.as_mut() {
             if s.write_all(bytes).is_err() {
                 *slot = None;
+            }
+        }
+    }
+
+    /// Close the TCP clients, as native SITL does when it boots again: they connect anew and read the parameters again.
+    fn hang_up(&self) {
+        if let Ok(mut c) = self.clients.lock() {
+            for s in c.iter_mut().filter_map(Option::take) {
+                let _ = s.shutdown(std::net::Shutdown::Both);
             }
         }
     }
@@ -414,14 +452,21 @@ fn websocket(stream: TcpStream, stop: &AtomicBool, state: &Mutex<State>, relay: 
         }
     };
     let mut ws = tungstenite::accept_hdr(stream, only_local).map_err(|e| std::io::Error::other(e.to_string()))?;
-    ws.get_ref().set_read_timeout(Some(Duration::from_millis(5)))?;
+    // Not a read timeout: on Windows a recv whose timeout ends as data comes can fail with the read still pending (997),
+    // and a WebSocket stream cannot go on after lost bytes.
+    ws.get_ref().set_nonblocking(true)?;
     relay.drain();
     let result = pump(&mut ws, stop, state, relay);
     let _ = ws.close(None);
     let _ = ws.flush();
     if let Ok(mut s) = state.lock() {
-        if s.up {
+        if s.up && s.rebooting.is_none() {
             s.ended = true;
+            s.why = match &result {
+                Ok(()) => "the simulator page closed".into(),
+                Err(e) => format!("the connection to the simulator page broke: {e}"),
+            };
+            log::warn!("sitl wasm ended: {}", s.why);
         }
     }
     result
@@ -430,11 +475,15 @@ fn websocket(stream: TcpStream, stop: &AtomicBool, state: &Mutex<State>, relay: 
 fn pump(ws: &mut WebSocket<TcpStream>, stop: &AtomicBool, state: &Mutex<State>, relay: &Relay) -> std::io::Result<()> {
     let err = |e: tungstenite::Error| std::io::Error::other(e.to_string());
     let rx = relay.from_ports.lock().map_err(|_| std::io::Error::other("relay"))?;
+    let blocked = |e: &tungstenite::Error| matches!(e, tungstenite::Error::Io(e) if e.kind() == ErrorKind::WouldBlock);
+    let mut unsent = false;
     while !stop.load(Ordering::SeqCst) {
+        let mut idle = false;
         match ws.read() {
             Ok(Message::Binary(frame)) => {
                 if let Ok(mut s) = state.lock() {
                     s.up = true;
+                    s.rebooting = None;
                 }
                 if frame.first() == Some(&EEPROM_FRAME) {
                     save_eeprom(&relay.eeprom, &frame[1..]);
@@ -453,19 +502,32 @@ fn pump(ws: &mut WebSocket<TcpStream>, stop: &AtomicBool, state: &Mutex<State>, 
                     return Ok(());
                 }
                 log::info!("sitl wasm page: {text}");
+                if text == "reboot" {
+                    if let Ok(mut s) = state.lock() {
+                        s.rebooting = Some(Instant::now());
+                    }
+                    relay.hang_up();
+                }
             }
             Ok(Message::Close(_)) => return Ok(()),
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) if blocked(&e) => idle = true,
             Err(e) => return Err(err(e)),
         }
-        let mut wrote = false;
         while let Ok(frame) = rx.try_recv() {
-            ws.write(Message::Binary(frame.into())).map_err(err)?;
-            wrote = true;
+            // A frame the socket does not take now stays in the buffer for the next flush.
+            ws.write(Message::Binary(frame.into())).or_else(|e| if blocked(&e) { Ok(()) } else { Err(err(e)) })?;
+            unsent = true;
         }
-        if wrote {
-            ws.flush().map_err(err)?;
+        if unsent {
+            match ws.flush() {
+                Ok(()) => unsent = false,
+                Err(e) if blocked(&e) => {}
+                Err(e) => return Err(err(e)),
+            }
+        }
+        if idle {
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
     Ok(())
@@ -592,5 +654,117 @@ mod tests {
     fn only_firmware_files() {
         assert!(FILES.contains(&"arducopter.wasm"));
         assert!(!FILES.contains(&"../Cargo.toml"));
+    }
+
+    /// The next vehicle starts right after the last one stops.
+    #[test]
+    fn a_port_that_is_being_closed_is_waited_for() {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = held.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        assert!(bind_free(&addr).is_ok());
+    }
+
+    /// The page sends every few milliseconds, just as often as the relay looks for it: no byte may be lost there.
+    #[test]
+    fn a_steady_stream_arrives_whole() {
+        let seconds = std::env::var("ARDULOOPS_STREAM_TEST_S").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
+        let runs: Vec<_> = (0..8u64).map(|lane| std::thread::spawn(move || {
+            let eeprom = std::env::temp_dir().join(format!("arduloops-eeprom-stream-{}-{lane}.bin", std::process::id()));
+            let relay = Relay::new(UdpSocket::bind("127.0.0.1:0").unwrap(), eeprom).unwrap();
+            let gcs = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut station = TcpStream::connect(gcs.local_addr().unwrap()).unwrap();
+            relay.clients.lock().unwrap()[SERIAL_APP as usize] = Some(gcs.accept().unwrap().0);
+            let http = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = http.local_addr().unwrap().port();
+            let stop = Arc::new(AtomicBool::new(false));
+            let relay_end = std::thread::spawn({
+                let stop = stop.clone();
+                move || websocket(http.accept().unwrap().0, &stop, &Mutex::new(State::default()), &relay).map_err(|e| e.to_string())
+            });
+            let reader = std::thread::spawn(move || {
+                let mut got = Vec::new();
+                let _ = station.read_to_end(&mut got);
+                got
+            });
+            let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = stream.set_nodelay(true);
+            let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/sitl/ws"), stream).unwrap();
+            let mut sent = Vec::new();
+            let t0 = Instant::now();
+            let mut n = 0u64;
+            while t0.elapsed() < Duration::from_secs(seconds) {
+                let part: Vec<u8> = (0..20 + (n * 37 + lane) % 300).map(|i| (n + i) as u8).collect();
+                let mut frame = vec![SERIAL_APP];
+                frame.extend_from_slice(&part);
+                if ws.send(Message::Binary(frame.into())).is_err() {
+                    break;
+                }
+                sent.extend_from_slice(&part);
+                n += 1;
+                std::thread::sleep(Duration::from_micros(200 + (n * 613) % 5400));
+            }
+            let _ = ws.close(None);
+            while ws.read().is_ok() {}
+            let end = relay_end.join().unwrap();
+            (end, sent.len(), reader.join().unwrap() == sent, n)
+        })).collect();
+        for run in runs {
+            let (end, bytes, whole, frames) = run.join().unwrap();
+            println!("{frames} frames, {bytes} bytes, whole {whole}, {end:?}");
+            assert!(end.is_ok() && whole, "{frames} frames, {bytes} bytes, whole {whole}, {end:?}");
+        }
+    }
+
+    /// worker.js refuses a program it does not know, whatever the app serves.
+    #[test]
+    fn a_reboot_keeps_the_run_and_its_parameters() {
+        let eeprom = std::env::temp_dir().join(format!("arduloops-eeprom-{}.bin", std::process::id()));
+        let relay = Relay::new(UdpSocket::bind("127.0.0.1:0").unwrap(), eeprom.clone()).unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let run = WasmRun { stop: Arc::new(AtomicBool::new(false)), state: state.clone(), url: String::new() };
+        // A ground station on SERIAL0.
+        let gcs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut station = TcpStream::connect(gcs.local_addr().unwrap()).unwrap();
+        relay.clients.lock().unwrap()[SERIAL_APP as usize] = Some(gcs.accept().unwrap().0);
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = http.local_addr().unwrap().port();
+        let stop = run.stop.clone();
+        std::thread::spawn(move || serve(http, stop, state, relay));
+        // One worker: its first bytes, then what it says, then the connection closes.
+        let worker = |frames: Vec<Message>| {
+            let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/sitl/ws"), stream).unwrap();
+            for frame in frames {
+                ws.send(frame).unwrap();
+            }
+            ws.close(None).unwrap();
+            while ws.read().is_ok() {}
+        };
+        let bytes = |data: &[u8]| Message::Binary(data.to_vec().into());
+        worker(vec![bytes(&[SERIAL_APP, 1]), bytes(&[EEPROM_FRAME, 7, 8]), Message::Text("reboot".into())]);
+        assert!(!run.ended(), "a reboot is not the end of the run");
+        station.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut got = Vec::new();
+        assert!(station.read_to_end(&mut got).is_ok(), "the station's connection closes, so it reads the vehicle again");
+        assert_eq!(got, [1]);
+        // What the firmware saved is there before the next worker asks for it.
+        assert_eq!(std::fs::read(&eeprom).unwrap(), [7, 8]);
+        worker(vec![bytes(&[SERIAL_APP, 1])]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(run.ended(), "a closed connection without a reboot ends it");
+        assert_eq!(run.end_reason(), "the simulator page closed");
+        let _ = std::fs::remove_file(&eeprom);
+    }
+
+    #[test]
+    fn the_worker_runs_every_program_the_app_serves() {
+        let rule = WORKER_JS.split("/^ardu(").nth(1).and_then(|s| s.split(")$/").next()).unwrap();
+        let known: Vec<String> = rule.split('|').map(|name| format!("ardu{name}.js")).collect();
+        let served: Vec<&str> = FILES.iter().copied().filter(|f| f.ends_with(".js")).collect();
+        assert_eq!(known, served);
     }
 }

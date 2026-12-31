@@ -8,6 +8,7 @@ import { markShape, splitNote } from "../lib/vehicleHeader";
 import { hasProfile, profileChips, readProfile } from "../lib/vehicleProfile";
 import { NoteEditor, ProfileEditor, VehicleMark, type Controller } from "./ControllerBoard";
 import { VehicleLogs } from "./VehicleLogs";
+import { VEHICLE_NAME, asVehicle } from "../lib/vehicle";
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const TABS = ["params", "logs", "chats"] as const;
@@ -76,7 +77,7 @@ export function BoardView({ boardKey, onClose }: { boardKey: string; onClose: ()
   if (!row) return <section className="scope work board-view"><p className="bv-empty">{t("Loading…")}</p></section>;
 
   const fromCloud = row.source === "cloud";
-  const vehicle = (row.vehicle === "plane" ? "plane" : row.vehicle === "copter" ? "copter" : "") as "copter" | "plane" | "";
+  const vehicle = asVehicle(row.vehicle);
   const note = splitNote(row.comment);
   const shape = markShape(vehicle, saved?.params);
   const profile = readProfile(row.profile);
@@ -91,7 +92,7 @@ export function BoardView({ boardKey, onClose }: { boardKey: string; onClose: ()
     comment: row.comment,
     profile: row.profile,
   };
-  const boardLine = [row.board_name || t("Board {id}", { id: row.board_id }), vehicle === "plane" ? "Plane" : vehicle === "copter" ? "Copter" : ""]
+  const boardLine = [row.board_name || t("Board {id}", { id: row.board_id }), vehicle ? VEHICLE_NAME[vehicle] : ""]
     .filter(Boolean)
     .join(" · ");
 
@@ -123,7 +124,7 @@ export function BoardView({ boardKey, onClose }: { boardKey: string; onClose: ()
                   : <button type="button" key={text} className="vb-chip prof" title={t("From your vehicle profile")} onClick={() => setProfileOpen(true)}>{text}</button>
                 ))}
                 {hasProfile(profile) || fromCloud ? null : (
-                  <button type="button" className="vb-chip add" title={t("Props, cells, weight and how it flies")} onClick={() => setProfileOpen(true)}>
+                  <button type="button" className="vb-chip add" title={t(vehicle === "rover" ? "Battery, weight, size and motors" : "Props, cells, weight and how it flies")} onClick={() => setProfileOpen(true)}>
                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z" /></svg>
                     {t("Vehicle profile")}
                   </button>

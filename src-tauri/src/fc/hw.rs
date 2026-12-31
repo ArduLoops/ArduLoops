@@ -148,6 +148,25 @@ fn resolved(lines: Vec<String>) -> Vec<Vec<String>> {
     out
 }
 
+/// The battery inputs a board defines, each as the parameters its defines are the defaults of
+/// (AP_BattMonitor_Analog.cpp): `HAL_BATT2_VOLT_SCALE 21.0` is BATT2_VOLT_MULT 21. `reads_up_to_v` is the battery
+/// voltage at the top of the pin's range: 3.3 V at the converter (AnalogIn.cpp), times the pin's own `SCALE(n)`, times
+/// the multiplier.
+pub fn batteries(lines: &[String]) -> Vec<BTreeMap<String, f64>> {
+    let rows = resolved(lines.to_vec());
+    let value = |name: &str| rows.iter().rev().find(|w| w[0] == "define" && w.get(1).map(String::as_str) == Some(name)).and_then(|w| w.get(2)?.parse::<f64>().ok());
+    ["BATT", "BATT2"].iter().filter_map(|batt| {
+        let mut set: BTreeMap<String, f64> = [("MONITOR_DEFAULT", "MONITOR"), ("VOLT_PIN", "VOLT_PIN"), ("VOLT_SCALE", "VOLT_MULT"), ("CURR_PIN", "CURR_PIN"), ("CURR_SCALE", "AMP_PERVLT")]
+            .iter().filter_map(|(define, param)| Some((format!("{batt}_{param}"), value(&format!("HAL_{batt}_{define}"))?))).collect();
+        if let (Some(mult), true) = (set.get(&format!("{batt}_VOLT_MULT")).copied(), set.contains_key(&format!("{batt}_VOLT_PIN"))) {
+            let label = format!("{batt}_VOLTAGE_SENS");
+            let scale = rows.iter().rev().find(|w| w.get(1) == Some(&label)).and_then(|w| w.iter().find_map(|word| word.strip_prefix("SCALE(")?.strip_suffix(')')?.parse::<f64>().ok())).unwrap_or(1.0);
+            set.insert("reads_up_to_v".into(), (3.3 * scale * mult * 10.0).round() / 10.0);
+        }
+        set.keys().any(|name| name.ends_with("_PIN")).then_some(set)
+    }).collect()
+}
+
 pub fn from_hwdef(board: &str, lines: Vec<String>, ids: &BTreeMap<String, u32>) -> Hw {
     let rows = resolved(lines);
     let mut hw = Hw { board: board.into(), ..Hw::default() };
@@ -544,6 +563,21 @@ mod tests {
         d.gyro = Some("BMI270".into());
         d.baro = Some("DPS310".into());
         from_dump(&d)
+    }
+
+    #[test]
+    fn the_battery_inputs_of_a_board_are_parameters() {
+        let lines: Vec<String> = ["define HAL_BATT_MONITOR_DEFAULT 4", "define HAL_BATT_VOLT_PIN 10", "define HAL_BATT_CURR_PIN 11", "define HAL_BATT_VOLT_SCALE 11.0", "define HAL_BATT_CURR_SCALE 66.7", "PA4 BATT2_VOLTAGE_SENS ADC1 SCALE(1)", "define HAL_BATT2_VOLT_PIN 18", "define HAL_BATT2_VOLT_SCALE 21.0"].map(str::to_string).to_vec();
+        let found = batteries(&lines);
+        assert_eq!(found[0]["reads_up_to_v"], 36.3);
+        let doubled: Vec<String> = lines.iter().map(|line| line.replace("SCALE(1)", "SCALE(2)")).collect();
+        assert_eq!(batteries(&doubled)[1]["reads_up_to_v"], 138.6);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0]["BATT_VOLT_MULT"], found[0]["BATT_AMP_PERVLT"], found[0]["BATT_MONITOR"]), (11.0, 66.7, 4.0));
+        assert_eq!(found[1], BTreeMap::from([("BATT2_VOLT_PIN".to_string(), 18.0), ("BATT2_VOLT_MULT".to_string(), 21.0), ("reads_up_to_v".to_string(), 69.3)]));
+        // A board that takes the pins of the one it includes away has no input left.
+        let gone: Vec<String> = lines.iter().cloned().chain(["undef HAL_BATT_VOLT_PIN HAL_BATT_CURR_PIN HAL_BATT2_VOLT_PIN".to_string()]).collect();
+        assert!(batteries(&gone).is_empty());
     }
 
     #[test]

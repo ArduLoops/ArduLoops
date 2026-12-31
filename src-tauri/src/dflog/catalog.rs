@@ -24,7 +24,7 @@ pub fn list_logs() -> Value {
     let Ok(vehicles) = fs::read_dir(&root) else {
         return json!({ "source": "downloaded", "logs": rows });
     };
-    let mut kept = serde_json::Map::new();
+    let mut on_disk = std::collections::BTreeSet::new();
     for vehicle in vehicles.flatten() {
         let Ok(files) = fs::read_dir(vehicle.path()) else { continue };
         for file in files.flatten() {
@@ -43,7 +43,7 @@ pub fn list_logs() -> Value {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let fact = log_fact(&mut facts, &path, &id, bytes, mtime);
-            kept.insert(id.clone(), fact.clone());
+            on_disk.insert(id.clone());
             rows.push(json!({
                 "id": id,
                 "bytes": bytes,
@@ -58,9 +58,13 @@ pub fn list_logs() -> Value {
             }
         }
     }
-    // `facts` already holds the new rows; compare with what was on disk.
-    if kept != before {
-        let _ = fs::write(facts_path(), Value::Object(kept).to_string());
+    let mut read_now = facts;
+    read_now.retain(|id, fact| before.get(id) != Some(fact));
+    if !read_now.is_empty() || before.keys().any(|id| !on_disk.contains(id)) {
+        change_facts(|stored| {
+            add_facts(stored, read_now);
+            stored.retain(|id, _| on_disk.contains(id) || root.join(id).is_file());
+        });
     }
     rows.sort_by(|a, b| {
         b["saved_at"].as_str().unwrap_or("").cmp(a["saved_at"].as_str().unwrap_or(""))
@@ -173,6 +177,31 @@ fn read_facts() -> serde_json::Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// Adds what a list read from the files. A row stored meanwhile for the same file stays: it may have a scan by now.
+fn add_facts(stored: &mut serde_json::Map<String, Value>, read_now: serde_json::Map<String, Value>) {
+    for (id, fact) in read_now {
+        let same_file = |old: &Value| old["bytes"] == fact["bytes"] && old["mtime"] == fact["mtime"];
+        if !stored.get(&id).is_some_and(same_file) {
+            stored.insert(id, fact);
+        }
+    }
+}
+
+/// Changes the stored facts, one writer at a time. The file is put in place whole: a reader beside it sees the old
+/// facts or the new ones, never a part of them, which would read as no facts at all.
+fn change_facts(change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    static FACTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = FACTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut facts = read_facts();
+    change(&mut facts);
+    let path = facts_path();
+    let tmp = path.with_extension("json.tmp");
+    let raw = Value::Object(facts).to_string();
+    if fs::write(&tmp, &raw).is_err() || fs::rename(&tmp, &path).is_err() {
+        let _ = fs::write(&path, raw);
+    }
+}
+
 fn log_fact(facts: &mut serde_json::Map<String, Value>, path: &std::path::Path, id: &str, bytes: u64, mtime: u64) -> Value {
     if let Some(hit) = facts.get(id) {
         if hit["bytes"].as_u64() == Some(bytes) && hit["mtime"].as_u64() == Some(mtime) {
@@ -194,15 +223,20 @@ fn find_stored_hash(hash: &str) -> Option<String> {
     if hash.len() != 16 {
         return None;
     }
-    let root = logs_root();
-    for vehicle in fs::read_dir(&root).ok()?.flatten() {
-        for file in fs::read_dir(vehicle.path()).ok()?.flatten() {
+    stored_hash_under(&logs_root(), hash)
+}
+
+fn stored_hash_under(root: &std::path::Path, hash: &str) -> Option<String> {
+    for vehicle in fs::read_dir(root).ok()?.flatten() {
+        // `.facts.json` stands beside the vehicle folders.
+        let Ok(files) = fs::read_dir(vehicle.path()) else { continue };
+        for file in files.flatten() {
             let name = file.file_name();
             let name = name.to_string_lossy();
             let mark = name.as_bytes().get(hash.len()).copied();
             if name.starts_with(hash) && (mark == Some(b'_') || mark == Some(b'-')) && name.ends_with(".bin") {
                 let path = file.path();
-                let rel = path.strip_prefix(&root).ok()?;
+                let rel = path.strip_prefix(root).ok()?;
                 return Some(rel.to_string_lossy().replace('\\', "/"));
             }
         }
@@ -283,15 +317,12 @@ pub fn inspect(id: &str) -> Value {
     let mut hash = Sha256::new();
     hash.update(&bytes);
     let digest = hex_prefix(&hash.finalize());
-    let names: Vec<_> = formats.values().map(|f| f.name.clone()).collect();
     let (modes, armed) = flight_intervals(&bytes);
     json!({
         "ok": true,
         "id": id,
         "bytes": bytes.len(),
         "sha256_16": digest,
-        "messages": names.len(),
-        "names": names,
         "counts": counts,
         "first_us": first_us,
         "last_us": last_us,
@@ -304,19 +335,11 @@ pub fn inspect(id: &str) -> Value {
         "modes": modes,
         "armed": armed,
         "limits": { "query_rows": 200, "fft_samples": 8192 },
-        "note": concat!(
-            "modes and armed are intervals. ",
-            "Each item is state, start_us, end_us, start_s, and end_s. ",
-            "state is the number stored in the log, not a flight-mode name. ",
-            "An empty list means that message has no rows. ",
-            "A later interval with the same state is a separate stretch. ",
-            "start_us and end_us are the bounds of that stretch. ",
-            "The flight in a mode is the overlap of that mode interval and an armed interval. ",
-            "A later compute that passes wider bounds returns that wider interval, not this stretch. ",
-            "A count of zero means that message was not written. ",
-            "It does not say the vehicle cannot estimate that quantity, and it does not say another message's controller was off. ",
-            "tail_incomplete true means the file ended inside a message. ",
-            "logging carries its own note.",
+        "note": note!(
+            "`modes`, `armed`: intervals. state is the number stored in the log, not a flight-mode name; start_us and end_us are the bounds of that stretch, and a later interval with the same state is a separate stretch. The flight in a mode is the overlap of that mode interval and an armed interval. A later compute that passes wider bounds returns that wider interval, not this stretch.",
+            "`modes`, `armed` null: that message has no rows.",
+            "`counts`: the rows of each message that was written. One that was not does not say the vehicle cannot estimate that quantity, and it does not say another message's controller was off.",
+            "`tail_incomplete`: true means the file ended inside a message.",
         ),
     })
 }
@@ -349,10 +372,8 @@ fn logging_of(bytes: &[u8]) -> Value {
         return json!({
             "message": "DSF",
             "rows": 0,
-            "note": concat!(
-                "DSF was not written. ",
-                "Rejected writes are unknown. ",
-                "That is not a count of zero.",
+            "note": note!(
+                "DSF was not written. Rejected writes are unknown. That is not a count of zero.",
             ),
         });
     }
@@ -364,22 +385,13 @@ fn logging_of(bytes: &[u8]) -> Value {
     } else {
         Value::Null
     };
-    let mut note = String::from(concat!(
-        "Dp is the number of writes the backend rejected, counted since this log started. ",
-        "dp_first is that count on the first DSF row. ",
-        "dp_last is that count on the last DSF row. ",
-        "dp_increase is dp_last minus dp_first when the counter did not fall. ",
-        "It does not name which message was rejected. ",
-        "It does not say the storage failed. ",
-        "An increase of zero does not mean every requested message is in the file. ",
-        "FMn is the minimum free space in the write buffer during that DSF period, in bytes. ",
-        "fmn_min is the smallest of those. ",
-        "It does not name a full buffer, and it does not name a parameter. ",
-        "These figures cover the whole file. ",
-        "An interval of DSF is a log_compute on that message.",
+    let mut note = String::from(note!(
+        "`dp_first`: with dp_last, Dp on the first and the last DSF row: the number of writes the backend rejected, counted since this log started. dp_increase is their difference when the counter did not fall. It does not name which message was rejected. It does not say the storage failed. An increase of zero does not mean every requested message is in the file.",
+        "`fmn_min`: the smallest free space in the write buffer (DSF.FMn), in bytes. It does not name a full buffer, and it does not name a parameter.",
+        "These figures cover the whole file. An interval of DSF is a log_compute on that message.",
     ));
     if !rose {
-        note.push_str(" dp_increase is absent because the counter fell. The first and last counts are still dp_first and dp_last.");
+        note = crate::outline::add_line(&note, "dp_increase is absent because the counter fell. The first and last counts are still dp_first and dp_last.");
     }
     json!({
         "message": "DSF",
@@ -445,22 +457,18 @@ pub fn schema(id: &str, message: &str) -> Value {
     };
     let units = column_units(&bytes, message);
     let fields: Vec<_> = fmt.labels.iter().zip(fmt.format.chars()).map(|(label, kind)| {
-        json!({
-            "name": label,
-            "format": kind.to_string(),
-            "type": type_name(kind),
-            "unit": units.get(label).cloned(),
-        })
+        let mut field = json!({ "name": label, "type": type_name(kind) });
+        if let Some(unit) = units.get(label) {
+            field["unit"] = json!(unit);
+        }
+        field
     }).collect();
     json!({
         "ok": true,
         "message": fmt.name,
-        "length": fmt.length,
         "fields": fields,
-        "note": concat!(
-            "unit is the name this log recorded for that column. ",
-            "Null means the log named no unit. ",
-            "A unit that was not recorded is unknown.",
+        "note": note!(
+            "unit is the name this log recorded for that column. A column without one has no unit in the log, and its unit is unknown.",
         ),
     })
 }
@@ -520,24 +528,23 @@ pub fn query(id: &str, message: &str, start_us: Option<u64>, end_us: Option<u64>
         }
         seen += 1;
     }, &mut incomplete);
-    let returned = rows.len() as u64;
-    json!({
+    let next = cursor + rows.len() as u64;
+    let mut out = json!({
         "ok": true,
         "message": wanted,
         "matched": seen,
-        "returned": returned,
-        "cursor": cursor,
-        "next_cursor": cursor + returned,
-        "truncated": cursor + returned < seen,
         "tail_incomplete": incomplete,
         "rows": rows,
-        "note": concat!(
-            "truncated true means more rows remain. ",
-            "next_cursor is where the next page starts. ",
-            "tail_incomplete true means the file ended inside a message. ",
+        "note": note!(
+            "`next_cursor`: more rows matched than are here; the next page starts there.",
+            "`tail_incomplete`: true means the file ended inside a message.",
             "A float is rounded to 4 decimal places. In metres that is 0.1 mm. An integer is unchanged.",
         ),
-    })
+    });
+    if next < seen {
+        out["next_cursor"] = json!(next);
+    }
+    out
 }
 
 /// Values recorded in the file's PARM rows. The live set is `list_params`.
@@ -593,19 +600,16 @@ fn parm_between(before: &BTreeMap<String, f64>, after: &BTreeMap<String, f64>, n
     let only = |a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>| a.keys().filter(|name| !b.contains_key(*name) && asked(name)).count();
     json!({
         "ok": true,
-        "source": "parm",
         "differ": rows.len(),
         "params": rows.iter().take(PARM_ROWS_MAX).collect::<Vec<_>>(),
         "truncated": rows.len() > PARM_ROWS_MAX,
         "only_in_compare": only(before, after),
         "only_in_file": only(after, before),
-        "note": concat!(
-            "`from` is the last value in the log named by `compare`, `to` the last value in `file`. ",
-            "Neither is the live value; that is get_param. ",
-            "Values the firmware writes itself at a start are left out: gyro offsets, ground pressure, calibration temperatures, counters. ",
-            "Values it learns in flight are in the list and are results, not settings someone made: MOT_THST_HOVER, and the COMPASS_OFS values when COMPASS_LEARN is on. ",
-            "`only_in_compare` and `only_in_file` count names that one of the logs does not have: another firmware release, or a feature that was switched on or off. ",
-            "truncated true means more parameters differ than are listed; `names` with a pattern reaches the rest.",
+        "note": note!(
+            "`from`, `to`: from is the last value in the log named by compare, to the last value in file. Neither is the live value; that is get_param.",
+            "Values the firmware writes itself at a start are left out: gyro offsets, ground pressure, calibration temperatures, counters. Values it learns in flight are in the list and are results, not settings someone made: MOT_THST_HOVER, and the COMPASS_OFS values when COMPASS_LEARN is on.",
+            "`only_in_compare`, `only_in_file`: names that one of the logs does not have: another firmware release, or a feature that was switched on or off.",
+            "`truncated`: true means more parameters differ than are listed; names with a pattern reaches the rest.",
         ),
     })
 }
@@ -646,7 +650,6 @@ fn parm_bytes(bytes: &[u8], names: &[String], off_default: bool) -> Value {
     struct Seen {
         first: f64,
         last: f64,
-        count: u32,
         default: Option<f64>,
     }
     impl Seen {
@@ -655,17 +658,15 @@ fn parm_bytes(bytes: &[u8], names: &[String], off_default: bool) -> Value {
             self.default.map(|default| (self.last - default).abs() > 1e-6 * default.abs().max(1.0))
         }
         fn row(&self, name: &str) -> Value {
-            let mut row = json!({
-                "name": name,
-                "known": true,
-                "value": self.last,
-                "first": self.first,
-                "changed": self.first != self.last,
-                "count": self.count,
-            });
+            let mut row = json!({ "name": name, "value": self.last });
+            if self.first != self.last {
+                row["first"] = json!(self.first);
+            }
             if let (Some(default), Some(off)) = (self.default, self.off_default()) {
                 row["default"] = json!(default);
-                row["off_default"] = json!(off);
+                if off {
+                    row["off_default"] = json!(true);
+                }
             }
             row
         }
@@ -681,11 +682,10 @@ fn parm_bytes(bytes: &[u8], names: &[String], off_default: bool) -> Value {
         let default = field_f64(fmt, values, "Default").filter(|default| default.is_finite());
         found.entry(name).and_modify(|seen| {
             seen.last = value;
-            seen.count += 1;
             if default.is_some() {
                 seen.default = default;
             }
-        }).or_insert(Seen { first: value, last: value, count: 1, default });
+        }).or_insert(Seen { first: value, last: value, default });
     }, &mut incomplete);
     let has_defaults = found.values().any(|seen| seen.default.is_some());
     if off_default && !has_defaults {
@@ -736,7 +736,7 @@ fn parm_bytes(bytes: &[u8], names: &[String], off_default: bool) -> Value {
         let groups: std::collections::BTreeSet<String> = names.iter().map(|name| group(name)).filter(|g| !g.is_empty() && !g.contains('*')).collect();
         let listed: std::collections::BTreeSet<&str> = params.iter().filter_map(|row| row["name"].as_str()).collect();
         for (name, seen) in &found {
-            if seen.off_default() != Some(true) || listed.contains(name.as_str()) || !groups.contains(&group(name)) {
+            if seen.off_default() != Some(true) || listed.contains(name.as_str()) || !groups.contains(&group(name)) || device_written(name) {
                 continue;
             }
             if also.len() >= PARM_ALSO_MAX {
@@ -748,26 +748,19 @@ fn parm_bytes(bytes: &[u8], names: &[String], off_default: bool) -> Value {
     }
     json!({
         "ok": true,
-        "source": "parm",
         "params": params,
         "also_off_default": also,
         "also_off_default_truncated": also_more,
-        "matched": matched,
+        "matched": (matched > params.len()).then_some(matched),
         "truncated": matched > params.len(),
         "tail_incomplete": incomplete,
-        "note": concat!(
-            "value is the last PARM row for that name in this file. ",
-            "first is the first row. ",
-            "changed true means they differ. ",
-            "This is the value recorded in the log, not the live set from list_params or get_param. ",
-            "known false means that name, or a name of that pattern, was not written into this file. ",
-            "default is the default this firmware build wrote into the log beside the value, when it wrote one. ",
-            "off_default true means value is not that default: someone or something set it. ",
-            "It is a setting to account for, not a fault. ",
-            "A value at its default has off_default false and is left out of an off_default listing. ",
-            "truncated true means more parameters matched than this result lists; a narrower pattern reaches the rest. ",
-            "also_off_default is every other parameter of the same groups (the part of a name before its first `_`) that is not at its default in this log. ",
-            "Those were not asked for. They are settings of the same controllers, and a reading of the asked ones that leaves them out is incomplete.",
+        "note": note!(
+            "`value`: the last PARM row for that name in this file: the value recorded in the log, not the live set from list_params or get_param.",
+            "`first`: the first PARM row, when the value changed during the log.",
+            "`known`: false means that name, or a name of that pattern, was not written into this file.",
+            "`default`: the default this firmware build wrote into the log beside the value. off_default true means value is not that default: someone or something set it. It is a setting to account for, not a fault.",
+            "`truncated`: true means more parameters matched than this result lists; a narrower pattern reaches the rest.",
+            "`also_off_default`: every other parameter of the same groups (the part of a name before its first `_`) that is not at its default in this log, without the sensor ids and calibrations a board writes itself. Those were not asked for. They are settings of the same controllers, and a reading of the asked ones that leaves them out is incomplete.",
         ),
     })
 }
@@ -874,7 +867,7 @@ pub fn compute_in(id: &str, message: &str, field: &str, op: &str, start_us: Opti
                 out["instance_field"] = json!(col);
                 out["by_instance"] = json!(rows);
                 if let Some(note) = out["note"].as_str() {
-                    out["note"] = json!(format!("{note} This message has one row per {col}: the top-level figures pool every instance, and by_instance has each one; `instance` asks for one."));
+                    out["note"] = json!(crate::outline::add_line(note, &format!("This message has one row per {col}: the top-level figures pool every instance, and by_instance has each one; `instance` asks for one.")));
                 }
             }
             out
@@ -908,12 +901,10 @@ fn stats(samples: &[(u64, f64)], op: &str, incomplete: bool) -> Value {
         "mean": mean,
         "rms": rms,
         "tail_incomplete": incomplete,
-        "note": concat!(
-            "min and max are the two extremes of this series. ",
-            "The amplitude is the larger of their absolute values, not whichever of min or max was requested. ",
-            "unit is the name this log recorded for the column. ",
-            "Null means the log named no unit. ",
-            "A unit that was not recorded is unknown.",
+        "note": note!(
+            "`min`, `max`: the two extremes of this series. The amplitude is the larger of their absolute values, not whichever of min or max was requested.",
+            "`unit`: the name this log recorded for the column.",
+            "`unit` null: the log named no unit. A unit that was not recorded is unknown.",
         ),
     })
 }
@@ -1028,16 +1019,9 @@ fn chart_bytes(bytes: &[u8], spec: &Value) -> Value {
         let why = if absent.is_empty() { "No samples in this interval.".to_string() } else { absent.join(". ") };
         return json!({ "ok": false, "error": why });
     }
-    let mut note = String::from(concat!(
-        "The chart is drawn under the reply. ",
-        "x is TimeUS in seconds. ",
-        "Each line is that field on that message. ",
-        "A message with several instances (VIBE per IMU, BARO per sensor) is one line per instance, named with #n, unless the line asks for one `instance`. ",
-        "points is how many samples are drawn. ",
-        "That count is every finite sample of that field in the interval. ",
-        "y_min and y_max are the smallest and largest value drawn on that line. ",
-        "x_min and x_max are the earliest and latest time drawn, in seconds. ",
-        "The samples themselves are not in this text. ",
+    let mut note = String::from(note!(
+        "The chart is drawn under the reply. Each line is that field on that message, x is TimeUS in seconds, and points counts every finite sample of the interval: all are drawn. The samples themselves are not in this text.",
+        "A message with several instances (VIBE per IMU, BARO per sensor) is one line per instance, named with #n, unless the line asks for one `instance`.",
     ));
     if !absent.is_empty() {
         note.push_str(&absent.join(". "));

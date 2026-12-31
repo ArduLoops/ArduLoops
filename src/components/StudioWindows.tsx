@@ -1,10 +1,14 @@
 import "./StudioWindows.css";
 import { useT } from "../i18n/i18n";
-import { copterAxis, copterPick, planeAxis, planePick, returnStudioPane, setStudioFocus, usePoppedPanes, useStudioFocus, type StudioPane } from "../lib/studioFocus";
+import { copterAxis, copterAxisOf, copterPick, planeAxis, planeAxisOf, planePick, returnStudioPane, roverAxis, roverPick, setStudioFocus, usePoppedPanes, useStudioFocus, type StudioPane } from "../lib/studioFocus";
 import { CopterLoopView } from "../copter/LoopView";
 import { PlaneAxisSwitch } from "../plane/AxisSwitch";
 import { PlaneLoopView } from "../plane/LoopView";
 import { PlaneMap } from "../plane/Map";
+import { RoverAxisSwitch, roverAxisOf } from "../rover/AxisSwitch";
+import { RoverLoopView } from "../rover/LoopView";
+import { RoverMap } from "../rover/Map";
+import type { Vehicle } from "../lib/vehicle";
 import { AxisSwitch } from "./AxisSwitch";
 import { Cascade } from "./Cascade";
 import { FloatWindow } from "./FloatWindow";
@@ -16,8 +20,7 @@ import { Scope } from "./Scope";
  * Every copy follows one selected card and axis (lib/studioFocus.ts).
  */
 
-export type StudioFrame = "copter" | "plane";
-export type StudioPayload = { frame: StudioFrame; pane: StudioPane };
+export type StudioPayload = { frame: Vehicle; pane: StudioPane };
 
 const TITLE: Record<StudioPane, string> = { scheme: "Map", loop: "Loop", scope: "Scope" };
 
@@ -25,20 +28,28 @@ const TITLE: Record<StudioPane, string> = { scheme: "Map", loop: "Loop", scope: 
 function PaneBody({ frame, pane }: StudioPayload) {
   const f = useStudioFocus();
   if (frame === "plane") {
-    const axis = f.axis === "d" ? "roll" : f.axis;
+    const axis = planeAxisOf(f.axis);
     if (pane === "scheme") return <PlaneMap sel={f.sel} onSel={planePick} showAll={f.showAll} onShowAll={(on) => setStudioFocus({ showAll: on })} />;
     if (pane === "loop") return <PlaneLoopView sel={f.sel} axis={axis} compact={false} />;
     return <Scope sel={f.sel} onSel={planePick} axis={axis} />;
   }
-  if (pane === "scheme") return <Cascade sel={f.sel} onSel={copterPick} axis={f.axis} showAll={f.showAll} onShowAll={(on) => setStudioFocus({ showAll: on })} />;
-  if (pane === "loop") return <CopterLoopView sel={f.sel} axis={f.axis} compact={false} />;
-  return <Scope sel={f.sel} onSel={copterPick} axis={f.axis} />;
+  if (frame === "rover") {
+    const axis = roverAxisOf(f.axis);
+    if (pane === "scheme") return <RoverMap sel={f.sel} onSel={roverPick} showAll={f.showAll} onShowAll={(on) => setStudioFocus({ showAll: on })} />;
+    if (pane === "loop") return <RoverLoopView sel={f.sel} axis={axis} compact={false} />;
+    return <Scope sel={f.sel} onSel={roverPick} axis={axis} />;
+  }
+  const axis = copterAxisOf(f.axis);
+  if (pane === "scheme") return <Cascade sel={f.sel} onSel={copterPick} axis={axis} showAll={f.showAll} onShowAll={(on) => setStudioFocus({ showAll: on })} />;
+  if (pane === "loop") return <CopterLoopView sel={f.sel} axis={axis} compact={false} />;
+  return <Scope sel={f.sel} onSel={copterPick} axis={axis} />;
 }
 
-function PaneAxis({ frame }: { frame: StudioFrame }) {
+function PaneAxis({ frame }: { frame: Vehicle }) {
   const f = useStudioFocus();
-  if (frame === "plane") return <PlaneAxisSwitch axis={f.axis === "d" ? "roll" : f.axis} onAxis={planeAxis} />;
-  return <AxisSwitch axis={f.axis} onAxis={copterAxis} />;
+  if (frame === "plane") return <PlaneAxisSwitch axis={planeAxisOf(f.axis)} onAxis={planeAxis} />;
+  if (frame === "rover") return <RoverAxisSwitch axis={f.axis} onAxis={roverAxis} />;
+  return <AxisSwitch axis={copterAxisOf(f.axis)} onAxis={copterAxis} />;
 }
 
 /** One studio pane as a FloatWindow; `detached` when it fills its own OS window. */
@@ -62,7 +73,7 @@ export function StudioPaneWindow({ frame, pane, onClose, detached = false }: Stu
 }
 
 /** The panes this window of the app shows in floating windows. Mounted beside the workspaces, so the windows stay on every tab. */
-export function StudioWindowsHost({ frame }: { frame: StudioFrame }) {
+export function StudioWindowsHost({ frame }: { frame: Vehicle }) {
   const panes = usePoppedPanes();
   return (
     <>

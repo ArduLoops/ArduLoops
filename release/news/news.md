@@ -1,8 +1,8 @@
-### What's new in 2.23.0
+### What's new in 3.0.0
 
-Did the last change make your vehicle fly better? The flights of each board are now on one graph.
+A gift under the tree: ArduLoops now works with rovers.
 
-- **Flights** — in Logs, every flight is a point on a graph: good, fair or poor. Next to it you see what you changed before the flight and which flight was the best. The table of logs is still there.
-- **Compare with the previous flight** — the assistant names the changed parameters and says what got better and what got worse. If the flight got worse, it proposes the old values.
-- **Log findings** — the checks of PID, filters and hardware are more accurate, and their explanations are now in Ukrainian too.
-- **Simulator** — the same ArduPilot 4.7.3 on a computer and on a phone. There is no separate download any more.
+- **Rovers and boats** — guided setup, motor test, modes, missions and logs are now there for rovers, boats, sailboats and balance bots. The loop map shows how the vehicle holds its speed and its turn.
+- **Rover in the simulator** — pick steered wheels, skid steering or a motorboat, and drive with the stick or along a route.
+- **Web search** — with an ArduLoops Cloud account the assistant finds what a maker says about a board or a sensor, and gives the links.
+- **Full restore** — a file also brings back the parameters that the vehicle hides while their function is off.

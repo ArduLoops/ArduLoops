@@ -18,6 +18,9 @@ export type Flight = {
   autotune: boolean;
   /** The vehicle has a score at all: a copter or a plane. */
   scorable: boolean;
+  /** Of a rover or a boat: it has drives and no score. `drivenS`: how long it was armed. */
+  drive: boolean;
+  drivenS: number | null;
   score: FlightScore | null;
   /** Against the flight before. */
   change?: Change;
@@ -186,7 +189,11 @@ function storyOf(flight: Flight, before: Flight | undefined, rough: boolean, t: 
     const clean = !rough && !!flight.findings && flight.findings.findings.every((f) => f.severity === "info");
     return verdict(flight.score, before?.score ?? null, clean, t);
   }
-  if (!flight.scorable) return t("The score is for copters and planes.");
+  if (!flight.scorable) {
+    // With no score the line tells what the PID review measured of the loops.
+    const measured = flight.findings?.response.filter((r) => r.pace) ?? [];
+    return measured.length ? responseText(measured, t) : t("The score is for copters and planes.");
+  }
   if (flight.airS != null && flight.airS < 12) return t("Too short to score.");
   return t("The log has too little data for a score.");
 }
@@ -221,6 +228,13 @@ function Details({ flight, onAsk, onCompare, onFindings, comparable }: { flight:
   const response = flight.findings?.response ?? [];
   const zone = responseZone(response);
   const found = [...(flight.findings?.findings ?? [])].sort((a, b) => WEIGHT[a.severity] - WEIGHT[b.severity]);
+  const loops = response.length ? (
+    <div className="fh-response">
+      <span>{t("Loop response")}</span>
+      <b><i className={zone ?? "none"} />{zone ? t(zoneWord(zone)) : "–"}</b>
+      <small>{responseText(response, t)}</small>
+    </div>
+  ) : null;
   return (
     <div className="fh-details">
       {flight.score ? (
@@ -235,23 +249,17 @@ function Details({ flight, onAsk, onCompare, onFindings, comparable }: { flight:
               </div>
             );
           })}
-          {response.length ? (
-            <div className="fh-response">
-              <span>{t("Loop response")}</span>
-              <b><i className={zone ?? "none"} />{zone ? t(zoneWord(zone)) : "–"}</b>
-              <small>{responseText(response, t)}</small>
-            </div>
-          ) : null}
+          {loops}
         </div>
-      ) : null}
+      ) : flight.drive && loops ? <div className="fh-parts">{loops}</div> : null}
       {found.length ? (
         <ul className="fh-found">
           {found.slice(0, 3).map((f, i) => <li key={i} className={f.severity}><span>{toolLabel(f.tool, t)}{argsText(f.args, t) ? ` · ${argsText(f.args, t)}` : ""}</span> {findingText(f, t)}</li>)}
         </ul>
       ) : flight.pending ? <p className="fh-dim">{t("The log tools are running…")}</p> : null}
       <div className="fh-acts">
-        <button type="button" className="log-act ai" onClick={onAsk}>✦ {t("Ask about this flight")}</button>
-        {comparable ? <button type="button" className="log-act ghost" onClick={onCompare}>{t("Compare with the previous flight")}</button> : null}
+        <button type="button" className="log-act ai" onClick={onAsk}>✦ {t(flight.drive ? "Ask about this drive" : "Ask about this flight")}</button>
+        {comparable ? <button type="button" className="log-act ghost" onClick={onCompare}>{t(flight.drive ? "Compare with the previous drive" : "Compare with the previous flight")}</button> : null}
         {found.length ? <button type="button" className="log-act ghost" onClick={onFindings}>{t("All findings · {n}", { n: found.length })}</button> : null}
         <span className="fh-dim">{flight.about}</span>
       </div>
@@ -405,6 +413,7 @@ export function FlightHistory({ flights, mixed, foot, editor, onAsk, onCompare, 
                       {flight.score ? <Mark score={flight.score} /> : null}
                       {flight.key === best?.key ? <span className="log-flag fh-best">{t("Best flight")}</span> : null}
                       {flight.airS ? <span>{t("{time} in the air", { time: spanText(flight.airS, t) })}</span> : null}
+                      {flight.drive && flight.drivenS ? <span>{t("armed for {time}", { time: spanText(flight.drivenS, t) })}</span> : null}
                       {flight.star ? <span className="fh-star">★</span> : null}
                       {events.map((f) => <span key={f.kind} className={`log-flag ${f.kind === "crash" ? "hot" : "amber"}`}>{t(FLAG_LABEL[f.kind])}</span>)}
                       {flight.autotune ? <span className="log-flag fh-tag">AutoTune</span> : null}
@@ -423,7 +432,7 @@ export function FlightHistory({ flights, mixed, foot, editor, onAsk, onCompare, 
         })}
       </div>
       <div className="fh-foot">
-        {flights.length > feed.length ? <button type="button" className="log-act ghost" onClick={() => setExtra((n) => n + MANY)}>{t("Earlier flights · {n}", { n: flights.length - feed.length })}</button> : null}
+        {flights.length > feed.length ? <button type="button" className="log-act ghost" onClick={() => setExtra((n) => n + MANY)}>{t(flights[0].drive ? "Earlier drives · {n}" : "Earlier flights · {n}", { n: flights.length - feed.length })}</button> : null}
         {foot}
       </div>
     </div>

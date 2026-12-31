@@ -8,7 +8,8 @@ import { type WizardClose } from "../wizards/close";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { motorFrame } from "../lib/motorFrames";
-import { LAYOUT_NAMES, OUTPUTS, classifyLayout, outputPlan, surfacesFor, type Layout, type LayoutKind, type PlanRow } from "../lib/planeAirframe";
+import { OUTPUTS, usesNow, type PlanRow } from "../lib/outputPlan";
+import { LAYOUT_NAMES, classifyLayout, outputPlan, surfacesFor, type Layout, type LayoutKind } from "../lib/planeAirframe";
 import { noteUi, sameParam, send as sendCmd, writeParam } from "../mav/cmd";
 import { getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
@@ -96,11 +97,7 @@ function PlaneMark({ kind, large }: { kind: LayoutKind | "quad"; large?: boolean
 
 /** Which output each surface of a layout is on: the plan's when a change is drafted, else read from SERVOn_FUNCTION. */
 function outputsOf(params: Record<string, number>, kind: LayoutKind | null): PlanRow[] {
-  return surfacesFor(kind).map((s) => {
-    let out: number | null = null;
-    for (let o = 1; o <= OUTPUTS && out == null; o += 1) if (num(params, `SERVO${o}_FUNCTION`) === s.fn) out = o;
-    return { ...s, out, from: s.fn, changed: false };
-  });
+  return usesNow(params, surfacesFor(kind));
 }
 
 /** The airframe large, nose up, each surface and the motor tagged with its output, as the copter page numbers its motors. */

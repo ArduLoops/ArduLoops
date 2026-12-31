@@ -5,6 +5,7 @@ import { askAssistant } from "../lib/assistantAsk";
 import { MIGRATE } from "../i18n/starters";
 import { IS_ANDROID } from "../config";
 import { t, useT } from "../i18n/i18n";
+import { vehicleOf } from "../lib/vehicle";
 
 type Controller = {
   board_id: number;
@@ -120,8 +121,8 @@ export function FirmwareLibrary() {
       return;
     }
     const name = file.name.toLowerCase();
-    const connected = library.controller?.vehicle_id === "plane" ? "plane" : "copter";
-    const vehicle = name.includes("plane") ? "plane" : name.includes("copter") ? "copter" : connected;
+    // The file name says the vehicle; a name that does not, such as "firmware.apj", takes the connected one.
+    const vehicle = name.includes("plane") ? "plane" : name.includes("copter") ? "copter" : /rover|boat/.test(name) ? "rover" : vehicleOf(library.controller?.vehicle_id);
     setImporting(true);
     setImportNote(tr("Adding…"));
     try {

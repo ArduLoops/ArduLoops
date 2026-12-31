@@ -4,7 +4,7 @@ import { useT } from "../i18n/i18n";
 import { navigate, useNavParam, wsParam } from "../lib/nav";
 import { usePhone } from "../lib/phone";
 import { isSitl } from "../mav/sim";
-import { useStorePicked } from "../mav/view";
+import { usePicked, useStorePicked } from "../mav/view";
 
 const TABS = [
   { id: "loops", label: "loops" },
@@ -18,6 +18,7 @@ export type WorkspaceId = (typeof TABS)[number]["id"];
 
 export const COPTER_WORKSPACES: WorkspaceId[] = ["loops", "firmware", "mission", "scripts", "audit"];
 export const PLANE_WORKSPACES: WorkspaceId[] = ["loops", "firmware", "mission", "scripts", "audit"];
+export const ROVER_WORKSPACES: WorkspaceId[] = ["loops", "firmware", "mission", "scripts", "audit"];
 
 /**
  * A phone shows one pane at a time: the flight panel (in place of loops), the controller (parameters, logs,
@@ -99,13 +100,14 @@ export function WorkspaceTabs({
 }) {
   const t = useT();
   const phone = usePhone();
+  const panel = usePicked((s) => (s.frame === "rover" ? "drive" : "flight"));
   const tabs = TABS.filter((tab) => ids.includes(tab.id) && (!phone || PHONE_WORKSPACES.includes(tab.id)));
   const shown = phone && !PHONE_WORKSPACES.includes(current) ? "loops" : current;
   return (
     <div className={phone ? "studio-tabs phone-tabs" : "studio-tabs"} role="tablist" aria-label={t("Workspace")}>
       {tabs.map((tab) => (
         <button key={tab.id} type="button" role="tab" aria-selected={shown === tab.id} onClick={() => (phone ? morph(() => onSelect(tab.id)) : onSelect(tab.id))}>
-          <span>{t(phone && tab.id === "loops" ? "flight" : tab.label)}</span>
+          <span>{t(phone && tab.id === "loops" ? panel : tab.label)}</span>
         </button>
       ))}
     </div>

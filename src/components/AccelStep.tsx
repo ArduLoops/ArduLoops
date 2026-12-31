@@ -3,6 +3,7 @@ import { useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { addLog } from "../log";
 import { describeDevice } from "../lib/sensorIds";
+import { vehicleOf } from "../lib/vehicle";
 import { APP_HTTP } from "../mav/link";
 import { getLatest, getSetupSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
@@ -62,6 +63,7 @@ export function AccelStep() {
   const live = useSyncExternalStore(subscribe, getLatest, getLatest);
   const armed = useStorePicked((s) => !!s.armed);
   const params = sample.params || {};
+  const rover = vehicleOf(sample.frame) === "rover";
   const draft = useParamDraft(params);
   const [wizard, setWizard] = useState(false);
   const [detect, setDetect] = useState(false);
@@ -130,7 +132,7 @@ export function AccelStep() {
           <div className="ms-card">
             <div className="ms-card-head">
               <b>{t("Calibration")}</b>
-              <span className="ms-fix">{t("Propellers off, vehicle still")}</span>
+              <span className="ms-fix">{t(rover ? "Vehicle still" : "Propellers off, vehicle still")}</span>
             </div>
             {orient == null ? null : wizRow(
               1,
@@ -153,7 +155,7 @@ export function AccelStep() {
               3,
               trimmed ? "done" : "todo",
               "Level",
-              trimmed ? t("Trim roll {x}° · pitch {y}°", { x: (trimX / DEG).toFixed(1), y: (trimY / DEG).toFixed(1) }) : t("No trim stored. Set it with the vehicle level on its legs."),
+              trimmed ? t("Trim roll {x}° · pitch {y}°", { x: (trimX / DEG).toFixed(1), y: (trimY / DEG).toFixed(1) }) : t(rover ? "No trim stored. Set it with the vehicle standing level." : "No trim stored. Set it with the vehicle level on its legs."),
               busy === "level" ? t("Calibrating…") : t("Set level"),
               () => void run("level"),
             )}

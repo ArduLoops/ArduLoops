@@ -1,6 +1,6 @@
 {
- "tag": "Copter-4.6.2",
- "source": "https://raw.githubusercontent.com/ArduPilot/ardupilot/Copter-4.6.2/libraries/AP_Motors/AP_MotorsMatrix.cpp",
+ "tag": "Copter-4.7.3",
+ "source": "https://raw.githubusercontent.com/ArduPilot/ardupilot/Copter-4.7.3/libraries/AP_Motors/AP_MotorsMatrix.cpp",
  "class_names": {
   "0": "UNDEFINED",
   "1": "QUAD",
@@ -38,18 +38,20 @@
   "16": "NYT_PLUS (plus frame, no differential torque for yaw)",
   "17": "NYT_X (X frame, no differential torque for yaw)",
   "18": "BF_X_REV (X frame, betaflight ordering, reversed motors)",
-  "19": "Y4 (Y4 Quadrotor frame)"
+  "19": "Y4 (Y4 Quadrotor frame)",
+  "20": "X_COR (X8 co-rotating, old motor ordering)",
+  "21": "CW_X_COR (X8 co-rotating, clockwise motor ordering)"
  },
  "classes": {
   "1": {
    "name": "QUAD",
    "function": "setup_quad_matrix",
-   "line": 575,
+   "line": 576,
    "types": {
     "0": {
      "name": "PLUS",
      "label": "PLUS",
-     "line": 580,
+     "line": 581,
      "comment": "",
      "motors": [
       {
@@ -77,7 +79,7 @@
     "1": {
      "name": "X",
      "label": "X",
-     "line": 591,
+     "line": 592,
      "comment": "",
      "motors": [
       {
@@ -105,7 +107,7 @@
     "2": {
      "name": "V",
      "label": "V",
-     "line": 677,
+     "line": 678,
      "comment": "",
      "motors": [
       {
@@ -133,7 +135,7 @@
     "3": {
      "name": "H",
      "label": "H",
-     "line": 688,
+     "line": 689,
      "comment": "H frame set-up - same as X but motors spin in opposite directions",
      "motors": [
       {
@@ -161,7 +163,7 @@
     "4": {
      "name": "VTAIL",
      "label": "VTAIL",
-     "line": 700,
+     "line": 701,
      "comment": "",
      "motors": [
       {
@@ -193,7 +195,7 @@
     "5": {
      "name": "ATAIL",
      "label": "ATAIL",
-     "line": 723,
+     "line": 724,
      "comment": "",
      "motors": [
       {
@@ -225,7 +227,7 @@
     "6": {
      "name": "PLUSREV",
      "label": "PLUSREV",
-     "line": 743,
+     "line": 744,
      "comment": "plus with reversed motor directions",
      "motors": [
       {
@@ -253,7 +255,7 @@
     "12": {
      "name": "BF_X",
      "label": "BF_X",
-     "line": 626,
+     "line": 627,
      "comment": "betaflight quad X order see: https://fpvfrenzy.com/betaflight-motor-order/",
      "motors": [
       {
@@ -281,7 +283,7 @@
     "13": {
      "name": "DJI_X",
      "label": "DJI_X",
-     "line": 651,
+     "line": 652,
      "comment": "DJI quad X order see https://forum44.djicdn.com/data/attachment/forum/201711/26/172348bppvtt1ot1nrtp5j.jpg",
      "motors": [
       {
@@ -309,7 +311,7 @@
     "14": {
      "name": "CW_X",
      "label": "CW_X",
-     "line": 664,
+     "line": 665,
      "comment": "\"clockwise X\" motor order. Motors are ordered clockwise from front right matching test order",
      "motors": [
       {
@@ -337,7 +339,7 @@
     "16": {
      "name": "NYT_PLUS",
      "label": "NYT_PLUS",
-     "line": 603,
+     "line": 604,
      "comment": "",
      "motors": [
       {
@@ -365,7 +367,7 @@
     "17": {
      "name": "NYT_X",
      "label": "NYT_X",
-     "line": 614,
+     "line": 615,
      "comment": "APM_BUILD_TYPE(APM_BUILD_ArduPlane) || APM_BUILD_TYPE(APM_BUILD_UNKNOWN)",
      "motors": [
       {
@@ -393,7 +395,7 @@
     "18": {
      "name": "BF_X_REV",
      "label": "X_REV",
-     "line": 639,
+     "line": 640,
      "comment": "betaflight quad X order, reversed motors",
      "motors": [
       {
@@ -421,7 +423,7 @@
     "19": {
      "name": "Y4",
      "label": "Y4",
-     "line": 755,
+     "line": 756,
      "comment": "Y4 motor definition with right front CCW, left front CW",
      "motors": [
       {
@@ -455,12 +457,12 @@
   "2": {
    "name": "HEXA",
    "function": "setup_hexa_matrix",
-   "line": 774,
+   "line": 775,
    "types": {
     "0": {
      "name": "PLUS",
      "label": "PLUS",
-     "line": 779,
+     "line": 780,
      "comment": "",
      "motors": [
       {
@@ -498,7 +500,7 @@
     "1": {
      "name": "X",
      "label": "X",
-     "line": 792,
+     "line": 793,
      "comment": "",
      "motors": [
       {
@@ -536,7 +538,7 @@
     "3": {
      "name": "H",
      "label": "H",
-     "line": 805,
+     "line": 806,
      "comment": "H is same as X except middle motors are closer to center",
      "motors": [
       {
@@ -580,7 +582,7 @@
     "13": {
      "name": "DJI_X",
      "label": "DJI_X",
-     "line": 819,
+     "line": 820,
      "comment": "",
      "motors": [
       {
@@ -618,7 +620,7 @@
     "14": {
      "name": "CW_X",
      "label": "CW_X",
-     "line": 832,
+     "line": 833,
      "comment": "",
      "motors": [
       {
@@ -658,12 +660,12 @@
   "3": {
    "name": "OCTA",
    "function": "setup_octa_matrix",
-   "line": 853,
+   "line": 854,
    "types": {
     "0": {
      "name": "PLUS",
      "label": "PLUS",
-     "line": 858,
+     "line": 859,
      "comment": "",
      "motors": [
       {
@@ -711,7 +713,7 @@
     "1": {
      "name": "X",
      "label": "X",
-     "line": 874,
+     "line": 875,
      "comment": "",
      "motors": [
       {
@@ -759,7 +761,7 @@
     "2": {
      "name": "V",
      "label": "V",
-     "line": 889,
+     "line": 890,
      "comment": "",
      "motors": [
       {
@@ -815,7 +817,7 @@
     "3": {
      "name": "H",
      "label": "H",
-     "line": 904,
+     "line": 905,
      "comment": "",
      "motors": [
       {
@@ -871,7 +873,7 @@
     "13": {
      "name": "DJI_X",
      "label": "DJI_X",
-     "line": 934,
+     "line": 935,
      "comment": "",
      "motors": [
       {
@@ -919,7 +921,7 @@
     "14": {
      "name": "CW_X",
      "label": "CW_X",
-     "line": 949,
+     "line": 950,
      "comment": "",
      "motors": [
       {
@@ -967,7 +969,7 @@
     "15": {
      "name": "I",
      "label": "I",
-     "line": 919,
+     "line": 920,
      "comment": "",
      "motors": [
       {
@@ -1025,12 +1027,12 @@
   "4": {
    "name": "OCTAQUAD",
    "function": "setup_octaquad_matrix",
-   "line": 972,
+   "line": 973,
    "types": {
     "0": {
      "name": "PLUS",
      "label": "PLUS",
-     "line": 977,
+     "line": 978,
      "comment": "",
      "motors": [
       {
@@ -1078,7 +1080,7 @@
     "1": {
      "name": "X",
      "label": "X",
-     "line": 992,
+     "line": 993,
      "comment": "",
      "motors": [
       {
@@ -1126,7 +1128,7 @@
     "2": {
      "name": "V",
      "label": "V",
-     "line": 1007,
+     "line": 1008,
      "comment": "",
      "motors": [
       {
@@ -1174,7 +1176,7 @@
     "3": {
      "name": "H",
      "label": "H",
-     "line": 1022,
+     "line": 1023,
      "comment": "H frame set-up - same as X but motors spin in opposite directions",
      "motors": [
       {
@@ -1222,7 +1224,7 @@
     "12": {
      "name": "BF_X",
      "label": "BF_X",
-     "line": 1055,
+     "line": 1056,
      "comment": "",
      "motors": [
       {
@@ -1270,7 +1272,7 @@
     "14": {
      "name": "CW_X",
      "label": "CW_X",
-     "line": 1038,
+     "line": 1039,
      "comment": "BF/X cinelifters using two 4-in-1 ESCs are quite common see: https://fpvfrenzy.com/betaflight-motor-order/",
      "motors": [
       {
@@ -1318,7 +1320,7 @@
     "18": {
      "name": "BF_X_REV",
      "label": "X_REV",
-     "line": 1070,
+     "line": 1071,
      "comment": "betaflight octa quad X order, reversed motors",
      "motors": [
       {
@@ -1362,18 +1364,122 @@
        "order": 8
       }
      ]
+    },
+    "20": {
+     "name": "X_COR",
+     "label": "X_COR",
+     "line": 1087,
+     "comment": "scale top layer to prevent a beat frequency between layers in co-rotating setups",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1,
+       "scale": 0.9
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 7,
+       "scale": 0.9
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 5,
+       "scale": 0.9
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 3,
+       "scale": 0.9
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 8
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 6
+      }
+     ]
+    },
+    "21": {
+     "name": "CW_X_COR",
+     "label": "CW_X_COR",
+     "line": 1110,
+     "comment": "scale top layer to prevent a beat frequency between layers in co-rotating setups",
+     "motors": [
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 1,
+       "scale": 0.9
+      },
+      {
+       "angle": 45,
+       "yaw": 1,
+       "order": 2
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 3,
+       "scale": 0.9
+      },
+      {
+       "angle": 135,
+       "yaw": -1,
+       "order": 4
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 5,
+       "scale": 0.9
+      },
+      {
+       "angle": -135,
+       "yaw": 1,
+       "order": 6
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 7,
+       "scale": 0.9
+      },
+      {
+       "angle": -45,
+       "yaw": -1,
+       "order": 8
+      }
+     ]
     }
    }
   },
   "5": {
    "name": "Y6",
    "function": "setup_y6_matrix",
-   "line": 1145,
+   "line": 1191,
    "types": {
     "10": {
      "name": "Y6B",
      "label": "Y6B",
-     "line": 1150,
+     "line": 1196,
      "comment": "Y6 motor definition with all top motors spinning clockwise, all bottom motors counter clockwise",
      "motors": [
       {
@@ -1417,7 +1523,7 @@
     "11": {
      "name": "Y6F",
      "label": "Y6F",
-     "line": 1164,
+     "line": 1210,
      "comment": "Y6 motor layout for FireFlyY6",
      "motors": [
       {
@@ -1461,7 +1567,7 @@
     "default": {
      "name": "default",
      "label": "default",
-     "line": 1178,
+     "line": 1224,
      "comment": "y6",
      "motors": [
       {
@@ -1507,12 +1613,12 @@
   "12": {
    "name": "DODECAHEXA",
    "function": "setup_dodecahexa_matrix",
-   "line": 1094,
+   "line": 1140,
    "types": {
     "0": {
      "name": "PLUS",
      "label": "PLUS",
-     "line": 1099,
+     "line": 1145,
      "comment": "forward-top forward-bottom forward-right-top forward-right-bottom back-right-top back-right-bottom back-top back-bottom back-left-top back-left-bottom forward-left-top forward-left-bottom",
      "motors": [
       {
@@ -1580,7 +1686,7 @@
     "1": {
      "name": "X",
      "label": "X",
-     "line": 1118,
+     "line": 1164,
      "comment": "forward-right-top forward-right-bottom right-top right-bottom back-right-top back-right-bottom back-left-top back-left-bottom left-top left-bottom forward-left-top forward-left-bottom",
      "motors": [
       {
@@ -1650,12 +1756,12 @@
   "14": {
    "name": "DECA",
    "function": "setup_deca_matrix",
-   "line": 1196,
+   "line": 1242,
    "types": {
     "0": {
      "name": "PLUS",
      "label": "PLUS",
-     "line": 1201,
+     "line": 1247,
      "comment": "",
      "motors": [
       {
@@ -1713,7 +1819,7 @@
     "1": {
      "name": "X",
      "label": "X/CW_X",
-     "line": 1218,
+     "line": 1264,
      "comment": "",
      "motors": [
       {
@@ -1771,7 +1877,7 @@
     "14": {
      "name": "CW_X",
      "label": "X/CW_X",
-     "line": 1219,
+     "line": 1265,
      "comment": "",
      "motors": [
       {
@@ -1831,17 +1937,18 @@
  },
  "code": {
   "matrix": "libraries/AP_Motors/AP_MotorsMatrix.cpp",
-  "add_motor": 536,
-  "add_motor_raw": 502,
-  "normalise_rpy_factors": 1307,
+  "add_motor": 537,
+  "add_motor_raw": 503,
+  "normalise_rpy_factors": 1353,
   "output_armed_stabilizing": 213,
-  "setup_motors": 1244,
+  "setup_motors": 1290,
   "luadoc": "libraries/AP_Scripting/docs/docs.lua",
-  "luadoc_motors_matrix": 2077,
+  "luadoc_motors_matrix": 2114,
   "examples": {
    "MotorMatrix_setup.lua": "libraries/AP_Scripting/examples/MotorMatrix_setup.lua",
    "MotorMatrix_fault_tolerant_hex.lua": "libraries/AP_Scripting/examples/MotorMatrix_fault_tolerant_hex.lua",
-   "Motor_mixer_dynamic_setup.lua": "libraries/AP_Scripting/examples/Motor_mixer_dynamic_setup.lua"
+   "Motor_mixer_dynamic_setup.lua": "libraries/AP_Scripting/examples/Motor_mixer_dynamic_setup.lua",
+   "MotorMatrix_hexadeca_octa.lua": "libraries/AP_Scripting/examples/MotorMatrix_hexadeca_octa.lua"
   },
   "other_classes": {
    "HELI": "libraries/AP_Motors/AP_MotorsHeli_Single.cpp",

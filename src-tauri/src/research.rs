@@ -13,9 +13,10 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use crate::db::data_dir;
+use crate::outline::note;
 
 /// The release used when neither the vehicle nor the network says which: offline only.
-const OFFLINE_VERSION: (u32, u32, u32) = (4, 7, 3);
+pub(crate) const OFFLINE_VERSION: (u32, u32, u32) = (4, 7, 3);
 
 /// Firmware the vehicle on the link reported (AUTOPILOT_VERSION.flight_sw_version) and its kind; None with no vehicle.
 static BOARD_FW: Mutex<Option<(&'static str, u32)>> = Mutex::new(None);
@@ -241,11 +242,22 @@ fn target(kind: &str) -> Target {
 
 /// A document result is text: one section named for what it is (`parameter`, `page`, `file`, `search`, `listing`,
 /// `article`, or `call` for what a whole call resolved), its key lines, then `<text>` with the body when there is one.
-/// `ok: true` is not written; a failed lookup has an `error` line.
+/// `ok: true` and a key with no value are not written; a failed lookup has an `error` line. A `note` is one line per
+/// statement, and a statement about a key is there only with that key (`outline`).
 fn render_doc(tag: &str, lines: &[(&str, &str)], content: Option<&str>) -> Value {
     let mut out = format!("<{tag}>\n");
+    let mut fields = crate::outline::Fields::default();
     for (key, value) in lines {
-        if *key == "ok" {
+        fields.add(key, !value.is_empty());
+    }
+    for (key, value) in lines {
+        if *key == "ok" || value.is_empty() {
+            continue;
+        }
+        if *key == "note" {
+            for line in crate::outline::note_lines(value, &fields) {
+                out.push_str(&format!("note: {line}\n"));
+            }
             continue;
         }
         out.push_str(key);
@@ -276,7 +288,7 @@ pub fn join_sections(head: &[(String, String)], sections: &[String]) -> String {
         let first = keys(&sections[0]);
         // Only lines about the call itself move: the release read and the note. An item's own line (its range, its
         // `known`) stays with it even when every item has the same value.
-        const CALL_KEYS: [&str; 7] = ["resolved", "vehicle", "match", "firmware", "source", "default_from", "note"];
+        const CALL_KEYS: [&str; 6] = ["resolved", "vehicle", "firmware", "source", "default_from", "note"];
         first
             .into_iter()
             .filter(|line| CALL_KEYS.iter().any(|key| line.starts_with(&format!("{key}: "))))
@@ -313,14 +325,6 @@ pub fn join_sections(head: &[(String, String)], sections: &[String]) -> String {
     out
 }
 
-fn yn(value: bool) -> &'static str {
-    if value { "true" } else { "false" }
-}
-
-fn opt_num(value: Option<usize>) -> String {
-    value.map(|n| n.to_string()).unwrap_or_else(|| "null".into())
-}
-
 pub fn vehicle_kind(frame: &str) -> &'static str {
     let lower = frame.to_ascii_lowercase();
     if lower.contains("plane") {
@@ -345,6 +349,25 @@ fn sitl_default(kind: &str, name: &str) -> Option<(String, String)> {
     Some((shown, format!("fresh SITL, {version}")))
 }
 
+/// The switches in front of a parameter, the outermost first: from the source of the release when it is on disk, else
+/// from the table shipped with the app.
+pub(crate) fn switches_of(frame: &str, name: &str) -> Vec<crate::param_groups::Switch> {
+    with_groups(frame, |groups| groups.of(name))
+}
+
+/// Every parameter behind some switch, for the parameters a vehicle does not list.
+pub(crate) fn switched_names(frame: &str) -> Vec<String> {
+    with_groups(frame, |groups| groups.names().cloned().collect())
+}
+
+fn with_groups<T: Default>(frame: &str, read: impl Fn(&crate::param_groups::Groups) -> T) -> T {
+    let (tag, kind) = source_tag(frame);
+    match source_index(&tag) {
+        Some(index) => index.groups.get(kind).map(read).unwrap_or_default(),
+        None => crate::param_groups::shipped(kind).map(read).unwrap_or_default(),
+    }
+}
+
 /// One parameter declaration in the source: the name after `@Param:`, its display name, the default the declaration
 /// passes, and where it is.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -356,16 +379,18 @@ struct DeclaredParam {
 
 /// What one pass over a release's source gives the parameter tools: every parameter declaration by the name its
 /// `@Param:` line gives (the full name, or its last part inside a group), every `#define` by name with each value it
-/// can take, and where the source uses the defines that board hwdefs set.
+/// can take, where the source uses the defines that board hwdefs set, and the switches of the parameter groups.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SourceIndex {
     params: HashMap<String, Vec<DeclaredParam>>,
     defines: HashMap<String, Vec<String>>,
     uses: HashMap<String, Vec<String>>,
+    /// By vehicle type: which parameter turns on the group another one is in.
+    groups: HashMap<String, crate::param_groups::Groups>,
 }
 
 /// The arguments of a macro call that starts at the first `(` of `text`, split at its own commas.
-fn macro_args(text: &str) -> Vec<String> {
+pub(crate) fn macro_args(text: &str) -> Vec<String> {
     let Some(open) = text.find('(') else { return Vec::new() };
     let mut args = vec![String::new()];
     let (mut depth, mut quoted) = (0usize, false);
@@ -421,7 +446,7 @@ fn source_index(tag: &str) -> Option<std::sync::Arc<SourceIndex>> {
     let dir = source_archive::ready(tag)?;
     // The index is kept beside the release it was built from, so only the first question about a release pays for it.
     // Change the number in the file's name with what the index holds.
-    let kept = dir.join("param-index-1.json");
+    let kept = dir.join("param-index-2.json");
     if let Some(index) = fs::read(&kept).ok().and_then(|bytes| serde_json::from_slice::<SourceIndex>(&bytes).ok()) {
         let index = Arc::new(index);
         built.lock().ok()?.insert(tag.to_string(), index.clone());
@@ -441,9 +466,11 @@ fn source_index(tag: &str) -> Option<std::sync::Arc<SourceIndex>> {
             }
         }
     }
-    let mut index = SourceIndex { params: HashMap::new(), defines: HashMap::new(), uses: HashMap::new() };
+    let mut index = SourceIndex { params: HashMap::new(), defines: HashMap::new(), uses: HashMap::new(), groups: HashMap::new() };
+    let mut tables = crate::param_groups::Tables::default();
     for path in files.iter().filter(|p| (p.ends_with(".cpp") || p.ends_with(".h")) && !p.contains("/hwdef/")) {
         let Some(text) = read(path) else { continue };
+        tables.read(path, &text);
         let lines: Vec<&str> = text.lines().collect();
         let mut pending: Option<(String, String)> = None;
         for (number, line) in lines.iter().enumerate() {
@@ -501,8 +528,11 @@ fn source_index(tag: &str) -> Option<std::sync::Arc<SourceIndex>> {
             }
         }
     }
+    index.groups = ["copter", "plane", "rover"].into_iter().map(|kind| (kind.to_string(), tables.groups(kind))).collect();
     if let Ok(bytes) = serde_json::to_vec(&index) {
         let _ = fs::write(&kept, bytes);
+        // The file an earlier version of the app kept here.
+        let _ = fs::remove_file(dir.join("param-index-1.json"));
     }
     let index = Arc::new(index);
     built.lock().ok()?.insert(tag.to_string(), index.clone());
@@ -613,6 +643,8 @@ fn board_default(frame: &str, board: &str, name: &str, chain: &[String]) -> Resu
     // A define is about this parameter when its name holds the parameter's name, or the name without its last word:
     // `HAL_BATT_VOLT_SCALE` sets the default of BATT_VOLT_MULT.
     let group = name.rsplit_once('_').map(|(group, _)| group).filter(|group| group.contains('_')).unwrap_or(name);
+    // The same default of a further instance: `HAL_BATT2_VOLT_PIN` beside `HAL_BATT_VOLT_PIN`.
+    let first = |define: &str| define.split('_').map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit())).collect::<Vec<_>>().join("_");
     while at < folders.len() && at < 4 {
         let folder = folders[at].clone();
         at += 1;
@@ -630,7 +662,7 @@ fn board_default(frame: &str, board: &str, name: &str, chain: &[String]) -> Resu
             }
             let mut words = line.split_whitespace();
             if words.next() == Some("define") {
-                if let Some(define) = words.next().filter(|define| chain.iter().any(|c| c == define) || (name.len() >= 6 && (define.contains(name) || define.contains(group)))) {
+                if let Some(define) = words.next().filter(|define| chain.iter().any(|c| c == define) || (name.len() >= 6 && [*define, first(define).as_str()].iter().any(|d| d.contains(name) || d.contains(group)))) {
                     let shown = format!("{define} {} ({folder}/hwdef.dat)", words.collect::<Vec<_>>().join(" "));
                     if !defines.iter().any(|d: &String| d.starts_with(&format!("{define} "))) {
                         defines.push(shown);
@@ -690,7 +722,6 @@ fn param_doc_here(frame: &str, name: &str, live: Option<(f64, &str)>, board: Opt
             ("ok", "false"),
             ("name", &name),
             ("known", "false"),
-            ("match", "unknown"),
             ("error", &error),
         ], None),
     };
@@ -703,7 +734,6 @@ fn param_doc_here(frame: &str, name: &str, live: Option<(f64, &str)>, board: Opt
             ("name", name.as_str()),
             ("known", "false"),
             ("vehicle", kind),
-            ("match", "firmware_target"),
             ("firmware", firmware.as_str()),
             ("source", source.as_str()),
         ];
@@ -720,11 +750,10 @@ fn param_doc_here(frame: &str, name: &str, live: Option<(f64, &str)>, board: Opt
         if !elsewhere.is_empty() {
             rows.push(("in_vehicle", elsewhere.as_str()));
         }
-        rows.push(("note", concat!(
-            "This name is not in the parameter metadata of this firmware for `vehicle`. That does not say whether the vehicle has it. ",
-            "`in_vehicle`: the vehicle types whose metadata has it; a call with that `vehicle` reads it. ",
-            "`near`: similar names in this metadata, each a parameter of its own. ",
-            "An old name renamed since is in the `legacy` skill.",
+        rows.push(("note", note!(
+            "This name is not in the parameter metadata of this firmware for `vehicle`. That does not say whether the vehicle has it. An old name renamed since is in the `legacy` skill.",
+            "`in_vehicle`: the vehicle types whose metadata has it; a call with that `vehicle` reads it.",
+            "`near`: similar names in this metadata, each a parameter of its own.",
         )));
         return render_doc("parameter", &rows, None);
     };
@@ -744,14 +773,13 @@ fn param_doc_here(frame: &str, name: &str, live: Option<(f64, &str)>, board: Opt
     let mut lines = vec![
         ("ok", "true".to_string()),
         ("name", name.clone()),
-        ("known", "true".to_string()),
         ("vehicle", kind.to_string()),
-        ("match", "firmware_target".to_string()),
         ("firmware", firmware_basis(kind)),
         ("source", pdef_url(kind)),
     ];
     let number = |value: f64| if value.fract() == 0.0 && value.abs() < 1e15 { format!("{}", value as i64) } else { format!("{value}") };
     let (default, default_from) = match live {
+        Some((value, "")) => (number(value), "the linked vehicle: this firmware on this board".to_string()),
         Some((value, vehicle)) => (number(value), format!("the linked vehicle, {vehicle}: this firmware on this board")),
         None => sitl_default(kind, &name).unwrap_or_default(),
     };
@@ -805,20 +833,25 @@ fn param_doc_here(frame: &str, name: &str, live: Option<(f64, &str)>, board: Opt
         let word: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         (word.len() >= 3 && word.chars().any(|c| c == '_')).then_some(word)
     }).unwrap_or_default();
-    for (key, value) in [("renamed_to", renamed_to), ("human", human), ("range", range), ("units", units), ("reboot", reboot), ("bitmask", bitmask), ("values", values), ("default", default), ("default_from", default_from), ("default_differs", default_differs), ("source_default", source_declares), ("source_defines", source_defines), ("board_default", board_sets), ("board_defines", board_defines), ("board_error", board_error)] {
+    // A parameter a fresh vehicle lists is behind no switch that is off, and the line would say nothing.
+    let switches = if sitl_default(kind, &name).is_some() { Vec::new() } else { switches_of(frame, &name) };
+    let switch = switches.iter().map(|s| format!("{}{}", s.name, if s.driver { " (this name is there only with its own driver or type of the group, which the firmware picks at boot)" } else { "" })).collect::<Vec<_>>().join(", then ");
+    for (key, value) in [("renamed_to", renamed_to), ("group_switch", switch), ("human", human), ("range", range), ("units", units), ("reboot", reboot), ("bitmask", bitmask), ("values", values), ("default", default), ("default_from", default_from), ("default_differs", default_differs), ("source_default", source_declares), ("source_defines", source_defines), ("board_default", board_sets), ("board_defines", board_defines), ("board_error", board_error)] {
         if !value.is_empty() {
             lines.push((key, value));
         }
     }
-    lines.push(("note", concat!(
-        "Metadata of the release named in `firmware`, not a reading of this board. ",
-        "`renamed_to`: this release keeps the name only to carry an old value over, and the parameter in use has the name given there (an `x` in it stands for the instance number). ",
-        "`default` is the value a fresh SITL of `default_from` holds; a board's hwdef can set its own. ",
-        "`source_default` is the default as the source of that release declares it, with the file and line; several are the drivers of one group, each with its own, or parameters of the same short name in other groups, and the file says which. `default_differs` in place of `default`: the code sets this default after the declaration, by frame or by vehicle type, or the vehicle writes the value itself, and the source or a linked vehicle settles it. Where it is a name and not a number, `source_defines` gives each `#define` of that name with every value it has under the build's conditions, and a board's hwdef picks among them by what it defines. ",
-        "With `board`: `board_default` is the value that board's `defaults.parm` sets, which replaces the firmware default on it; `board_defines` are the `define` lines of its hwdef that `source_default` and `source_defines` lead to, or whose name holds this parameter's name or its name without the last word, each with the source lines that use it: a line that passes the define to this parameter, as its default or through another define, is the board's default for it, and a define used elsewhere is not. A board can also set a default in ways neither shows. ",
-        "The documentation may scale this value against another parameter. ",
-        "The magnitude alone does not say the value is low or high. ",
-        "A metadata key that is absent was not in that metadata.",
+    lines.push(("note", note!(
+        "Metadata of the release named in `firmware`, not a reading of this board. A key that is absent was not in that metadata.",
+        "`renamed_to`: this release keeps the name only to carry an old value over, and the parameter in use has the name given there (an `x` in it stands for the instance number).",
+"`group_switch`: the parameter that turns on the group this one is in, the outermost first, as the parameter tables of the source have it. While it is 0 the firmware leaves this name out of the vehicle's parameter list.",
+        "`default`: what default_from says: the linked vehicle, the source of the release, or a fresh SITL; a board's hwdef can set its own.",
+        "`source_default`: the default as the source of that release declares it, with the file and line; several are the drivers of one group, each with its own, or parameters of the same short name in other groups, and the file says which.",
+        "`default_differs`: stands in place of `default`: the code sets this default after the declaration, by frame or by vehicle type, or the vehicle writes the value itself, and the source or a linked vehicle settles it.",
+        "`source_defines`: where the default is a name and not a number, each `#define` of that name with every value it has under the build's conditions; a board's hwdef picks among them by what it defines.",
+        "`board_default`: the value that board's `defaults.parm` sets, which replaces the firmware default on it. A board can also set a default in ways neither this nor `board_defines` shows.",
+        "`board_defines`: the `define` lines of the board's hwdef that `source_default` and `source_defines` lead to, or whose name holds this parameter's name or its name without the last word, each with the source lines that use it: a line that passes the define to this parameter, as its default or through another define, is the board's default for it, and a define used elsewhere is not. A define with a number after the first word of the name, such as `HAL_BATT2_VOLT_PIN` for BATT_VOLT_PIN, is the same default of that further instance: the board has a second input.",
+        "The documentation may scale this value against another parameter. The magnitude alone does not say the value is low or high.",
     ).to_string()));
     let pairs: Vec<(&str, &str)> = lines.iter().map(|(key, value)| (*key, value.as_str())).collect();
     render_doc("parameter", &pairs, Some(&documentation))
@@ -1024,10 +1057,7 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
             ("ok", "false"),
             ("query", query),
             ("error", &error),
-            ("note", concat!(
-                "The official docs index did not load. ",
-                "The page is unknown.",
-            )),
+            ("note", "The official docs index did not load. The page is unknown."),
         ], None),
     };
     let pages = current_pages(pages, query);
@@ -1071,16 +1101,13 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
                 ("query", query),
                 ("title", &title),
                 ("error", &error),
-                ("note", concat!(
-                    "The page did not load. ",
-                    "The text is unknown.",
-                )),
+                ("note", "The page did not load. The text is unknown."),
             ], None),
         },
     };
     let slice = article_window(&article, query, offset);
-    let offset_s = slice.offset.to_string();
-    let next_s = opt_num(slice.next_offset);
+    let offset_s = if slice.offset == 0 { String::new() } else { slice.offset.to_string() };
+    let next_s = slice.next_offset.map(|at| at.to_string()).unwrap_or_default();
     // The page has no date and no version. The parameters its text names are given with the default of the release
     // `param_doc` reads, so a figure the page states can be set against the firmware's own.
     let kind = vehicle_kind(frame);
@@ -1108,29 +1135,26 @@ pub fn wiki(frame: &str, query: &str, offset: Option<usize>) -> Value {
     let defaults_from = sitl_default(kind, "SCR_ENABLE").map(|(_, from)| from).unwrap_or_default();
     render_doc("page", &[
         ("ok", "true"),
-        ("known", yn(!slice.text.is_empty())),
+        ("known", if slice.text.is_empty() { "false" } else { "" }),
         ("query", query),
         ("title", &title),
         ("site", site),
-        ("match", "docs_unversioned"),
-        ("found_by", if titled.is_some() { "page title" } else { "page text" }),
+        ("found_by", if titled.is_some() { "" } else { "page text" }),
         ("source", &url),
         ("offset", &offset_s),
         ("next_offset", &next_s),
         ("other_pages", &other_pages),
         ("release_defaults", &release_defaults),
         ("release_defaults_from", if release_defaults.is_empty() { "" } else { &defaults_from }),
-        ("note", concat!(
-            "Official docs text is a general reference, not tied to the installed firmware. ",
-            "`found_by: page text`: no page title has the query's words, and this is the page whose text holds them, which can be a page that only mentions them; `other_pages` are the titles that share a word with the query, and one of them as `query` opens that page. ",
-            "The page carries no date and no version, and a default or a limit it states can be from another release. `release_defaults` is the default of each parameter the text names, as `release_defaults_from` holds it; where the page and that value differ, the value is the firmware's. ",
-            "A method in that text is a general procedure. ",
-            "It does not show that a term caused an error in a log. ",
-            "next_offset is the rest of this same page. ",
-            "Pass it as offset with the same query. ",
-            "null means this slice reached the end of the page. ",
-            "offset 0 is the beginning of the page. ",
-            "A page can name a parameter, a unit or a value as an older release did; the `legacy` skill lists the renamed parameters.",
+        ("note", note!(
+            "Official docs text is a general reference, not tied to the installed firmware. The page carries no date and no version: a default or a limit it states can be from another release, and it can name a parameter, a unit or a value as an older release did; the `legacy` skill lists the renamed parameters.",
+            "A method in that text is a general procedure. It does not show that a term caused an error in a log.",
+            "`found_by`: no page title has the query's words, and this is the page whose text holds them, which can be a page that only mentions them.",
+            "`other_pages`: the titles that share a word with the query; one of them as `query` opens that page.",
+            "`release_defaults`: the default of each parameter the text names, as release_defaults_from holds it; where the page and that value differ, the value is the firmware's.",
+            "`offset`: this slice starts there; offset 0 is the beginning of the page.",
+            "`next_offset`: the rest of this same page: pass it as `offset` with the same query.",
+            "`next_offset` null: this slice reached the end of the page.",
         )),
     ], Some(&slice.text))
 }
@@ -1575,7 +1599,7 @@ fn match_json_bracket(slice: &str) -> Option<usize> {
 }
 
 fn html_article(html: &str) -> String {
-    let start = html.find("role=\"main\"").unwrap_or(0);
+    let start = html.find("role=\"main\"").and_then(|at| Some(at + html[at..].find('>')? + 1)).unwrap_or(0);
     let slice = &html[start..];
     let end = slice.find("<footer").unwrap_or(slice.len());
     html_text(&slice[..end])
@@ -1689,7 +1713,7 @@ pub fn source(frame: &str, path: &str, start_line: i64, end_line: Option<i64>) -
                 .map(|tree| tree.into_iter().filter(|p| allowed_path(p) && !p.ends_with('/') && glob_name(p, &format!("*{stem}*"))).take(10).collect::<Vec<_>>())
                 .unwrap_or_default();
             let near = near.join(", ");
-            let mut rows = vec![("ok", "false"), ("error", error.as_str()), ("requested", path), ("resolved", tag), ("match", "unknown")];
+            let mut rows = vec![("ok", "false"), ("error", error.as_str()), ("requested", path), ("resolved", tag)];
             if !near.is_empty() {
                 rows.push(("same_name_elsewhere", near.as_str()));
             }
@@ -1754,25 +1778,22 @@ pub fn source_find(frame: &str, under: &str, name: &str, progress: &dyn Fn(&str)
 fn source_slice(path: &str, tag: &str, vehicle: &str, url: &str, slice: &LineSlice) -> Value {
     let start = slice.start.to_string();
     let end = slice.end.to_string();
-    let next = opt_num(slice.next_line);
+    let next = slice.next_line.map(|line| line.to_string()).unwrap_or_default();
     let count = slice.line_count.to_string();
     render_doc("file", &[
         ("ok", "true"),
         ("requested", path),
         ("resolved", tag),
         ("vehicle", vehicle),
-        ("match", "firmware_target"),
         ("firmware", &firmware_basis(vehicle)),
         ("source", url),
         ("start_line", &start),
         ("end_line", &end),
         ("next_line", &next),
         ("line_count", &count),
-        ("note", concat!(
-            "`firmware` says which release this tag is and why. A custom build on the vehicle can differ from it. ",
-            "next_line is the following line in this file, or null at the end. ",
-            "line_count is the whole file. ",
-            "start_line and end_line are inclusive.",
+        ("note", note!(
+            "`firmware`: which release this tag is and why. A custom build on the vehicle can differ from it.",
+            "`next_line`: the following line in this file; line_count is the whole file.",
         )),
     ], Some(&slice.text))
 }
@@ -2508,15 +2529,20 @@ fn field(block: &str, name: &str) -> String {
 
 pub fn web_fetch(raw: &str) -> Value {
     let raw = raw.trim();
+    // A site that sends the address on to another site answered with that site's page, not the one asked for.
+    let site = |address: &str| http_host(address).map(|(host, _)| host.trim_start_matches("www.").to_ascii_lowercase()).unwrap_or_default();
     let read = match jina_read(raw) {
         Ok(page) => Ok(page),
-        // The reader times out on some sites that answer a plain request: the site is then read directly.
-        Err(reader) => direct_read(raw).map_err(|direct| format!("{reader}; read directly: {direct}")),
+        // The reader times out on some sites that answer a plain request: the site is then read directly. What the
+        // reader met stays in the error: "no page at this address" says more than a redirect after it.
+        Err(reader) => match direct_read(raw) {
+            Ok((url, _)) if site(&url) != site(raw) => Err(format!("{reader}; read directly: the address led to another site, {url}")),
+            Ok(page) => Ok(page),
+            Err(direct) => Err(format!("{reader}; read directly: {direct}")),
+        },
     };
     match read {
         Ok((url, text)) => {
-            // A site that sends the address on to another site answered with that site's page, not the one asked for.
-            let site = |address: &str| http_host(address).map(|(host, _)| host.trim_start_matches("www.").to_ascii_lowercase()).unwrap_or_default();
             if site(&url) != site(raw) {
                 return render_doc("article", &[
                     ("ok", "false"),
@@ -2538,6 +2564,7 @@ fn direct_read(raw: &str) -> Result<(String, String), String> {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).redirects(0).build();
     let get = |url: &str| {
         agent.get(url).set("User-Agent", "Mozilla/5.0 (compatible; ArduLoops)").set("Accept", "text/html").call().map_err(|err| match err {
+            ureq::Error::Status(406, _) => "the address holds a file, not a page with text (http 406)".into(),
             ureq::Error::Status(code, _) => format!("http {code}"),
             other => other.to_string(),
         })
@@ -2555,6 +2582,10 @@ fn direct_read(raw: &str) -> Result<(String, String), String> {
     }
     if response.status() != 200 {
         return Err(format!("http {}", response.status()));
+    }
+    let kind = response.content_type().to_ascii_lowercase();
+    if !kind.starts_with("text/") && !kind.contains("html") && !kind.contains("xml") && !kind.contains("json") {
+        return Err(format!("the address is a file of type {kind}, not a page with text"));
     }
     let html = read_body(response, 2_000_000)?;
     let lower = html.to_ascii_lowercase();
@@ -2715,61 +2746,109 @@ fn image_alt(tag: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The text of a page: a line per paragraph, list item (`- `), heading (`## `) or table row (cells apart by ` | `).
 fn html_text(input: &str) -> String {
-    let mut cleaned = input.to_string();
-    for tag in ["script", "style"] {
-        loop {
-            let lower = cleaned.to_ascii_lowercase();
-            let Some(start) = lower.find(&format!("<{tag}")) else { break };
-            let close = format!("</{tag}>");
-            let end = lower[start..].find(&close).map(|at| start + at + close.len()).unwrap_or(cleaned.len());
-            cleaned.replace_range(start..end, " ");
+    // A mark opens a line; the paragraph inside a list item does not start another one.
+    fn new_line(out: &mut String, in_cell: bool) {
+        if in_cell {
+            out.push(' ');
+            return;
+        }
+        let line = out.rsplit('\n').next().unwrap_or("").trim();
+        if !line.is_empty() && line != "-" && !line.chars().all(|c| c == '#') {
+            out.push('\n');
         }
     }
-    let mut from = 0;
-    loop {
-        let lower = cleaned.to_ascii_lowercase();
-        let Some(at) = lower[from..].find("<img").map(|at| from + at) else { break };
-        let end = lower[at..].find('>').map(|close| at + close + 1).unwrap_or(cleaned.len());
-        let alt = image_alt(&cleaned[at..end]);
-        let label = if alt.is_empty() { String::new() } else { format!("<br>[image: {alt}]<br>") };
-        cleaned.replace_range(at..end, &label);
-        from = at + label.len();
+    // The text after the closing tag `close`. It looks only as far as that tag: a page of parameters has megabytes
+    // and thousands of headings.
+    fn after<'a>(rest: &'a str, close: &str) -> &'a str {
+        rest.match_indices('<')
+            .map(|(at, _)| at)
+            .find(|&at| rest.as_bytes()[at..].get(..close.len()).is_some_and(|tag| tag.eq_ignore_ascii_case(close.as_bytes())))
+            .and_then(|at| Some(&rest[at + rest[at..].find('>')? + 1..]))
+            .unwrap_or("")
     }
     let mut out = String::new();
-    let mut in_tag = false;
-    for ch in cleaned.chars() {
-        if ch == '<' {
-            in_tag = true;
+    let mut rest = input;
+    let (mut in_pre, mut in_cell, mut first_cell) = (false, false, true);
+    loop {
+        let at = rest.find('<').unwrap_or(rest.len());
+        for ch in rest[..at].chars() {
+            match ch {
+                '\n' if in_pre => new_line(&mut out, in_cell),
+                ch if ch.is_whitespace() => out.push(' '),
+                ch => out.push(ch),
+            }
+        }
+        rest = &rest[at..];
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map(|end| &comment[end + 3..]).unwrap_or("");
             continue;
         }
-        if ch == '>' && in_tag {
-            in_tag = false;
-            out.push('\n');
+        if !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+            out.push('<');
+            rest = &rest[1..];
             continue;
         }
-        if !in_tag {
-            out.push(ch);
+        let Some(end) = rest.find('>') else { break };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        let opens = !tag.starts_with('/');
+        let name = tag.trim_start_matches('/').split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+        match name.as_str() {
+            "script" | "style" if opens => rest = after(rest, &format!("</{name}")),
+            // The mark beside a Sphinx heading that links to it.
+            "a" if opens && tag.contains("headerlink") => rest = after(rest, "</a"),
+            "img" => {
+                let alt = image_alt(tag);
+                if !alt.is_empty() {
+                    new_line(&mut out, in_cell);
+                    out.push_str(&format!("[image: {alt}]"));
+                    new_line(&mut out, in_cell);
+                }
+            }
+            "a" | "abbr" | "b" | "big" | "cite" | "code" | "del" | "dfn" | "em" | "font" | "i" | "ins" | "kbd" | "label" | "mark" | "q" | "s" | "samp"
+            | "small" | "span" | "strong" | "sub" | "sup" | "time" | "tt" | "u" | "var" | "wbr" => {}
+            "pre" => {
+                in_pre = opens;
+                new_line(&mut out, in_cell);
+            }
+            "tr" => {
+                (in_cell, first_cell) = (false, true);
+                new_line(&mut out, false);
+            }
+            "td" | "th" => {
+                in_cell = opens;
+                if opens && !std::mem::take(&mut first_cell) {
+                    out.push_str(" | ");
+                }
+            }
+            "li" if opens => {
+                new_line(&mut out, in_cell);
+                out.push_str("- ");
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if opens => {
+                new_line(&mut out, in_cell);
+                if !in_cell {
+                    out.push_str(&"#".repeat(name[1..].parse().unwrap_or(1)));
+                    out.push(' ');
+                }
+            }
+            _ => new_line(&mut out, in_cell),
         }
     }
-    let mut collapsed = String::new();
-    let mut blank = false;
-    for line in out.split('\n') {
+    let mut text = String::new();
+    for line in unescape_xml(&out.replace("&nbsp;", " ").replace("&#39;", "'")).lines() {
         let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.is_empty() {
-            if !blank && !collapsed.is_empty() {
-                collapsed.push('\n');
-            }
-            blank = true;
-        } else {
-            if !collapsed.is_empty() && !collapsed.ends_with('\n') {
-                collapsed.push('\n');
-            }
-            collapsed.push_str(&line);
-            blank = false;
+        if !line.chars().all(|c| matches!(c, '-' | '#' | '|' | ' ')) {
+            text.push_str(&line);
+            text.push('\n');
         }
     }
-    collapsed
+    text
 }
 
 #[cfg(test)]
@@ -2860,6 +2939,27 @@ mod tests {
     fn a_page_image_stays_as_its_caption() {
         let html = r#"<p>QUAD FRAMES</p><img alt="QUAD X" height="296" src="../_images/m_01_01_quad_x1.svg" /><img src="a.png"><IMG ALT='../_images/Pixhwak_outputs.jpg' src="x"><p>next</p>"#;
         assert_eq!(super::html_text(html), "QUAD FRAMES\n[image: QUAD X]\n[image: Pixhwak_outputs.jpg]\nnext\n");
+    }
+
+    #[test]
+    fn a_page_keeps_a_sentence_on_one_line_and_a_table_row_on_another() {
+        let html = concat!(
+            "<html><body><div role=\"main\" class=\"document\" itemscope=\"itemscope\">\n<section id=\"osd\"><h2>OSD Support<a class=\"headerlink\" href=\"#osd\" title=\"Link\">¶</a></h2>\n",
+            "<p>The board has an OSD using <a class=\"reference\" href=\"x\"><span class=\"std\">OSD_TYPE</span></a> = 1\n(MAX7456) &amp; more.</p>\n",
+            "<ul class=\"simple\"><li><p>PWM 1-4 in <strong>group1</strong></p></li>\n<li><p>a &lt; 5</p></li></ul>\n",
+            "<table><tbody><tr class=\"row\"><td><p>UART1</p></td><td></td><td><p>GPS</p></td></tr></tbody></table>\n",
+            "<pre><span>one</span>\ntwo</pre><!-- a > b --></section></div><footer>f</footer>",
+        );
+        assert_eq!(super::html_article(html), "## OSD Support\nThe board has an OSD using OSD_TYPE = 1 (MAX7456) & more.\n- PWM 1-4 in group1\n- a < 5\nUART1 | | GPS\none\ntwo\n");
+    }
+
+    /// A quadratic pass over a page as long as the parameter list (6 MB) took minutes.
+    #[test]
+    fn a_page_of_thousands_of_headings_is_read_in_one_pass() {
+        let one = format!("<h3>PARAM_1<a class=\"headerlink\" href=\"#p\">¶</a></h3><p>{}</p><table><tr><td><p>1</p></td><td>2</td></tr></table>", "text ".repeat(100));
+        let text = super::html_text(&one.repeat(5_000));
+        assert_eq!(text.lines().count(), 15_000);
+        assert!(!text.contains('¶'));
     }
 
     #[test]
@@ -3057,7 +3157,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        assert!(tail_text.contains("next_line: null\n"));
+        assert!(!tail_text.contains("next_line"), "{tail_text}");
     }
 
     #[test]

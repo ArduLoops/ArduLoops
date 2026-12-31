@@ -188,13 +188,14 @@ fn mission_to_home(items: &[Value], home: (f64, f64)) -> Result<(Vec<Value>, Val
     let distance = shift_e.hypot(shift_n);
     let bearing = (shift_e.atan2(shift_n).to_degrees() + 360.0) % 360.0;
     let start_to = (num(&out[start_seq], "lat"), num(&out[start_seq], "lon"));
+    let takeoff = items.iter().skip(1).any(|it| it["kind"] == "takeoff");
     Ok((out, json!({
         "moved_items": moved,
         "start_item": start_seq,
         "start_kind": items[start_seq]["kind"],
         "start_from": { "lat": lat0, "lon": lon0 },
         "start_to": { "lat": start_to.0, "lon": start_to.1 },
-        "takeoff": "at home",
+        "takeoff": if takeoff { json!("at home") } else { Value::Null },
         "shift_m": (distance * 10.0).round() / 10.0,
         "shift_bearing_deg": bearing.round(),
         "altitudes": "unchanged (above home, or above terrain where the item says so)",
@@ -238,16 +239,18 @@ fn mission_vehicle_check(items: &[Value], frame: &str) -> Result<(), String> {
     }
     for (i, it) in items.iter().enumerate() {
         let kind = it["kind"].as_str().unwrap_or("");
-        if let Some(only) = crate::mission_catalog::by_kind(kind).and_then(|c| c.only.as_deref()) {
-            if only != frame {
-                let name = |v: &str| match v {
-                    "copter" => "ArduCopter",
-                    "plane" => "ArduPlane",
-                    _ => "Rover",
-                };
-                return Err(format!("Item {i}: `{kind}` is a {} command; this vehicle is {}.", name(only), name(frame)));
-            }
-        }
+        let Some(c) = crate::mission_catalog::by_kind(kind).filter(|c| !c.runs_on(frame)) else {
+            continue;
+        };
+        let name = |v: &str| match v {
+            "copter" => "ArduCopter",
+            "plane" => "ArduPlane",
+            _ => "Rover",
+        };
+        return Err(match c.only.as_deref() {
+            Some(only) => format!("Item {i}: `{kind}` is a {} command; this vehicle is {}.", name(only), name(frame)),
+            None => format!("Item {i}: {} skips `{kind}` in a mission.", name(frame)),
+        });
     }
     Ok(())
 }
@@ -383,7 +386,10 @@ fn mission_edit_plan(op: &str, args: &Value, board: &[Value], frame: &str, home:
     mission_vehicle_check(&items, frame)?;
     mission_items_check(&items)?;
     summary["op"] = json!(op);
-    summary["items_before"] = json!(board.len());
+    // A replacement does not read the mission it takes the place of.
+    if op != "replace" {
+        summary["items_before"] = json!(board.len());
+    }
     summary["items_after"] = json!(items.len());
     Ok((items, summary))
 }
@@ -434,7 +440,7 @@ fn mission_edit_tool(args: &Value, sample: &Sample, c: &Connection, chat: &str) 
 fn mission_change_text(summary: &Value) -> String {
     match summary["op"].as_str().unwrap_or("") {
         "move_to_home" => format!(
-            "The start, item {} ({}), moves from {:.6}, {:.6} onto home {:.6}, {:.6}: {} m toward {}°. Every other place moves the same way ({} items moved). The takeoff is at home. Altitudes are unchanged.",
+            "The start, item {} ({}), moves from {:.6}, {:.6} onto home {:.6}, {:.6}: {} m toward {}°. Every other place moves the same way ({} items moved).{} Altitudes are unchanged.",
             summary["start_item"],
             summary["start_kind"].as_str().unwrap_or("waypoint"),
             num(&summary["start_from"], "lat"),
@@ -444,12 +450,13 @@ fn mission_change_text(summary: &Value) -> String {
             num(summary, "shift_m"),
             num(summary, "shift_bearing_deg"),
             summary["moved_items"],
+            if summary["takeoff"].is_null() { "" } else { " The takeoff is at home." },
         ),
         "splines" => format!(
             "Items {} become spline waypoints. Places, altitudes and hold times are unchanged.",
             summary["converted_items"].as_array().map(|a| a.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
         ),
-        _ => format!("The mission is replaced: {} items before, {} after.", summary["items_before"], summary["items_after"]),
+        _ => format!("The whole mission is replaced. It has {} items now, home (item 0) included.", summary["items_after"]),
     }
 }
 

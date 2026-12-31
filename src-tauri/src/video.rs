@@ -725,7 +725,7 @@ impl Rtsp {
                 self.buf.extend_from_slice(&b[..n]);
                 Ok(true)
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => Ok(false),
+            Err(e) if crate::udp::no_data_yet(&e) || e.kind() == std::io::ErrorKind::Interrupted => Ok(false),
             Err(_) => Err(STOPPED.into()),
         }
     }

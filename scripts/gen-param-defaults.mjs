@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Writes src-tauri/resources/param-defaults.json: every parameter a fresh SITL copter and plane hold, which is the
+// Writes src-tauri/resources/param-defaults.json: every parameter a fresh SITL copter, plane and rover hold, which is the
 // firmware default. The public parameter metadata has no defaults, so `param_doc` reads them from this file.
 //
 // Needs the dev bridge (`npm run dev`). It starts SITL with a wiped EEPROM and no stand init, reads the parameters,
 // and stops it. Keys that describe the simulator or its hardware are left out: SIM_*, STAT_*, sensor ids, and the
 // frame keys the model sets on a fresh EEPROM, every key of the SITL base file the simulator starts with (its value is
-// the simulator's, not the firmware default), and the relay keys, which the SITL board presets.
+// the simulator's, not the firmware default), the relay keys, which the SITL board presets, and the keys this app
+// itself writes when it links. The main keys of a rover are in its base file, so their defaults are read in the source.
 //
 //   node scripts/gen-param-defaults.mjs
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -19,8 +20,23 @@ const catalog = JSON.parse(readFileSync(join(root, "src/lib/sitlCatalog.json"), 
 const RUNS = [
   { vehicle: "copter", model: "x" },
   { vehicle: "plane", model: "plane" },
+  { vehicle: "rover", model: "rover" },
 ];
-const SKIP = [/^SIM_/, /^STAT_/, /^FORMAT_VERSION$/, /_DEV_?ID\d*$/, /_ID\d*$/, /^SYSID_SW_/, /^LOG_LASTFILE$/, /^RELAY\d*_/];
+const SKIP = [/^SIM_/, /^STAT_/, /^FORMAT_VERSION$/, /_DEV_?ID\d*$/, /_ID\d*$/, /^SYSID_SW_/, /^LOG_LASTFILE$/, /^RELAY\d*_/, /^GCS_PID_MASK$/, /^MAV\d_EXTRA1$/, /^MIS_TOTAL$/];
+// Firmware defaults of keys the start of the simulator sets, from the source of the release (Rover-4.7.3).
+const SOURCE = {
+  rover: {
+    ATC_SPEED_P: 0.2, // libraries/APM_Control/AR_AttitudeControl.cpp, AR_ATTCONTROL_THR_SPEED_P
+    ATC_STR_RAT_FF: 0.2, // the same file, AR_ATTCONTROL_STEER_RATE_FF
+    CRUISE_SPEED: 2, // Rover/config.h
+    CRUISE_THROTTLE: 50, // Rover/Parameters.cpp
+    FRAME_CLASS: 1, // Rover/Parameters.cpp
+    FRAME_TYPE: 0, // Rover/Parameters.cpp
+    FS_THR_ENABLE: 1, // Rover/Parameters.cpp, FS_THR_ENABLED; this app starts a rover's SITL with 0
+    WP_RADIUS: 2, // libraries/AR_WPNav/AR_WPNav.cpp
+    WP_SPEED: 2, // libraries/AR_WPNav/AR_WPNav.cpp
+  },
+};
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function get(path) {
@@ -68,8 +84,9 @@ async function readDefaults({ vehicle, model }) {
     if (frameKeys.has(k) || SKIP.some((re) => re.test(k))) continue;
     out[k] = Math.round(Number(v) * 1e6) / 1e6;
   }
+  Object.assign(out, SOURCE[vehicle]);
   console.log(`${vehicle}: ${Object.keys(out).length} of ${last} parameters · ${version || "version not seen"}`);
-  return { version, params: out };
+  return { version, params: Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b))) };
 }
 
 const result = { note: "Parameters of a fresh SITL (wiped EEPROM, no stand init). Built by scripts/gen-param-defaults.mjs." };

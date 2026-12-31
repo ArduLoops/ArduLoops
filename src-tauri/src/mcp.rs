@@ -172,7 +172,7 @@ fn tools() -> Value {
         },
         {
             "name": "ardupilot_set_mode",
-            "description": "Set flight mode by name, e.g. STABILIZE, ALT_HOLD.",
+            "description": "Set the flight or driving mode by name, e.g. STABILIZE, ALT_HOLD; HOLD, STEERING on a rover.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "mode": { "type": "string" } },

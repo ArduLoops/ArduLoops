@@ -159,7 +159,7 @@ fn upload_mission(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(e))
-                if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&e) => {}
             Err(_) => return "Connection lost during mission upload".into(),
         }
     }
@@ -266,7 +266,7 @@ fn read_mission(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(e))
-                if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&e) => {}
             Err(_) => return Err("Connection lost during mission download".into()),
         }
         // A request or its reply can still drop: ask again after a quiet spell.
@@ -279,6 +279,14 @@ fn read_mission(
 }
 
 /// The order as ArduPilot takes it. ArduCopter accepts NAV_TAKEOFF only in the relative-altitude frame.
+/// The command a raw request may send: one this MAVLink dialect knows, and not the storage erase.
+pub(crate) fn sendable(command: u16, param1: f32) -> Option<MavCmd> {
+    if command == 245 && (param1.round() as i32) == 2 {
+        return None;
+    }
+    MavCmd::from_u32(command as u32)
+}
+
 pub(crate) fn guided_command(target_system: u8, target_component: u8, order: GuidedOrder) -> COMMAND_INT_DATA {
     let mut cmd = COMMAND_INT_DATA {
         frame: MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT,
@@ -401,7 +409,7 @@ fn apply_cmd(
                             if code != 5 { result = "Calibration rejected or failed; check vehicle messages".into(); break; }
                         }
                     }
-                    Err(mavlink::error::MessageReadError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {},
+                    Err(mavlink::error::MessageReadError::Io(e)) if crate::udp::no_data_yet(&e) => {},
                     Err(_) => { result = "Connection lost during calibration".into(); break; }
                 }
             }
@@ -574,8 +582,7 @@ fn apply_cmd(
                     .filter(|n| n != "FRAME_CLASS" && n != "FRAME_TYPE"),
             );
             // Values before the writes: a parameter that only takes effect at boot and changes here needs a reboot.
-            let kind = if st.sample.frame == "plane" { "plane" } else { "copter" };
-            let at_boot = init_reboot_names(&ordered, &params, &st.sample.params, |name| crate::research::reboot_required(kind, name));
+            let at_boot = init_reboot_names(&ordered, &params, &st.sample.params, params_whole(st), |name| waits_for_boot(st, name, params[name]));
             let extra = usize::from(params.contains_key("FRAME_CLASS"));
             let total = (ordered.len() + extra) as u32;
             let mut done = 0u32;
@@ -666,10 +673,7 @@ fn apply_cmd(
             param6,
             param7,
         } => {
-            if command == 245 && (param1.round() as i32) == 2 {
-                return;
-            }
-            if let Some(mav_cmd) = MavCmd::from_u32(command as u32) {
+            if let Some(mav_cmd) = sendable(command, param1) {
                 send_msg(
                     conn,
                     &MavMessage::COMMAND_LONG(COMMAND_LONG_DATA {
@@ -684,6 +688,27 @@ fn apply_cmd(
                         target_system: st.target_system,
                         target_component: st.target_component,
                         confirmation: 0,
+                    }),
+                );
+            }
+        }
+        Cmd::CommandInt { command, frame, param1, param2, param3, param4, lat, lon, alt } => {
+            if let Some(command) = sendable(command, param1) {
+                send_msg(
+                    conn,
+                    &MavMessage::COMMAND_INT(COMMAND_INT_DATA {
+                        command,
+                        frame: if frame == 0 { MavFrame::MAV_FRAME_GLOBAL } else { MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT },
+                        param1,
+                        param2,
+                        param3,
+                        param4,
+                        x: (lat * 1e7).round() as i32,
+                        y: (lon * 1e7).round() as i32,
+                        z: alt,
+                        target_system: st.target_system,
+                        target_component: st.target_component,
+                        ..Default::default()
                     }),
                 );
             }
@@ -711,7 +736,7 @@ fn apply_cmd(
         Cmd::Hover => {
             st.virtual_stick = true;
             st.stick_at = Some(Instant::now());
-            st.rc.thr = 1500;
+            st.rc.thr = throttle_rest(&st.sample);
             st.rc.roll = 1500;
             st.rc.pitch = 1500;
             st.rc.yaw = 1500;
@@ -719,7 +744,8 @@ fn apply_cmd(
         Cmd::Land => {
             st.virtual_stick = true;
             st.stick_at = Some(Instant::now());
-            st.rc.thr = 1100;
+            // Low throttle descends a copter and backs a rover up.
+            st.rc.thr = if st.sample.frame == "rover" { throttle_rest(&st.sample) } else { 1100 };
             st.rc.roll = 1500;
             st.rc.pitch = 1500;
             st.rc.yaw = 1500;
@@ -737,10 +763,8 @@ fn apply_cmd(
             st.rc.yaw = pwm(yaw, 1500);
             st.rc.thr = if thr >= 800.0 && thr <= 2200.0 {
                 thr.round() as i32
-            } else if thr == 0.0 {
-                1500
             } else {
-                pwm(thr, 1500)
+                throttle_rest(&st.sample)
             };
         }
         Cmd::Release => release_sticks(conn, st),
@@ -963,7 +987,7 @@ fn wait_cmd_ack(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(e))
-                if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&e) => {}
             Err(_) => {
                 result = "Connection lost during calibration".into();
                 break;
@@ -1017,6 +1041,49 @@ fn compass_mot(
     wait_cmd_ack(conn, st, on_sample, latest, sitl, MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION, 8, "CompassMot started")
 }
 
+/// A motor test within the app's limits: up to 25% for 1 to 3 seconds. ArduRover numbers its outputs by role
+/// (1 throttle, 2 steering, 3 left, 4 right; on an omni frame, motors 1 to 4), runs them backwards too, and its
+/// steering servo may go to the end of its travel.
+/// Whether a rover's motors push backwards now, from the live outputs of its throttle or its motors against their trims.
+/// Omni motors count by the throttle factors of AP_MotorsUGV::setup_omni.
+fn drives_back(s: &Sample) -> bool {
+    if s.frame != "rover" {
+        return false;
+    }
+    let param = |name: String| s.params.get(&name).copied();
+    let omni: [f64; 4] = match s.params.get("FRAME_TYPE").map_or(0, |v| v.round() as i64) {
+        1 => [1.0, 0.0, 1.0, 0.0],
+        2 => [1.0; 4],
+        3 => [0.0, 1.0, 0.0, 1.0],
+        4 => [-1.0, 0.732, 0.268, 0.0],
+        _ => [0.0; 4],
+    };
+    let mut push = 0.0;
+    for out in 1..=16 {
+        let share = match param(format!("SERVO{out}_FUNCTION")).map_or(0, |v| v.round() as i64) {
+            70 | 73 | 74 => 1.0,
+            motor @ 33..=36 => omni[(motor - 33) as usize],
+            _ => 0.0,
+        };
+        let Some(pwm) = s.live_nums.get(&format!("SERVO_OUTPUT_RAW.servo{out}_raw")).filter(|pwm| **pwm > 0.0) else { continue };
+        let off = pwm - param(format!("SERVO{out}_TRIM")).unwrap_or(1500.0);
+        push += share * if param(format!("SERVO{out}_REVERSED")) == Some(1.0) { -off } else { off };
+    }
+    push < 0.0
+}
+
+pub(crate) fn motor_test_fits(s: &Sample, seq: u8, percent: f32, seconds: f32) -> bool {
+    if !(1.0..=3.0).contains(&seconds) {
+        return false;
+    }
+    if s.frame != "rover" {
+        return (1..=12).contains(&seq) && (1.0..=25.0).contains(&percent);
+    }
+    let drives = |function: f64| s.params.iter().any(|(name, v)| *v == function && name.starts_with("SERVO") && name.ends_with("_FUNCTION"));
+    let top = if seq == 2 && drives(26.0) && !drives(34.0) { 100.0 } else { 25.0 };
+    (1..=4).contains(&seq) && (1.0..=top).contains(&percent.abs())
+}
+
 fn motor_test(
     conn: &dyn MavConnection<MavMessage>,
     st: &mut LinkState,
@@ -1031,12 +1098,14 @@ fn motor_test(
     if !st.sample.ok || wall_time() - st.sample.heartbeat_at > 3.0 {
         return "Calibration requires a fresh disarmed connection".into();
     }
-    if st.sample.armed {
+    // The vehicle is armed while its own test runs, and a stop or the next motor comes then.
+    let testing = st.motor_test_until.is_some_and(|until| Instant::now() < until);
+    if st.sample.armed && !testing {
         return "Disarm before a motor test".into();
     }
     // Zero throttle and zero timeout is a stop: the vehicle ends the test on its next loop.
     let stop = percent == 0.0 && seconds == 0.0;
-    if !(1..=12).contains(&seq) || (!stop && (!(1.0..=25.0).contains(&percent) || !(1.0..=3.0).contains(&seconds))) {
+    if !stop && !motor_test_fits(&st.sample, seq, percent, seconds) {
         return "Motor test rejected. Check the vehicle message.".into();
     }
     let message = MavMessage::COMMAND_LONG(COMMAND_LONG_DATA {
@@ -1055,8 +1124,15 @@ fn motor_test(
     if conn.send(&header(), &message).is_err() {
         return "Could not send calibration command".into();
     }
+    // A heartbeat that still says armed may follow the end of the test by a second. Rover tests one motor, whatever the count.
+    let runs = if stop { 0.0 } else if st.sample.frame == "rover" { seconds } else { seconds * count.max(1) as f32 };
+    st.motor_test_until = Some(Instant::now() + Duration::from_secs_f32(runs + 1.5));
     let ok = if stop { "Motor test stopped" } else { "Motor test started" };
     let result = wait_cmd_ack(conn, st, on_sample, latest, sitl, MavCmd::MAV_CMD_DO_MOTOR_TEST, 8, ok);
+    // A refused test does not run, so an armed vehicle after it was armed by the pilot.
+    if result != ok {
+        st.motor_test_until = None;
+    }
     if result == "Calibration rejected or failed; check vehicle messages" {
         return "Motor test rejected. Check the vehicle message.".into();
     }
@@ -1147,7 +1223,7 @@ fn compass_cal(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(e))
-                if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&e) => {}
             Err(_) => {
                 result = "Connection lost during calibration".into();
                 break;
@@ -1279,6 +1355,9 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             if frame.is_empty() {
                 return;
             }
+            if !st.sample.frame.is_empty() && st.sample.frame != frame && header.system_id == u32::from(st.target_system) {
+                st.other_vehicle = true;
+            }
             if header.system_id != 0 {
                 st.target_system = u8::try_from(header.system_id).unwrap_or(st.target_system);
             }
@@ -1291,11 +1370,19 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             st.sample.frame = frame;
             st.sample.mode = match st.sample.modes.iter().find(|row| row.n == custom_mode) {
                 Some(row) => row.name.clone(),
-                None if st.sample.frame == "plane" => plane_mode(custom_mode),
-                None => copter_mode(custom_mode),
+                None => mode_name(&st.sample.frame, custom_mode),
             };
+            // A rover sends NAV_CONTROLLER_OUTPUT only while the autopilot drives; the last one is not a target after that.
+            if st.sample.frame == "rover" && !base_mode.contains(MavModeFlag::MAV_MODE_FLAG_GUIDED_ENABLED) {
+                st.sample.wp_dist = None;
+                st.sample.xtrack = None;
+                st.sample.nav_hdg = None;
+                st.sample.pitch_tar = None;
+            }
             st.sample.armed = base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
             match system_status {
+                // STANDBY is a rover in HOLD, driving or not, so its state says nothing about the ground.
+                _ if st.sample.frame == "rover" => st.sample.flying = None,
                 MavState::MAV_STATE_ACTIVE => st.sample.flying = Some(true),
                 MavState::MAV_STATE_STANDBY => st.sample.flying = Some(false),
                 _ => {}
@@ -1326,8 +1413,8 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
         }
         MavMessage::ATTITUDE_TARGET(ATTITUDE_TARGET_DATA { q, .. }) => {
             // Plane's ATTITUDE_TARGET is QuadPlane-only. Fixed-wing angle
-            // setpoint is NAV_CONTROLLER_OUTPUT.nav_roll / nav_pitch.
-            if st.sample.frame != "plane" {
+            // setpoint is NAV_CONTROLLER_OUTPUT.nav_roll / nav_pitch. A rover sends none.
+            if !matches!(st.sample.frame.as_str(), "plane" | "rover") {
                 if let Some(ang) = quat_roll_deg(&q) {
                     st.sample.tar = Some(ang);
                     st.have_att_target = true;
@@ -1345,17 +1432,26 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
         MavMessage::NAV_CONTROLLER_OUTPUT(NAV_CONTROLLER_OUTPUT_DATA {
             nav_roll,
             nav_pitch,
+            nav_bearing,
             alt_error,
             wp_dist,
+            xtrack_error,
             ..
         }) => {
             st.sample.wp_dist = Some(wp_dist as f64);
-            if st.sample.frame == "plane" || !st.have_att_target {
-                st.sample.tar = Some(nav_roll as f64);
-                st.sample.pitch_tar = Some(nav_pitch as f64);
+            if st.sample.frame == "rover" {
+                // Its roll and altitude fields are always zero, and its pitch is the lean a balance bot asks for.
+                st.sample.xtrack = Some(xtrack_error as f64);
+                st.sample.nav_hdg = Some((nav_bearing as f64).rem_euclid(360.0));
+                st.sample.pitch_tar = (st.sample.params.get("FRAME_CLASS") == Some(&3.0)).then_some(nav_pitch as f64);
+            } else {
+                if st.sample.frame == "plane" || !st.have_att_target {
+                    st.sample.tar = Some(nav_roll as f64);
+                    st.sample.pitch_tar = Some(nav_pitch as f64);
+                }
+                st.alt_error = Some(alt_error as f64);
+                apply_d_targets(st);
             }
-            st.alt_error = Some(alt_error as f64);
-            apply_d_targets(st);
         }
         MavMessage::PID_TUNING(PID_TUNING_DATA {
             axis,
@@ -1364,12 +1460,15 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             P,
             I,
             D,
+            FF,
             ..
         }) => {
             // Copter's rate PIDs run in rad/s and send PID_TUNING in rad/s; Plane's fixed-wing rate
             // controllers run in deg/s (GCS_MAVLink_Copter / _Plane send_pid_tuning). The app shows °/s,
             // like ATTITUDE above. (A QuadPlane in a VTOL mode sends its copter rate PIDs in rad/s too.)
-            let k = if st.sample.frame == "plane" { 1.0 } else { 180.0 / std::f64::consts::PI };
+            // Rover converts the steering rate and the balance pitch to degrees before it sends them, and its
+            // speed controller comes on the ACCZ axis in m/s.
+            let k = if matches!(st.sample.frame.as_str(), "plane" | "rover") { 1.0 } else { 180.0 / std::f64::consts::PI };
             let desired = desired as f64 * k;
             let achieved = achieved as f64 * k;
             match axis {
@@ -1387,12 +1486,23 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
                     st.sample.pitch_i = Some(I as f64);
                     st.sample.pitch_d = Some(D as f64);
                 }
-                PidTuningAxis::PID_TUNING_YAW => {
+                PidTuningAxis::PID_TUNING_ACCZ if st.sample.frame == "rover" => {
+                    st.sample.spd_des = Some(desired);
+                    st.sample.spd = Some(achieved);
+                    st.sample.spd_p = Some(P as f64);
+                    st.sample.spd_i = Some(I as f64);
+                    st.sample.spd_d = Some(D as f64);
+                    st.sample.spd_ff = Some(FF as f64);
+                }
+                // A rover's steering is its turn rate, so it shares the yaw fields. A plane's STEER is its nosewheel.
+                PidTuningAxis::PID_TUNING_STEER if st.sample.frame != "rover" => {}
+                PidTuningAxis::PID_TUNING_YAW | PidTuningAxis::PID_TUNING_STEER => {
                     st.sample.yaw_des = Some(desired);
                     st.sample.yaw_rate = achieved;
                     st.sample.yaw_p = Some(P as f64);
                     st.sample.yaw_i = Some(I as f64);
                     st.sample.yaw_d = Some(D as f64);
+                    st.sample.yaw_ff = Some(FF as f64);
                 }
                 _ => {}
             }
@@ -1468,7 +1578,8 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             st.sample.aspd = Some(airspeed as f64);
             st.sample.gspd = Some(groundspeed as f64);
             st.sample.hdg = Some(heading as f64);
-            st.sample.thr_out = Some(throttle as f64);
+            // A rover sends the size of its throttle without the sign.
+            st.sample.thr_out = Some(if drives_back(&st.sample) { -(throttle as f64) } else { throttle as f64 });
             if st.sample.climb.is_none() {
                 st.sample.climb = Some(climb as f64);
             }
@@ -1595,7 +1706,8 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
             active.last_data = Instant::now();
             update_log_download_report(st, String::new());
         }
-        MavMessage::AVAILABLE_MODES(v) if header.component_id == st.target_component => {
+        // Before the first heartbeat the vehicle type is unknown, and a number would take a copter's name. The list is asked for again after it.
+        MavMessage::AVAILABLE_MODES(v) if header.component_id == st.target_component && !st.sample.frame.is_empty() => {
             let name = mode_label(&st.sample.frame, v.custom_mode, &param_name(&v.mode_name[..]));
             let row = ModeRow {
                 at: v.mode_index,
@@ -1657,7 +1769,9 @@ fn handle_msg(st: &mut LinkState, header: &MavHeader, msg: MavMessage) {
 
 /// A time_boot_ms well below the largest seen is a new boot: what the last boot waited on is done.
 fn note_boot_time(st: &mut LinkState, time_boot_ms: u32) {
-    if st.boot_ms > 0 && time_boot_ms.saturating_add(5_000) < st.boot_ms {
+    // A reboot this app asked for needs less proof than one that comes by itself.
+    let back_by = if rebooting() { 1_000 } else { 5_000 };
+    if st.boot_ms > 0 && time_boot_ms.saturating_add(back_by) < st.boot_ms {
         st.sample.reboot_needed.clear();
         st.new_boot = true;
         // Another boot may be other firmware: its modes are asked again.
@@ -1677,11 +1791,13 @@ fn need_reboot(st: &mut LinkState, need: RebootNeed) {
     }
 }
 
-/// The parameters an Init write changes that take effect only at boot. A value not read yet counts as a change.
+/// The parameters an Init write changes that take effect only at boot. A value not read yet counts as a change; once
+/// the whole set is read (`whole`), a name that is not in it is a parameter this vehicle does not have.
 pub(crate) fn init_reboot_names(
     names: &[String],
     params: &std::collections::HashMap<String, f64>,
     now: &std::collections::HashMap<String, f64>,
+    whole: bool,
     at_boot: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     names
@@ -1689,11 +1805,25 @@ pub(crate) fn init_reboot_names(
         .filter(|name| at_boot(name))
         .filter(|name| match (params.get(*name), now.get(*name)) {
             (Some(next), Some(before)) => (next - before).abs() > 1e-6 * before.abs().max(1.0),
-            (Some(_), None) => true,
+            (Some(_), None) => !whole,
             _ => false,
         })
         .cloned()
         .collect()
+}
+
+/// Whether this value of a parameter does its work only after a reboot: ArduPilot's metadata says so, or a rover's radio
+/// failsafe is switched off while no radio is heard. ArduRover then stops checking and keeps the radio as lost
+/// (Rover/radio.cpp, radio_failsafe_check), which leaves the pilot's sticks without effect. The metadata comes from the
+/// network, so on the very first link of a vehicle type it is not there yet; BATT_MONITOR, which Init writes, is known.
+fn waits_for_boot(st: &LinkState, name: &str, value: f64) -> bool {
+    if st.sample.frame == "rover" && name == "FS_THR_ENABLE" && value == 0.0 {
+        let lost_below = st.sample.params.get("FS_THR_VALUE").copied().unwrap_or(910.0);
+        let throttle = st.rcmap.get("thr").copied().unwrap_or(3).max(1) as usize;
+        let heard = st.sample.rc.get(throttle - 1).is_some_and(|pwm| f64::from(*pwm) >= lost_below);
+        return !heard && !st.virtual_stick;
+    }
+    name == "BATT_MONITOR" || crate::research::reboot_required(doc_kind(&st.sample.frame), name)
 }
 
 /// A changed value of a parameter that ArduPilot's metadata marks RebootRequired. The first value of a
@@ -1703,8 +1833,7 @@ fn note_reboot_param(st: &mut LinkState, name: &str, before: Option<f64>, after:
     if (before - after).abs() <= 1e-6 * before.abs().max(1.0) {
         return;
     }
-    let kind = if st.sample.frame == "plane" { "plane" } else { "copter" };
-    if crate::research::reboot_required(kind, name) {
+    if waits_for_boot(st, name, after) {
         need_reboot(st, RebootNeed { kind: "param", name: name.to_string(), text: String::new(), at: wall_time() });
     }
 }

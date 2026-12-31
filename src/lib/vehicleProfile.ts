@@ -1,3 +1,5 @@
+import type { Vehicle } from "./vehicle";
+
 /**
  * The vehicle profile: what the board cannot report about the airframe. Saved per board next to the note
  * (`controller_profile`); the bridge keeps only these fields and checks each one.
@@ -17,7 +19,7 @@ export type VehicleProfile = {
   cell_v_min: number | null;
   capacity_mah: number | null;
   weight_g: number | null;
-  /** Plane: wingspan. Copter: frame size, motor to motor across the diagonal. */
+  /** Plane: wingspan. Copter: frame size, motor to motor across the diagonal. Rover and boat: length. */
   span_mm: number | null;
   motors: string;
   style: FlyingStyle[];
@@ -95,12 +97,13 @@ export function guessCells(volts: number | null, voltMax: number | null): { cell
 type Translate = (s: string, vars?: Record<string, string | number>) => string;
 
 /** Header chips from the profile, in the drawn order. Capacity is not here: the board's BATT_CAPACITY wins. */
-export function profileChips(p: VehicleProfile, vehicle: "copter" | "plane" | "", t: Translate): string[] {
+export function profileChips(p: VehicleProfile, vehicle: Vehicle | "", t: Translate): string[] {
   const out: string[] = [];
   if (vehicle === "plane" && p.span_mm != null) out.push(t("{n} mm span", { n: Math.round(p.span_mm) }));
+  if (vehicle === "rover" && p.span_mm != null) out.push(t("{n} mm long", { n: Math.round(p.span_mm) }));
   if (p.props_in != null) out.push(t("{size} props", { size: propLabel(p.props_in) }));
   if (p.cells != null) out.push(`${p.cells}S`);
-  if (p.weight_g != null) out.push(`${Math.round(p.weight_g)} g`);
+  if (p.weight_g != null) out.push(vehicle === "rover" && p.weight_g >= 10_000 ? `${+(p.weight_g / 1000).toFixed(1)} kg` : `${Math.round(p.weight_g)} g`);
   if (vehicle === "plane") {
     if (p.plane_type) out.push(t(PLANE_TYPES.find(([k]) => k === p.plane_type)?.[1] ?? p.plane_type));
   } else if (p.style.length) {

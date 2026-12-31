@@ -67,8 +67,7 @@ fn try_open(url: &str) -> Result<Box<dyn MavConnection<MavMessage> + Send + Sync
             }
             Ok(_) => {}
             Err(mavlink::error::MessageReadError::Io(err))
-                if err.kind() == std::io::ErrorKind::TimedOut
-                    || err.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&err) => {}
             Err(_) => return Err(OpenErr::Connect),
         }
     }
@@ -152,6 +151,10 @@ fn note_param_identity(st: &mut LinkState) {
 }
 
 fn store_received_param(st: &mut LinkState, name: &str, value: f64) {
+    // The made-up vehicle of a test does not go into this computer's catalog.
+    if cfg!(test) {
+        return;
+    }
     let key = crate::db::vehicle_cache_key(&st.sample.frame, &st.sample.board_name, &st.sample.boot_uid);
     if st.params_cache_key != key {
         st.params_cache_key = key;
@@ -187,6 +190,30 @@ const PRIORITY_PARAMS: &[&str] = &[
     "RCMAP_YAW",
     "THR_DZ",
 ];
+
+/// The same for a rover: a name it does not have would hold the later ones back.
+const ROVER_PRIORITY_PARAMS: &[&str] = &[
+    "SCR_ENABLE",
+    "SCR_HEAP_SIZE",
+    "FRAME_CLASS",
+    "FRAME_TYPE",
+    "ATC_STR_RAT_P",
+    "ATC_STR_RAT_I",
+    "ATC_STR_RAT_D",
+    "ATC_STR_RAT_FF",
+    "ATC_SPEED_P",
+    "ATC_SPEED_I",
+    "ATC_SPEED_D",
+    "CRUISE_SPEED",
+    "CRUISE_THROTTLE",
+    "RCMAP_ROLL",
+    "RCMAP_THROTTLE",
+    "RCMAP_YAW",
+];
+
+fn priority_params(frame: &str) -> &'static [&'static str] {
+    if frame == "rover" { ROVER_PRIORITY_PARAMS } else { PRIORITY_PARAMS }
+}
 
 const INDEX_BATCH: usize = 16;
 const INDEX_GAP: Duration = Duration::from_millis(200);
@@ -226,7 +253,7 @@ fn fill_missing_params(
     // Live-screen names next to the stream, so those pages fill before it reaches them.
     if st.params_priority_tries < 8 && now.duration_since(st.params_fill_at) >= Duration::from_millis(400) {
         st.params_fill_at = now;
-        let names: Vec<&str> = PRIORITY_PARAMS
+        let names: Vec<&str> = priority_params(&st.sample.frame)
             .iter()
             .copied()
             .filter(|name| !st.sample.params.contains_key(*name))
@@ -584,12 +611,12 @@ pub fn run_loop(
             if st.sample.heartbeat_at > 0.0 && st.sample.t - st.sample.heartbeat_at > 1.5 {
                 reboot_gap();
             }
-            st.sample.cmd = stick_deg(&st, axis_pwm(&st, false));
-            st.sample.pitch_cmd = stick_deg(&st, axis_pwm(&st, true));
+            st.sample.cmd = stick_deg(&st, "roll", axis_pwm(&st, false));
+            st.sample.pitch_cmd = stick_deg(&st, "pitch", axis_pwm(&st, true));
             // Same ±ANGLE_MAX throw as roll. Upper yaw plot adds this to heading
             // so the grey line sits on actual at rest and peels off with the stick.
-            st.sample.yaw_cmd = stick_deg(&st, yaw_pwm(&st));
-            st.sample.thr_cmd = thr_pct(thr_pwm(&st));
+            st.sample.yaw_cmd = stick_deg(&st, "yaw", yaw_pwm(&st));
+            st.sample.thr_cmd = thr_pct(&st);
             apply_d_targets(&mut st);
             if now.duration_since(att_t0) >= Duration::from_secs(1) {
                 st.sample.att_hz = att_n;
@@ -625,6 +652,13 @@ pub fn run_loop(
                 intervals.replace(reboot_interval_cmds());
                 watch.start(now);
                 restore_again = true;
+            }
+            // Its parameters, modes and rates are the old vehicle's: start the session again.
+            if std::mem::take(&mut st.other_vehicle) {
+                log::info!("link: another vehicle type answers, connecting again");
+                st.sample.ok = false;
+                emit_sample(&on_sample, &latest, &st, &sitl);
+                break;
             }
             let att_gone = if st.active_log_download.is_some() {
                 false
@@ -797,6 +831,9 @@ pub fn run_loop(
                     watch.seen(mavlink::Message::message_id(&msg), Instant::now());
                     handle_msg(&mut st, &hdr, msg);
                     reboot_heartbeat(st.sample.heartbeat_at);
+                    if st.new_boot {
+                        reboot_clock();
+                    }
                     if !requested_initial && st.sample.heartbeat_at > 0.0 {
                         request_attitude_stream(&*conn, &st);
                         requested_initial = true;
@@ -820,8 +857,7 @@ pub fn run_loop(
                     }
                 }
                 Err(mavlink::error::MessageReadError::Io(err))
-                    if err.kind() == std::io::ErrorKind::TimedOut
-                        || err.kind() == std::io::ErrorKind::WouldBlock => {}
+                    if crate::udp::no_data_yet(&err) => {}
                 Err(_) => {
                     reboot_gap();
                     st.sample.ok = false;

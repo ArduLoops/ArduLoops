@@ -17,7 +17,6 @@ import { ACT_ICON, actGroup } from "./actIcons";
 import {
   ACTS,
   MAX_POINTS,
-  POINT_KINDS,
   boardToPlan,
   buildMission,
   cleanAct,
@@ -25,8 +24,10 @@ import {
   endsHome,
   flownLegs,
   flownPath,
+  newKind,
   onAgentMissionUpload,
   pointKindsFor,
+  pointLabel,
   sameMission,
   withPoint,
   withoutPoint,
@@ -36,7 +37,6 @@ import {
   type Finish,
   type LatLon,
   type Plan,
-  type PointKind,
   type Pt,
   type SeqRole,
   type Vehicle,
@@ -149,14 +149,16 @@ function missionDetail(plan: Plan, origin: LatLon | null, vehicle: string, pose:
   return {
     points: plan.points.length,
     actions: plan.points.reduce((n, p) => n + (p.acts?.length ?? 0), 0),
-    alt_m: plan.alt,
+    ...(vehicle === "rover" ? {} : { alt_m: plan.alt }),
     finish: plan.finish,
     legs_m: legs.slice(0, 40),
     total_m: legs.reduce((sum, leg) => sum + leg, 0),
     sharpest_turn_deg: sharpest,
     ...(vehicle === "plane"
       ? { nav: { NAVL1_PERIOD: read("NAVL1_PERIOD"), NAVL1_DAMPING: read("NAVL1_DAMPING"), WP_RADIUS: read("WP_RADIUS"), AIRSPEED_CRUISE: read("AIRSPEED_CRUISE") } }
-      : {}),
+      : vehicle === "rover"
+        ? { nav: { WP_SPEED: read("WP_SPEED"), WP_RADIUS: read("WP_RADIUS"), WP_PIVOT_ANGLE: read("WP_PIVOT_ANGLE"), TURN_RADIUS: read("TURN_RADIUS"), ATC_TURN_MAX_G: read("ATC_TURN_MAX_G") } }
+        : {}),
     mode: pose.mode,
     current_wp: pose.wpSeq,
   };
@@ -690,8 +692,9 @@ function altMax(vehicle: string): number {
   return vehicle === "plane" ? 400 : 120;
 }
 
-function loadPlan(vehicle: "copter" | "plane"): Plan {
-  const alt = vehicle === "plane" ? 60 : 20;
+function loadPlan(vehicle: Vehicle): Plan {
+  // A rover's items keep the altitude 0: ArduRover reads none of them.
+  const alt = vehicle === "plane" ? 60 : vehicle === "rover" ? 0 : 20;
   try {
     const raw = JSON.parse(localStorage.getItem(storeKey(vehicle)) || "") as Partial<Plan>;
     const points = Array.isArray(raw.points)
@@ -701,7 +704,7 @@ function loadPlan(vehicle: "copter" | "plane"): Plan {
     const nextAlt = Number(raw.alt);
     const plan: Plan = {
       points,
-      alt: Number.isFinite(nextAlt) && nextAlt > 0 && nextAlt <= 10_000 ? nextAlt : alt,
+      alt: Number.isFinite(nextAlt) && (nextAlt > 0 || (nextAlt === 0 && vehicle === "rover")) && nextAlt <= 10_000 ? nextAlt : alt,
       finish: raw.finish === "loiter" || raw.finish === "none" ? raw.finish : "rtl",
     };
     if (pre.length) plan.pre = pre;
@@ -1026,8 +1029,9 @@ export function MissionView({
     send({ op: "param_read", name: "MIS_RESTART" });
   }, [pose.ok, restart]);
 
-  const leg = vehicle === "plane" ? 250 : 80;
-  const side = vehicle === "plane" ? 1000 : 300;
+  const rover = vehicle === "rover";
+  const leg = vehicle === "plane" ? 250 : rover ? 30 : 80;
+  const side = vehicle === "plane" ? 1000 : rover ? 40 : 300;
   const origin = originOf(pose);
   const board = pair(pose.lat, pose.lon);
   const gps = pair(pose.gpsLat, pose.gpsLon);
@@ -1457,7 +1461,8 @@ export function MissionView({
 
   function goTo(place: LatLon, alt: number): Promise<string | null> {
     const from = pose.mode;
-    return order({ action: "goto", lat: place.lat, lon: place.lon, alt }, t("GUIDED: fly to {p}, {v} m", { p: placeText(place), v: alt }), () => {
+    const said = rover ? t("GUIDED: drive to {p}", { p: placeText(place) }) : t("GUIDED: fly to {p}, {v} m", { p: placeText(place), v: alt });
+    return order({ action: "goto", lat: place.lat, lon: place.lon, alt }, said, () => {
       noteUi([{ kind: "mode", from, mode: "GUIDED" }]);
       guidedTarget = { lat: place.lat, lon: place.lon, alt, at: Date.now() };
       // A new target turns the nose along the way again.
@@ -1473,7 +1478,8 @@ export function MissionView({
     const fit = (alt: number) => Math.min(top, Math.max(2, Math.round(alt)));
     const altField = (start: number) => ({ label: t("Altitude above home, m"), start: fit(start), min: 2, max: top });
     const grounded = pose.flying === false;
-    const ground = grounded ? t("The vehicle is on the ground.") : null;
+    // Disarmed, a rover takes the order and stays: it would drive off once armed.
+    const ground = rover ? (pose.armed ? null : t("Arm the vehicle first.")) : grounded ? t("The vehicle is on the ground.") : null;
     const holding = pose.mode === "GUIDED" && target ? target : null;
     const nowAlt = holding?.alt ?? pose.alt ?? plan.alt;
     const autoNote = pose.mode === "AUTO" ? t("The mission stops. AUTO returns to it.") : undefined;
@@ -1501,31 +1507,35 @@ export function MissionView({
     const ownAlt = point == null ? undefined : plan.points[point];
     fly.push({
       id: "goto",
-      label: t("Fly here…"),
+      label: rover ? t("Drive here…") : t("Fly here…"),
       off: ground,
-      form: { text: autoNote, field: altField(ownAlt && !ownAlt.frame ? (ownAlt.alt ?? plan.alt) : nowAlt), go: t("Fly here"), submit: (alt) => goTo(here, alt) },
+      form: rover
+        ? { text: autoNote ?? t("GUIDED drives straight there and stops."), go: t("Drive here"), submit: () => goTo(here, 0) }
+        : { text: autoNote, field: altField(ownAlt && !ownAlt.frame ? (ownAlt.alt ?? plan.alt) : nowAlt), go: t("Fly here"), submit: (alt) => goTo(here, alt) },
     });
     fly.push({
       id: "hold",
       label: t("Stay where it is now"),
       off: ground ?? (board ? null : t("No position yet.")),
-      form: { text: autoNote ?? t("GUIDED holds the present place and height."), go: t("Stay here"), submit: () => (board ? goTo(board, Math.max(1, Math.round((pose.alt ?? plan.alt) * 10) / 10)) : null) },
+      form: { text: autoNote ?? (rover ? t("GUIDED holds the present place.") : t("GUIDED holds the present place and height.")), go: t("Stay here"), submit: () => (board ? goTo(board, Math.max(1, Math.round((pose.alt ?? plan.alt) * 10) / 10)) : null) },
     });
-    fly.push({
-      id: "alt",
-      label: t("Change altitude…"),
-      off: ground ?? (board ? null : t("No position yet.")),
-      form: {
-        text: holding ? t("The target stays, the height changes.") : t("The vehicle stays over this place in GUIDED."),
-        field: altField(nowAlt),
-        go: t("Change altitude"),
-        submit: (alt) => (board ? goTo(holding ?? board, alt) : null),
-      },
-    });
+    if (!rover) {
+      fly.push({
+        id: "alt",
+        label: t("Change altitude…"),
+        off: ground ?? (board ? null : t("No position yet.")),
+        form: {
+          text: holding ? t("The target stays, the height changes.") : t("The vehicle stays over this place in GUIDED."),
+          field: altField(nowAlt),
+          go: t("Change altitude"),
+          submit: (alt) => (board ? goTo(holding ?? board, alt) : null),
+        },
+      });
+    }
     const air = vehicle === "plane";
-    const slow = air ? (params.AIRSPEED_MIN ?? params.ARSPD_FBW_MIN ?? 9) : 0.5;
+    const slow = air ? (params.AIRSPEED_MIN ?? params.ARSPD_FBW_MIN ?? 9) : rover ? 0.1 : 0.5;
     const fast = air ? (params.AIRSPEED_MAX ?? params.ARSPD_FBW_MAX ?? 40) : 20;
-    const cruise = air ? tune.cruise : (params.WP_SPD ?? (params.WPNAV_SPEED != null ? params.WPNAV_SPEED / 100 : 5));
+    const cruise = air ? tune.cruise : rover ? (params.WP_SPEED ?? params.CRUISE_SPEED ?? 2) : (params.WP_SPD ?? (params.WPNAV_SPEED != null ? params.WPNAV_SPEED / 100 : 5));
     fly.push({
       id: "speed",
       label: t("Change speed…"),
@@ -1577,7 +1587,6 @@ export function MissionView({
 
     const full = plan.points.length >= MAX_POINTS ? t("{n} waypoints is the limit.", { n: MAX_POINTS }) : null;
     const kinds = pointKindsFor(vehicle);
-    const as = (kind: PointKind): Partial<Pt> => (kind === "wp" ? {} : { kind, ...(POINT_KINDS[kind].hold ? { hold: POINT_KINDS[kind].hold.def } : {}) });
     const insert = (i: number, pt: Pt) => {
       setPlan((p) => withPoint(p, i, pt));
       setSel(i);
@@ -1587,11 +1596,11 @@ export function MissionView({
       const now = plan.points[point];
       mission.push({
         id: "from",
-        label: t("Fly the mission from here"),
+        label: rover ? t("Drive the mission from here") : t("Fly the mission from here"),
         off: ground ?? (synced ? null : t("Upload the mission first.")),
         form: {
           text: t("AUTO goes to point {n} and on from there.", { n: point + 1 }),
-          go: t("Fly from point {n}", { n: point + 1 }),
+          go: rover ? t("Drive from point {n}", { n: point + 1 }) : t("Fly from point {n}", { n: point + 1 }),
           submit: () => {
             const seq = built?.pointSeq[point];
             if (seq == null) return t("Upload the mission first.");
@@ -1600,26 +1609,28 @@ export function MissionView({
           },
         },
       });
-      mission.push({
-        id: "point_alt",
-        label: t("Point altitude…"),
-        note: metres(now?.alt ?? plan.alt),
-        off: now?.frame ? t("This point's altitude is not above home. Change it in the list.") : null,
-        form: {
-          field: { ...altField(now?.alt ?? plan.alt) },
-          go: t("Save"),
-          submit: (alt) => {
-            setPlan((p) => ({ ...p, points: p.points.map((pt, i) => (i === point ? { ...pt, alt } : pt)) }));
-            return null;
+      if (!rover) {
+        mission.push({
+          id: "point_alt",
+          label: t("Point altitude…"),
+          note: metres(now?.alt ?? plan.alt),
+          off: now?.frame ? t("This point's altitude is not above home. Change it in the list.") : null,
+          form: {
+            field: { ...altField(now?.alt ?? plan.alt) },
+            go: t("Save"),
+            submit: (alt) => {
+              setPlan((p) => ({ ...p, points: p.points.map((pt, i) => (i === point ? { ...pt, alt } : pt)) }));
+              return null;
+            },
           },
-        },
-      });
+        });
+      }
       mission.push({
         id: "kind",
         label: t("Point type"),
         items: kinds.map((kind) => ({
           id: `kind_${kind}`,
-          label: t(POINT_KINDS[kind].label),
+          label: t(pointLabel(kind, vehicle)),
           note: (now?.kind ?? "wp") === kind ? "✓" : undefined,
           run: done(() =>
             setPlan((p) => ({
@@ -1628,7 +1639,7 @@ export function MissionView({
                 if (i !== point || (pt.kind ?? "wp") === kind) return pt;
                 // The old command's params mean nothing to another command.
                 const { kind: _k, hold: _h, cmd: _c, p: _p, ...rest } = pt;
-                return { ...rest, ...as(kind) };
+                return { ...rest, ...newKind(kind, vehicle) };
               }),
             })),
           ),
@@ -1648,7 +1659,7 @@ export function MissionView({
         id: "add",
         label: t("Add a point"),
         off: full,
-        items: kinds.map((kind) => ({ id: `add_${kind}`, label: t(POINT_KINDS[kind].label), run: done(() => insert(plan.points.length, { ...here, ...as(kind) })) })),
+        items: kinds.map((kind) => ({ id: `add_${kind}`, label: t(pointLabel(kind, vehicle)), run: done(() => insert(plan.points.length, { ...here, ...newKind(kind, vehicle) })) })),
       });
       if (plan.points.length && origin) {
         const verts = [origin, ...plan.points];
@@ -1950,7 +1961,7 @@ export function MissionView({
                 at={project(target.lat, target.lon, view, size.w, size.h)}
                 from={board ? project(board.lat, board.lon, view, size.w, size.h) : null}
                 radius={vehicle === "plane" ? loiterRadius(loiterOf(0, tune).r, tune, e2t) / view.mpp : 0}
-                label={t("{v} m", { v: target.alt })}
+                label={rover ? "" : t("{v} m", { v: target.alt })}
               />
             ) : null}
             {view && size.w > 40 && lookTarget ? (
@@ -2003,10 +2014,12 @@ export function MissionView({
           {layer !== "grid" ? <span className="mission-credit">{LAYERS[layer].credit}</span> : null}
           <div className="mission-read">
             <span className="mission-mode">{pose.mode}</span>
-            <span>
-              <ReadNum value={pose.alt} int={3} frac={1} signed />
-              {t("m")}
-            </span>
+            {rover ? null : (
+              <span>
+                <ReadNum value={pose.alt} int={3} frac={1} signed />
+                {t("m")}
+              </span>
+            )}
             <span>
               <ReadNum value={pose.gspd} int={2} frac={1} signed />
               {t("m/s")}
@@ -2054,31 +2067,33 @@ export function MissionView({
           }}
         />
         <aside className="mission-side">
-          <label>
-            {t("Altitude, m")}
-            <input
-              type="number"
-              min={2}
-              max={altMax(vehicle)}
-              step={1}
-              value={altText}
-              onChange={(ev) => {
-                const text = ev.target.value;
-                setAltText(text);
-                const n = Number(text);
-                if (text.trim() !== "" && Number.isFinite(n) && n >= 2 && n <= altMax(vehicle)) {
-                  setPlan((p) => ({ ...p, alt: Math.round(n) }));
-                }
-              }}
-              onBlur={() => setAltText(String(plan.alt))}
-              onKeyDown={(ev) => {
-                if (ev.key === "Enter") ev.currentTarget.blur();
-              }}
-            />
-          </label>
+          {rover ? null : (
+            <label>
+              {t("Altitude, m")}
+              <input
+                type="number"
+                min={2}
+                max={altMax(vehicle)}
+                step={1}
+                value={altText}
+                onChange={(ev) => {
+                  const text = ev.target.value;
+                  setAltText(text);
+                  const n = Number(text);
+                  if (text.trim() !== "" && Number.isFinite(n) && n >= 2 && n <= altMax(vehicle)) {
+                    setPlan((p) => ({ ...p, alt: Math.round(n) }));
+                  }
+                }}
+                onBlur={() => setAltText(String(plan.alt))}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter") ev.currentTarget.blur();
+                }}
+              />
+            </label>
+          )}
           <div className="mission-presets">
-            <button type="button" disabled={!origin} onClick={onLoiter} title={t("Loiter here")}>
-              {t("Loiter here")}
+            <button type="button" disabled={!origin} onClick={onLoiter} title={rover ? t("Drive home and stay there") : t("Loiter here")}>
+              {rover ? t("Stay at home") : t("Loiter here")}
             </button>
             <button type="button" disabled={!origin} onClick={onNorth} title={t("{v} m", { v: leg })}>
               {t("North leg")}
@@ -2158,8 +2173,8 @@ export function MissionView({
           </p>
           <p className="mission-hint">
             {phone
-              ? t("Hold a finger on the map or on a waypoint for the menu: flight, mission, map.")
-              : t("Right-click the map or a waypoint for the menu: flight, mission, map.")}
+              ? t("Hold a finger on the map or on a waypoint for the menu: vehicle, mission, map.")
+              : t("Right-click the map or a waypoint for the menu: vehicle, mission, map.")}
           </p>
           <ul className="mission-legend">
             <li><i className="swatch board" />{t("board")}</li>
@@ -2457,6 +2472,10 @@ function MissionMarks({
         const out: ReactElement[] = [];
         if (sel === i) out.push(<circle key="sel" cx={at.x} cy={at.y} r="10" fill="none" stroke="#4fc3f7" strokeWidth="1.5" />);
         if (kind === "time" || kind === "turns") {
+          const circle = vehicle === "rover" && kind === "turns" ? Math.max(Math.abs(p.p?.[2] ?? 0), getSnapshot().params.TURN_RADIUS ?? 0.9) / mpp : 0;
+          if (circle >= 4) {
+            out.push(<circle key="turn" cx={at.x} cy={at.y} r={circle} fill="none" stroke="#ffb74d" strokeWidth="1.2" strokeDasharray="4 4" opacity="0.8" />);
+          }
           if (vehicle === "plane" && loiterR >= 4) {
             out.push(<circle key="loit" cx={at.x} cy={at.y} r={loiterR} fill="none" stroke="#ffb74d" strokeWidth="1.2" strokeDasharray="4 4" opacity="0.8" />);
           }

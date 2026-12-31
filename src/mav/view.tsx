@@ -1,8 +1,9 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { getBuffer, getLatest, getSnapshot, subscribe } from "./store";
 import { EMPTY, type Sample } from "./types";
+import type { Vehicle } from "../lib/vehicle";
 
-export type Vehicle = "copter" | "plane";
+export type { Vehicle };
 
 const Ctx = createContext<Vehicle>("copter");
 

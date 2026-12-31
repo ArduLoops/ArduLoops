@@ -13,6 +13,8 @@ import { StepNum } from "./OutputSetup";
 import { SensorWizard } from "./SensorWizard";
 import { battActionName } from "./SetupWizards";
 import { StepPreArm } from "./StepPreArm";
+import { vehicleOf } from "../lib/vehicle";
+import { useVehicle } from "../mav/view";
 
 /**
  * Battery: what measures the pack, then calibrate it against real measurements: a meter for the voltage, the mAh a
@@ -148,7 +150,8 @@ export function BatteryStep() {
   const [message, setMessage] = useState("");
   const fresh = typeof live.heartbeat_at === "number" && Date.now() / 1000 - live.heartbeat_at < 3;
   const ready = live.ok && !live.armed && fresh;
-  const vehicle = sample.frame === "plane" ? "plane" : "copter";
+  const vehicle = vehicleOf(sample.frame);
+  const drives = vehicle === "rover";
   const pack = readPack(live.live_nums);
   const monitorRaw = paramNum(params, "BATT_MONITOR");
   const monitor = monitorRaw == null ? null : Math.round(monitorRaw);
@@ -216,7 +219,7 @@ export function BatteryStep() {
           <div className="ms-card">
             <div className="ms-card-head">
               <b>{t("Calibration")}</b>
-              <span className="ms-fix">{t(digital ? "Measured by the sensor" : hasPack ? "Pack plugged in, props off" : "Needs a pack plugged in")}</span>
+              <span className="ms-fix">{t(digital ? "Measured by the sensor" : hasPack ? (drives ? "Pack plugged in, vehicle still" : "Pack plugged in, props off") : "Needs a pack plugged in")}</span>
             </div>
             {monitor == null ? null : job(1, monitor === 0 || monitor === 3 ? "warn" : "done", "Sensor", monitor === 0 ? t("No battery monitor: no voltage, no failsafe.") : sensorText, t("Change"), () => setOpen("sensor"), monitor === 0)}
             {monitor == null || monitor === 0 ? null : digital
@@ -226,7 +229,7 @@ export function BatteryStep() {
               ? job(3, "done", "Current", t("The sensor measures it: nothing to calibrate."), "", null)
               : !ampAnalog
                 ? job(3, "warn", "Current", t("No current sensor: mAh used and the capacity failsafe do not work."), "", null)
-                : job(3, negative ? "warn" : "todo", "Current", negative ? t("Reads {a} A at rest: below zero, so the offset is off.", { a: (pack.amps as number).toFixed(2) }) : hasPack && pack.amps != null ? t("{a} A at rest: normal for a board, receiver and video transmitter. Scale it after a flight.", { a: pack.amps.toFixed(1) }) : t("Fly a pack, then compare with the charger."), t("From a charge"), () => setOpen("current"))}
+                : job(3, negative ? "warn" : "todo", "Current", negative ? t("Reads {a} A at rest: below zero, so the offset is off.", { a: (pack.amps as number).toFixed(2) }) : hasPack && pack.amps != null ? t(drives ? "{a} A at rest: normal for a board, receiver and video transmitter. Scale it after a drive." : "{a} A at rest: normal for a board, receiver and video transmitter. Scale it after a flight.", { a: pack.amps.toFixed(1) }) : t(drives ? "Drive a pack down, then compare with the charger." : "Fly a pack, then compare with the charger."), t("From a charge"), () => setOpen("current"))}
             {negative ? <button type="button" className="frs-btn quiet" disabled={!ready || busy} onClick={() => void fixOffset()}>{t("Fix the offset")}</button> : null}
             {pack.esc && hasPack ? (
               <div className={`bs-cross${escAgree ? "" : " warn"}`}>
@@ -516,6 +519,7 @@ export function BatteryVoltageWizard({ onClose, fromAssistant }: { onClose: (rep
 export function BatteryCurrentWizard({ onClose, fromAssistant }: { onClose: (report?: WizardClose) => void; fromAssistant?: boolean }) {
   const t = useT();
   const { params, ready, pack } = useBattery();
+  const drives = useVehicle() === "rover";
   const [phase, setPhase] = useState<"used" | "charger" | "done">("used");
   // A bench count of a few mAh is not a flight; only a real one is filled in.
   const [usedText, setUsedText] = useState(pack.used != null && pack.used >= 100 ? String(Math.round(pack.used)) : "");
@@ -565,9 +569,9 @@ export function BatteryCurrentWizard({ onClose, fromAssistant }: { onClose: (rep
     );
     body = (
       <>
-        <div className="mw-headline"><h3>{t("Fly a pack, then charge it")}</h3><p>{t("The board counts the mAh it used. The charger counts the mAh it puts back. If the current sensor is right, the two match.")}</p></div>
+        <div className="mw-headline"><h3>{t(drives ? "Drive a pack down, then charge it" : "Fly a pack, then charge it")}</h3><p>{t("The board counts the mAh it used. The charger counts the mAh it puts back. If the current sensor is right, the two match.")}</p></div>
         {input("Used, by the board", usedText, setUsedText)}
-        <div className="mw-note warn">{Icon.warn()}<span>{t("The count resets when the board restarts. Fill it in before you unplug the pack, or ask the assistant to read it from the flight log.")}</span></div>
+        <div className="mw-note warn">{Icon.warn()}<span>{t(drives ? "The count resets when the board restarts. Fill it in before you unplug the pack, or ask the assistant to read it from the log." : "The count resets when the board restarts. Fill it in before you unplug the pack, or ask the assistant to read it from the flight log.")}</span></div>
         {!analog ? <div className="mw-note warn">{Icon.warn()}<span>{t("This sensor keeps its own current scale.")}</span></div> : null}
       </>
     );
@@ -611,7 +615,7 @@ export function BatteryCurrentWizard({ onClose, fromAssistant }: { onClose: (rep
       <div className="mw-headline"><h3>{t("The current sensor is right")}</h3><p>{t("Within 3% of the charger. Nothing changed.")}</p></div>
     ) : (
       <>
-        <div className="mw-headline"><h3>{t("Saved")}</h3><p>{t("It applies from the next flight. Check again after one more pack: two flights within 3% means the scale is right.")}</p></div>
+        <div className="mw-headline"><h3>{t("Saved")}</h3><p>{t(drives ? "It applies from the next drive. Check again after one more pack: two drives within 3% means the scale is right." : "It applies from the next flight. Check again after one more pack: two flights within 3% means the scale is right.")}</p></div>
         <div className="mw-sums"><div className="mw-sum"><span className="mw-dim mw-sm">{t("Current scale")}</span><b>{`${result.from.toFixed(2)} → ${result.to.toFixed(2)}`}</b><span className="mw-dim mw-sm">BATT_AMP_PERVLT · ×{(result.to / result.from).toFixed(3)}</span></div></div>
       </>
     );
@@ -626,7 +630,7 @@ export function BatteryCurrentWizard({ onClose, fromAssistant }: { onClose: (rep
     <SensorWizard
       title={t("Scale the current from a charge")}
       fromAssistant={fromAssistant}
-      steps={[t("After a flight"), t("Charger"), t("Result")]}
+      steps={[t(drives ? "After a drive" : "After a flight"), t("Charger"), t("Result")]}
       step={phase === "used" ? 0 : phase === "charger" ? 1 : 2}
       left={left}
       body={<>{body}{message ? <div className="mw-note warn">{Icon.warn()}<span>{t(message)}</span></div> : null}</>}

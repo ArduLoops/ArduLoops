@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { APP_HTTP } from "../config";
 import { useStorePicked } from "../mav/view";
+import type { Vehicle } from "./vehicle";
 
 /** A file a SITL run reads from its working directory: the model file, the `--defaults` parameters. */
 export type SitlLaunchFile = { name: string; path: string; text: string };
@@ -9,7 +10,7 @@ export type SitlLaunchFile = { name: string; path: string; text: string };
 export type SitlLaunchInfo = {
   gen: number;
   started_ms: number;
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   engine: "native" | "wasm";
   model: string;
   model_arg: string;

@@ -8,8 +8,8 @@ import { VEHICLE_SAVED } from "./ControllerBoard";
 import { useStorePicked } from "../mav/view";
 import { usePhone } from "../lib/phone";
 import { portTitle, usePorts } from "../lib/ports";
+import type { Vehicle } from "../lib/vehicle";
 
-type Frame = "copter" | "plane";
 type ChipState = "off" | "wait" | "boot" | "bad" | "on" | "other";
 export type SerialPort = { name: string; label: string };
 
@@ -85,8 +85,8 @@ export function LinkChip({
   detail: string;
   rebooting: boolean;
   armed: boolean;
-  live: Frame | null;
-  shell: "home" | Frame;
+  live: Vehicle | null;
+  shell: "home" | Vehicle;
   /** A board screen is open (saved, or the one on the link), not the live vehicle view. */
   away?: boolean;
   sitl: boolean;
@@ -101,7 +101,7 @@ export function LinkChip({
   onRefreshPorts: () => void;
   onLink: (kind: LinkKind, value: string) => void;
   onStop: () => void;
-  onShowFrame: (frame: Frame) => void;
+  onShowFrame: (frame: Vehicle) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);

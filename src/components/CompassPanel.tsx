@@ -13,10 +13,13 @@ import { setViewFocus } from "../lib/setupView";
 import { customAngles, orientChoices, orientLabel } from "./compass-orient";
 import { Icon, Toggle } from "./MotorSetup";
 import { NumField, SelectField, StepFooter, StepNum, Switch, SwitchField, useParamDraft } from "./OutputSetup";
-import { CoverageSphere, FACES, FaceArt, HoldRing, PoseCoverageGrid, SensorWizard, nextPose, poseCoverage, poseNow } from "./SensorWizard";
+import { CoverageSphere, FACES, FaceArt, HoldRing, PoseCoverageGrid, SensorWizard, craftOf, nextPose, poseCoverage, poseNow } from "./SensorWizard";
 import { StepPreArm } from "./StepPreArm";
 import { CompassOrient, type OrientHandle } from "./CompassOrient";
 import { CompassMot } from "./CompassMot";
+import { vehicleOf } from "../lib/vehicle";
+import { markShape, type MarkShape } from "../lib/vehicleHeader";
+import { VehicleMark } from "./ControllerBoard";
 
 type Axis = "X" | "Y" | "Z";
 type Triple = [number | null, number | null, number | null];
@@ -246,6 +249,7 @@ function bodyField(live: Record<string, number> | undefined, message: string): [
 
 const AUTO_ROT: [number, string][] = [[0, "Off"], [1, "Check only"], [2, "Check and fix"], [3, "Check and fix, 45° steps too"]];
 const LEARN: [number, string][] = [[0, "Off"], [2, "From the EKF"], [3, "In flight"]];
+const LEARN_ROVER: [number, string][] = [[0, "Off"], [2, "From the EKF"], [3, "While driving"]];
 const CAL_FIT: [number, string][] = [[4, "Very strict · 4"], [8, "Strict · 8"], [16, "Default · 16"], [32, "Relaxed · 32"]];
 const YAW_SOURCE: [number, string][] = [[1, "Compass"], [2, "GPS (dual antenna)"], [3, "GPS, compass fallback"], [8, "GSF · GPS and motion"]];
 const PIN = ["#4fc3f7", "#81c784", "#ce93d8"];
@@ -260,7 +264,7 @@ function motorKey(value: number | null): string {
 }
 
 /** Heading dial: north up, the vehicle turned to the EKF heading, a numbered pin per compass at its magnetic heading. */
-function HeadingDial({ heading, pins, off }: { heading: number | null; pins: { n: number; deg: number; color: string }[]; off: boolean }) {
+function HeadingDial({ heading, pins, off, mark }: { heading: number | null; pins: { n: number; deg: number; color: string }[]; off: boolean; mark: MarkShape | null }) {
   const P = (deg: number, r: number) => {
     const a = (deg * Math.PI) / 180;
     return [100 + Math.sin(a) * r, 100 - Math.cos(a) * r];
@@ -277,15 +281,20 @@ function HeadingDial({ heading, pins, off }: { heading: number | null; pins: { n
         const [x, y] = P(d, 66);
         return <text key={l} x={x} y={y + 4} textAnchor="middle" className={l === "N" ? "cps-cardinal n" : "cps-cardinal"}>{l}</text>;
       })}
-      <g transform={`translate(100 100) rotate(${heading ?? 0}) scale(0.55)`} className={off || heading == null ? "cps-dim-craft" : ""}>
-        {[45, 135, 225, 315].map((a) => {
-          const [x, y] = [Math.sin((a * Math.PI) / 180) * 48, -Math.cos((a * Math.PI) / 180) * 48];
-          return <line key={a} x1="0" y1="0" x2={x} y2={y} className="sw-arm" />;
-        })}
-        <rect x="-15" y="-21" width="30" height="42" rx="8" className="sw-body" />
-        {[45, 135, 225, 315].map((a) => <circle key={a} cx={Math.sin((a * Math.PI) / 180) * 48} cy={-Math.cos((a * Math.PI) / 180) * 48} r="13" className="sw-motor" />)}
-        <path d="M0 -66l8 11h-16z" className="sw-nose" />
-      </g>
+      {mark ? (
+        // The mark fills the 200 × 200 box around the middle; its nose is up.
+        <g transform={`translate(100 100) rotate(${heading ?? 0}) scale(0.42) translate(-100 -100)`} className={off || heading == null ? "cps-mark cps-dim-craft" : "cps-mark"}><VehicleMark shape={mark} /></g>
+      ) : (
+          <g transform={`translate(100 100) rotate(${heading ?? 0}) scale(0.55)`} className={off || heading == null ? "cps-dim-craft" : ""}>
+            {[45, 135, 225, 315].map((a) => {
+              const [x, y] = [Math.sin((a * Math.PI) / 180) * 48, -Math.cos((a * Math.PI) / 180) * 48];
+              return <line key={a} x1="0" y1="0" x2={x} y2={y} className="sw-arm" />;
+            })}
+            <rect x="-15" y="-21" width="30" height="42" rx="8" className="sw-body" />
+            {[45, 135, 225, 315].map((a) => <circle key={a} cx={Math.sin((a * Math.PI) / 180) * 48} cy={-Math.cos((a * Math.PI) / 180) * 48} r="13" className="sw-motor" />)}
+            <path d="M0 -66l8 11h-16z" className="sw-nose" />
+          </g>
+      )}
       {off ? null : pins.map((p, i) => {
         const [x, y] = P(p.deg, i % 2 ? 74 : 95);
         return (
@@ -331,7 +340,7 @@ export function CompassPanel() {
   const variance = sample.live_nums?.["EKF_STATUS_REPORT.compass_variance"];
   const loaded = Object.keys(params).length > 0;
   const offsMax = num(params, "COMPASS_OFFS_MAX");
-  const plane = sample.frame === "plane";
+  const vehicle = vehicleOf(sample.frame);
   const enabled = draft.value("COMPASS_ENABLE");
   const off = enabled === 0;
 
@@ -411,14 +420,15 @@ export function CompassPanel() {
     <button
       type="button"
       className="setup-fix"
-      title={t("Ask the assistant to fit it from your latest flight log with MAGFit. Changes still wait for your approval.")}
+      title={t(vehicle === "rover" ? "Ask the assistant to fit it from your latest log with MAGFit. Changes still wait for your approval." : "Ask the assistant to fit it from your latest flight log with MAGFit. Changes still wait for your approval.")}
       onClick={() => {
         setViewFocus("COMPASS_MOT_X");
-        askAssistant(t(STEP_BUTTONS.magfit.text), STEP_BUTTONS.magfit.label);
+        const ask = STEP_BUTTONS[vehicle === "rover" ? "magfitDrive" : "magfit"];
+        askAssistant(t(ask.text), ask.label);
       }}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8c.35 3.1 1.55 5.2 3.7 7.35 2.15 2.15 4.25 3.35 7.35 3.7-3.1.35-5.2 1.55-7.35 3.7-2.15 2.15-3.35 4.25-3.7 7.35-.35-3.1-1.55-5.2-3.7-7.35-2.15-2.15-4.25-3.35-7.35-3.7 3.1-.35 5.2-1.55 7.35-3.7 2.15-2.15 3.35-4.25 3.7-7.35Z" /></svg>
-      {t(STEP_BUTTONS.magfit.label)}
+      {t(STEP_BUTTONS[vehicle === "rover" ? "magfitDrive" : "magfit"].label)}
     </button>
   );
 
@@ -433,7 +443,7 @@ export function CompassPanel() {
       ) : null}
       {off ? null : (
         <>
-          <SelectField draft={draft} name="COMPASS_LEARN" label="Learn offsets" options={LEARN} />
+          <SelectField draft={draft} name="COMPASS_LEARN" label="Learn offsets" options={vehicle === "rover" ? LEARN_ROVER : LEARN} />
           <SwitchField draft={draft} name="COMPASS_AUTODEC" label="Automatic declination" />
           <NumField draft={draft} name="COMPASS_OFFS_MAX" label="Max offsets" width={80} />
           <SelectField draft={draft} name="COMPASS_CAL_FIT" label="Calibration fit" options={CAL_FIT} />
@@ -450,14 +460,14 @@ export function CompassPanel() {
       {sample.ok && !loaded ? <div className="frs-note info">{t("Compass parameters have not arrived.")}</div> : null}
       {missing ? (
         <div className="frs-note warn cps-missing">
-          <span>{t("No compass found on this boot, but the compass is still on (COMPASS_ENABLE 1). Connect one, or fly without a compass: turn it off and let the EKF take the heading from GPS.")}</span>
-          {enabled != null ? <button type="button" className="frs-btn quiet" onClick={() => setEnabled(false)}>{t("Fly without a compass")}</button> : null}
+          <span>{t(vehicle === "rover" ? "No compass found on this boot, but the compass is still on (COMPASS_ENABLE 1). Connect one, or drive without a compass: turn it off and let the EKF take the heading from GPS." : "No compass found on this boot, but the compass is still on (COMPASS_ENABLE 1). Connect one, or fly without a compass: turn it off and let the EKF take the heading from GPS.")}</span>
+          {enabled != null ? <button type="button" className="frs-btn quiet" onClick={() => setEnabled(false)}>{t(vehicle === "rover" ? "Drive without a compass" : "Fly without a compass")}</button> : null}
         </div>
       ) : null}
 
       <div className="ms-top">
         <div className="ms-art acs-art">
-          <HeadingDial heading={ekfYaw} pins={pins} off={off} />
+          <HeadingDial heading={ekfYaw} pins={pins} off={off} mark={vehicle === "copter" ? null : markShape(vehicle, params)} />
           <span className={spread != null && spread > 15 ? "warn" : ""}>
             {off
               ? t("No compass · heading from the EKF")
@@ -471,7 +481,7 @@ export function CompassPanel() {
             <div className="ms-card">
               <div className="ms-card-head"><b>{t("Heading without a compass")}</b></div>
               <SelectField draft={draft} name="EK3_SRC1_YAW" label="Yaw source" options={YAW_SOURCE} />
-              <span className="ms-hint">{t("GSF learns the heading from GPS velocity once the vehicle moves. A copter takes off in a mode that does not need it (Stabilize, Alt Hold) and has a heading after a short flight; a plane has it after the takeoff run. With a dual-antenna GPS, pick GPS.")}</span>
+              <span className="ms-hint">{t(vehicle === "rover" ? "GSF learns the heading from GPS velocity once the vehicle moves. A rover starts in Manual, which does not need it, and has a heading after a short drive. With a dual-antenna GPS, pick GPS." : "GSF learns the heading from GPS velocity once the vehicle moves. A copter takes off in a mode that does not need it (Stabilize, Alt Hold) and has a heading after a short flight; a plane has it after the takeoff run. With a dual-antenna GPS, pick GPS.")}</span>
             </div>
           ) : (
             <div className="ms-card">
@@ -504,7 +514,7 @@ export function CompassPanel() {
                 "Motor interference",
                 t(motorKey(num(params, "COMPASS_MOTCT"))),
                 t("Bench test"),
-                plane ? null : () => setMotOpen(true),
+                vehicle === "copter" ? () => setMotOpen(true) : null,
                 false,
                 magfit,
               )}
@@ -609,8 +619,8 @@ export function CompassPanel() {
                     <span /><span className="sw-pin" style={{ background: "#2a333c" }}>·</span>
                     <span className="cps-sensor"><b>{dev?.name ?? "—"}</b><span>{dev?.where ?? ""}</span></span>
                     <span className="cps-dim">{t("Detected, not used")}</span>
-                    <span /><span className="cps-dim">{t("Only the first three are used")}</span><span />
-                    <span>{hasPrio ? <button type="button" className="frs-btn link" onClick={() => promote(r.id)}>{rows.length >= 3 ? t("Use instead of 3") : t("Use")}</button> : null}</span>
+                    <span /><span className="cps-dim">{t("Only the first three are used")}</span>
+                    <span className="cps-take">{hasPrio ? <button type="button" className="frs-btn link" onClick={() => promote(r.id)}>{rows.length >= 3 ? t("Use instead of 3") : t("Use")}</button> : null}</span>
                   </div>
                 );
               })}
@@ -712,7 +722,8 @@ export function CompassCalWizard({ onClose, fromAssistant }: { onClose: (report?
   const fitLimit = num(params, "COMPASS_CAL_FIT");
   const failed = slots.filter((slot) => slot.status >= 5);
   const passed = slots.filter((slot) => slot.status === 4);
-  const craft = sample.frame === "plane" ? "plane" : "copter";
+  const craft = craftOf(sample);
+  const drives = craft === "rover" || craft === "boat";
   const vehicleLine = (sample.texts ?? []).find((text) => /compass/i.test(text));
 
   function leave(rebooted = false) {
@@ -763,7 +774,7 @@ export function CompassCalWizard({ onClose, fromAssistant }: { onClose: (report?
     left = (
       <div className="mw-safety">
         <Toggle on={outside} icon={COMPASS_ICON} label={t("Outside, away from steel")} sub={t("Cars, desks with steel frames, rebar floors")} onToggle={() => setOutside(!outside)} />
-        <Toggle on={props} icon={Icon.propOff} label={t("Propellers off")} sub={t("Easier to turn, safer to hold")} onToggle={() => setProps(!props)} />
+        <Toggle on={props} icon={Icon.propOff} label={t(drives ? "Hands clear of what turns" : "Propellers off")} sub={t(drives ? "A wheel or a propeller can start while you hold it" : "Easier to turn, safer to hold")} onToggle={() => setProps(!props)} />
       </div>
     );
     body = (

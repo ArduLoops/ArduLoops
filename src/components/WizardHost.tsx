@@ -14,6 +14,9 @@ import { ModeSwitchWizard } from "./ModesStep";
 import { RadioFailsafeTest } from "./FailsafeStep";
 import { MotorSetup, type MotorScope, type MotorStep } from "./MotorSetup";
 import { RadioDirectionsWizard, RadioEndsWizard } from "./RadioStep";
+import { RoverFrameWizard } from "./RoverFrameStep";
+import { RoverMotorWizard } from "./RoverOutputsStep";
+import { vehicleOf } from "../lib/vehicle";
 import { AirspeedWizard, FailsafeWizard, ServoWizard } from "./SetupWizards";
 import { FlowCheck } from "./FlowCheck";
 import { OsdEditor } from "./OsdEditor";
@@ -96,16 +99,15 @@ export function WizardHost({
   if (ask.wizard === "compass_mot") return <CompassMot onClose={finish} fromAssistant />;
   if (ask.wizard === "radio_ends") return <RadioEndsWizard onClose={finish} fromAssistant />;
   if (ask.wizard === "radio_directions") return <RadioDirectionsWizard onClose={finish} fromAssistant />;
-  if (ask.wizard === "modes") return <ModeSwitchWizard frame={sample.frame === "plane" ? "plane" : "copter"} onClose={finish} fromAssistant />;
-  if (ask.wizard === "failsafe_test") return <RadioFailsafeTest frame={sample.frame === "plane" ? "plane" : "copter"} onClose={finish} fromAssistant />;
+  if (ask.wizard === "modes") return <ModeSwitchWizard frame={vehicleOf(sample.frame)} onClose={finish} fromAssistant />;
+  if (ask.wizard === "failsafe_test") return <RadioFailsafeTest frame={vehicleOf(sample.frame)} onClose={finish} fromAssistant />;
   if (ask.wizard === "battery_sensor") return <BatterySensorWizard onClose={finish} fromAssistant />;
   if (ask.wizard === "battery_voltage") return <BatteryVoltageWizard onClose={finish} fromAssistant />;
   if (ask.wizard === "battery_current") return <BatteryCurrentWizard onClose={finish} fromAssistant />;
   if (ask.wizard === "failsafe") {
-    const frame = sample.frame === "plane" ? "plane" : "copter";
     return (
       <WizardFrame title={t("Failsafe")} onClose={() => finish()}>
-        <FailsafeWizard frame={frame} onDone={(measures) => finish({ outcome: "completed", measures })} />
+        <FailsafeWizard frame={vehicleOf(sample.frame)} onDone={(measures) => finish({ outcome: "completed", measures })} />
       </WizardFrame>
     );
   }
@@ -131,6 +133,10 @@ export function WizardHost({
     );
   }
   if (ask.wizard === "osd") return <OsdEditor onClose={finish} />;
+  // A rover's outputs and drive have their own windows.
+  const rover = vehicleOf(sample.frame) === "rover";
+  if (ask.wizard === "motors" && rover) return <RoverMotorWizard onClose={finish} fromAssistant />;
+  if (ask.wizard === "frame" && rover) return <RoverFrameWizard start="class" onClose={finish} fromAssistant />;
   if (ask.wizard === "motors") return <MotorSetup onClose={finish} scope={ask.scope} fromAssistant />;
   if (ask.wizard === "frame") return <FrameWizard start="class" onClose={finish} fromAssistant />;
   if (ask.wizard === "airframe") return <AirframeWizard start="surfaces" onClose={finish} fromAssistant />;

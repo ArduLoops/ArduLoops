@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::db::data_dir;
+use crate::outline::note;
 use crate::link::{Cmd, Sample};
 
 thread_local! {

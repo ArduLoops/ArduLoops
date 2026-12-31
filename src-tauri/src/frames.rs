@@ -1,7 +1,7 @@
 // Motor layouts of ArduPilot's built-in multicopter frames, and what a mixer does on a given geometry: `frame_layout`.
 //
-// `resources/motor-layouts.json` is written by scripts/gen-motor-layouts.mjs from AP_MotorsMatrix.cpp at the stable
-// tag `source_browser` reads. A row there is the source's own row; its place in the array is the motor number.
+// `resources/motor-layouts.json` is written by scripts/gen-motor-layouts.mjs from AP_MotorsMatrix.cpp at a stable
+// Copter tag, which the file names. A row there is the source's own row; its place in the array is the motor number.
 //
 // The geometry model is the one the mixer itself assumes: each motor gives thrust along body z at (x forward, y right)
 // and a drag torque about z of the sign of its spin. A command's effect on an axis is the sum over motors of its factor
@@ -29,6 +29,8 @@ struct Motor {
     spin: f64,
     /// Roll, pitch and yaw factors before normalisation.
     f: [f64; 3],
+    /// Throttle factor: 1, or less for the layer a co-rotating frame runs slower.
+    throttle: f64,
     order: u32,
 }
 
@@ -91,6 +93,7 @@ fn table_motors(frame: &Value) -> Vec<Motor> {
     rows.iter().enumerate().map(|(i, r)| {
         let num = |k: &str| r[k].as_f64();
         let yaw = num("yaw").unwrap_or(0.0);
+        let scale = num("scale").unwrap_or(1.0);
         let (roll, pitch, x, y) = if let Some(a) = num("angle") {
             let rad = a.to_radians();
             ((a + 90.0).to_radians().cos(), rad.cos(), rad.cos(), rad.sin())
@@ -103,7 +106,7 @@ fn table_motors(frame: &Value) -> Vec<Motor> {
             let pitch = num("pitch").unwrap_or(0.0);
             (roll, pitch, pitch, -roll)
         };
-        Motor { n: i + 1, x, y, spin: yaw.signum() * (yaw != 0.0) as i32 as f64, f: [roll, pitch, yaw], order: r["order"].as_u64().unwrap_or(0) as u32 }
+        Motor { n: i + 1, x, y, spin: yaw.signum() * (yaw != 0.0) as i32 as f64, f: [roll * scale, pitch * scale, yaw * scale], throttle: scale, order: r["order"].as_u64().unwrap_or(0) as u32 }
     }).collect()
 }
 
@@ -202,11 +205,7 @@ fn code_ref(path: &str, line: Option<u64>, what: &str, tag: &str) -> Value {
         Some(l) => format!("https://github.com/ArduPilot/ardupilot/blob/{tag}/{path}#L{l}"),
         None => format!("https://github.com/ArduPilot/ardupilot/blob/{tag}/{path}"),
     };
-    let mut v = json!({ "path": path, "what": what, "url": url });
-    if let Some(l) = line {
-        v["line"] = json!(l);
-    }
-    v
+    json!({ "what": what, "url": url })
 }
 
 fn fail(text: impl Into<String>) -> Value {
@@ -229,6 +228,10 @@ pub fn frame_layout(args: &Value, params: &HashMap<String, f64>) -> Value {
         return fail(format!("Unknown frame_class. Classes: {}", data["class_names"]));
     }
     if class.is_none() && custom.is_none() {
+        // Rover has parameters of the same names: there they are the vehicle (rover, boat, balance bot) and its omni layout.
+        if params.contains_key("ATC_STR_RAT_P") {
+            return fail("The vehicle is a rover: its FRAME_CLASS and FRAME_TYPE are not a multicopter frame, and its motors are the outputs with the throttle functions. Pass frame_class for a multicopter.");
+        }
         if let Some(c) = params.get("FRAME_CLASS") {
             class = Some((*c as i64).to_string());
             ftype = params.get("FRAME_TYPE").map(|t| (*t as i64).to_string());
@@ -314,7 +317,7 @@ pub fn frame_layout(args: &Value, params: &HashMap<String, f64>) -> Value {
                 let Some(spin) = spin else { return fail(format!("motor {n}: pass spin (cw or ccw)")) };
                 let given = [m["roll"].as_f64(), m["pitch"].as_f64(), m["yaw"].as_f64()];
                 let f = [given[0].unwrap_or(-y), given[1].unwrap_or(x), given[2].unwrap_or(spin)];
-                motors.push(Motor { n, x, y, spin, f, order: m["order"].as_u64().unwrap_or(n as u64) as u32 });
+                motors.push(Motor { n, x, y, spin, f, throttle: 1.0, order: m["order"].as_u64().unwrap_or(n as u64) as u32 });
             }
             motors.sort_by_key(|m| m.n);
         } else {
@@ -370,7 +373,7 @@ pub fn frame_layout(args: &Value, params: &HashMap<String, f64>) -> Value {
         normalise(&motors.iter().map(|m| m.f[0]).collect::<Vec<_>>()),
         normalise(&motors.iter().map(|m| m.f[1]).collect::<Vec<_>>()),
         normalise(&motors.iter().map(|m| m.f[2]).collect::<Vec<_>>()),
-        vec![1.0; n],
+        motors.iter().map(|m| m.throttle).collect(),
     ];
     let coupling = couplings(&g, &cols);
 
@@ -485,7 +488,7 @@ pub fn frame_layout(args: &Value, params: &HashMap<String, f64>) -> Value {
 
     let rows: Vec<Value> = motors.iter().enumerate().map(|(i, m)| {
         let (bearing, side_name) = side(m.x, m.y);
-        json!({
+        let mut row = json!({
             "motor": m.n,
             "servo_function": servo_function(m.n),
             "bearing_deg": bearing,
@@ -497,7 +500,11 @@ pub fn frame_layout(args: &Value, params: &HashMap<String, f64>) -> Value {
             "roll": round(cols[0][i], 3),
             "pitch": round(cols[1][i], 3),
             "yaw": round(cols[2][i], 3),
-        })
+        });
+        if motors.iter().any(|m| m.throttle != 1.0) {
+            row["throttle"] = json!(m.throttle);
+        }
+        row
     }).collect();
 
     let c = &data["code"];
@@ -536,17 +543,15 @@ pub fn frame_layout(args: &Value, params: &HashMap<String, f64>) -> Value {
 }
 
 fn doc_note() -> &'static str {
-    concat!(
-        "`motors` is ArduPilot's numbering: motor N is output function `servo_function`. `bearing_deg` is from the nose, clockwise seen from above; ",
-        "`x` forward and `y` right are the positions used here: the ones given, or the direction the built-in row implies at radius 1. ",
-        "`roll`, `pitch`, `yaw` are the factors the mixer uses, normalised as the firmware does. `test` is the letter in the motor test. ",
-        "`frame.other_types` are the class's other built-in types with the source's comment, given with real positions. ",
-        "`couplings` is what one attitude command adds on another axis, as a share of that axis's own command; empty means none on these positions. ",
-        "`hover.shares` is each motor's thrust, against the mean, that hovers with no moment; `hover.held` is the command the controller holds when thrust is equal; no `hover` means equal thrust hovers with no moment. ",
-        "`suggestion` is the least-change set of factors that gives each axis alone on these positions, with the Lua that sets it; ",
-        "`yaw_authority` is its yaw torque against the factors in use at full command. ",
-        "The model is thrust along body z and a drag torque of the motor's spin; arm flex, motor tilt and the wake of a coaxial rotor are outside it. ",
-        "`code` is where the source shows each part, at the stable tag in `frame.tag`.",
+    crate::outline::note!(
+        "`motors`: ArduPilot's numbering: motor N is output function servo_function. bearing_deg is from the nose, clockwise seen from above; x forward and y right are the positions used here: the ones given, or the direction the built-in row implies at radius 1. roll, pitch, yaw are the factors the mixer uses, normalised as the firmware does. test is the letter in the motor test.",
+        "`other_types`: the class's other built-in types with the source's comment, given with real positions.",
+        "`couplings`: what one attitude command adds on another axis, as a share of that axis's own command.",
+        "`couplings` null: none on these positions.",
+        "`hover`: shares is each motor's thrust, against the mean, that hovers with no moment; held is the command the controller holds when thrust is equal. No `hover` means equal thrust hovers with no moment.",
+        "`suggestion`: the least-change set of factors that gives each axis alone on these positions, with the Lua that sets it; yaw_authority is its yaw torque against the factors in use at full command.",
+        "The model is thrust along body z and a drag torque of the motor's spin; arm flex, motor tilt and the wake of a coaxial rotor are outside it.",
+        "`code`: where the source shows each part, at the stable tag in frame.tag.",
     )
 }
 
@@ -573,6 +578,23 @@ mod tests {
         assert!(rev[0][0] < 0.0 && rev[0][1] < 0.0 && rev[0][2] > 0.0, "{rev:?}");
         assert!(rev[1][1] > 0.0 && rev[1][2] < 0.0, "{rev:?}");
         assert!(matrix_factors(6, 0).is_none(), "a helicopter is not a motor matrix");
+    }
+
+    #[test]
+    fn a_co_rotating_octaquad_runs_its_top_layer_slower() {
+        // 4.7 added types 20 and 21: one motor of each arm has all its factors at 0.9.
+        for (ftype, slower) in [(20, [1, 2, 3, 4]), (21, [1, 3, 5, 7])] {
+            let out = run(json!({ "frame_class": 4, "frame_type": ftype }));
+            assert_eq!(out["ok"], true, "{out}");
+            for n in 1..=8u64 {
+                let m = motor(&out, n);
+                let (share, factor) = if slower.contains(&n) { (0.9, 0.45) } else { (1.0, 0.5) };
+                assert_eq!(m["throttle"], share, "type {ftype} motor {n}: {m}");
+                assert_eq!(m["roll"].as_f64().unwrap().abs(), factor, "type {ftype} motor {n}: {m}");
+            }
+            assert!(out["couplings"].as_array().unwrap().is_empty(), "{out}");
+        }
+        assert!(motor(&run(json!({ "frame_class": 4, "frame_type": 1 })), 1).get("throttle").is_none());
     }
 
     #[test]
@@ -610,7 +632,7 @@ mod tests {
         assert!(others.iter().any(|o| o["name"] == "H" && o["comment"].as_str().unwrap().contains("closer to center")), "{others:?}");
         let m: Vec<Motor> = out["motors"].as_array().unwrap().iter().map(|r| Motor {
             n: r["motor"].as_u64().unwrap() as usize, x: r["x"].as_f64().unwrap(), y: r["y"].as_f64().unwrap(),
-            spin: if r["spin"] == "cw" { -1.0 } else { 1.0 }, f: [0.0; 3], order: 0,
+            spin: if r["spin"] == "cw" { -1.0 } else { 1.0 }, f: [0.0; 3], throttle: 1.0, order: 0,
         }).collect();
         let g = levers(&m);
         let ys: Vec<f64> = f.iter().map(|r| r["yaw"].as_f64().unwrap()).collect();
@@ -634,6 +656,14 @@ mod tests {
     }
 
     #[test]
+    fn a_rovers_frame_is_not_read_as_a_quad() {
+        let params: HashMap<String, f64> = [("FRAME_CLASS", 1.0), ("FRAME_TYPE", 0.0), ("ATC_STR_RAT_P", 0.2)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let out = frame_layout(&json!({}), &params);
+        assert!(out["ok"] == false && out["error"].as_str().unwrap().contains("rover"), "{out}");
+        assert_eq!(frame_layout(&json!({ "frame_class": 1, "frame_type": 1 }), &params)["ok"], true);
+    }
+
+    #[test]
     fn the_linked_vehicle_frame_is_used_and_a_missing_type_says_so() {
         let mut params = HashMap::new();
         params.insert("FRAME_CLASS".to_string(), 2.0);
@@ -647,7 +677,7 @@ mod tests {
         assert!(missing["error"].as_str().unwrap().contains("Types:"));
         let heli = run(json!({ "frame_class": 6 }));
         assert_eq!(heli["ok"], false);
-        assert!(heli["code"][0]["path"].as_str().unwrap().contains("Heli"));
+        assert!(heli["code"][0]["url"].as_str().unwrap().contains("Heli"));
     }
 
     #[test]
@@ -668,7 +698,7 @@ mod tests {
             for t in cls["types"].as_object().unwrap().keys() {
                 let out = run(json!({ "frame_class": c.parse::<u64>().unwrap(), "frame_type": t }));
                 assert_eq!(out["ok"], true, "{c}/{t}: {out}");
-                assert!(out["code"][0]["line"].as_u64().is_some(), "{c}/{t}");
+                assert!(out["code"][0]["url"].as_str().unwrap().contains("#L"), "{c}/{t}");
                 assert_eq!(servo_function(9), 82);
                 assert_eq!(servo_function(13), 160);
             }

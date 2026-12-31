@@ -4,9 +4,17 @@ import { useT } from "../i18n/i18n";
 import { getLatest } from "../mav/store";
 import type { Sample } from "../mav/types";
 import { useStorePicked } from "../mav/view";
+import type { Vehicle } from "../lib/vehicle";
 
-type Vehicle = "copter" | "plane";
-type Preset = { id: string; label: string; unit: string; digits: number; pick: (s: Sample) => number | null | undefined };
+type Preset = {
+  id: string;
+  label: string;
+  unit: string;
+  digits: number;
+  pick: (s: Sample) => number | null | undefined;
+  /** Offered to these vehicles only; to all without it. */
+  only?: Vehicle[];
+};
 
 const STORE = "arduloops.readouts.";
 const MAX = 8;
@@ -24,18 +32,23 @@ function amps(s: Sample): number | null {
 // The craft HUD already shows mode, AGL and climb, vibration, clipping and battery; the link chip shows the attitude rate.
 const PRESETS: Preset[] = [
   { id: "gspd", label: "Ground speed", unit: "m/s", digits: 1, pick: (s) => s.gspd },
-  { id: "aspd", label: "Airspeed", unit: "m/s", digits: 1, pick: (s) => s.aspd },
+  { id: "aspd", label: "Airspeed", unit: "m/s", digits: 1, pick: (s) => s.aspd, only: ["plane"] },
   { id: "hdg", label: "Heading", unit: "°", digits: 0, pick: (s) => s.hdg },
   { id: "thr", label: "Throttle", unit: "%", digits: 0, pick: (s) => s.thr_out },
-  { id: "alt_tar", label: "Altitude target", unit: "m", digits: 1, pick: (s) => s.alt_tar },
+  { id: "alt_tar", label: "Altitude target", unit: "m", digits: 1, pick: (s) => s.alt_tar, only: ["copter", "plane"] },
   { id: "amps", label: "Current", unit: "A", digits: 1, pick: amps },
   { id: "sats", label: "GPS sats", unit: "", digits: 0, pick: (s) => s.gps_sats },
   { id: "rng", label: "Rangefinder", unit: "m", digits: 2, pick: (s) => s.rng_m },
+  { id: "xtrack", label: "Off the line", unit: "m", digits: 2, pick: (s) => s.xtrack, only: ["rover"] },
+  { id: "wp", label: "To the waypoint", unit: "m", digits: 0, pick: (s) => s.wp_dist, only: ["rover"] },
+  { id: "depth", label: "Water depth", unit: "m", digits: 2, pick: (s) => s.live_nums?.["WATER_DEPTH.distance"], only: ["rover"] },
 ];
 
 const DEFAULTS: Record<Vehicle, string[]> = {
   copter: ["gspd", "hdg", "sats"],
   plane: ["aspd", "gspd", "thr"],
+  // The big number under a rover is its speed already.
+  rover: ["hdg", "thr", "xtrack"],
 };
 
 function load(vehicle: Vehicle): string[] {
@@ -140,7 +153,7 @@ export function Readouts({ vehicle }: { vehicle: Vehicle }) {
               <span className="ro-key" aria-hidden="true">{p ? p.id : fieldName(id.slice(CUSTOM.length))}</span>
               <b>
                 {values[i]}
-                {unit && values[i] !== "—" ? <em>{unit}</em> : null}
+                {unit && values[i] !== "—" ? <em>{t(unit)}</em> : null}
               </b>
             </div>
           );
@@ -171,7 +184,7 @@ export function Readouts({ vehicle }: { vehicle: Vehicle }) {
         <div className="ro-pick">
           <p>{t("Shown for every {vehicle} in this browser. Up to {max}.", { vehicle: t(vehicle), max: MAX })}</p>
           <div className="ro-chips" role="group" aria-label={t("Predefined")}>
-            {PRESETS.map((p) => {
+            {PRESETS.filter((p) => !p.only || p.only.includes(vehicle) || ids.includes(p.id)).map((p) => {
               const on = ids.includes(p.id);
               return (
                 <button key={p.id} type="button" aria-pressed={on} disabled={!on && full} onClick={() => toggle(p.id)}>

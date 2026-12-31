@@ -7,6 +7,7 @@ import { useParamValues, type ParamValues } from "../lib/paramMeta";
 import { useStorePicked, useVehicle } from "../mav/view";
 import type { Sample } from "../mav/types";
 import { sensorInventory, type Health, type SensorKind, type SensorRow } from "../lib/sensorInventory";
+import type { Vehicle } from "../lib/vehicle";
 
 type Values = ParamValues;
 
@@ -66,18 +67,20 @@ const HEALTH_LABEL: Record<Exclude<Health, null>, string> = {
 };
 
 /** Kinds every vehicle of this frame is expected to have; an empty one is named. */
-const EXPECTED: Record<"copter" | "plane", SensorKind[]> = {
+const EXPECTED: Record<Vehicle, SensorKind[]> = {
   copter: ["imu", "compass", "baro", "gps", "battery"],
   plane: ["imu", "compass", "baro", "gps", "airspeed", "battery"],
+  // A rover drives and holds its place without a barometer, but ArduPilot still expects the board's own.
+  rover: ["imu", "compass", "baro", "gps", "battery"],
 };
 
 /** Expected kinds with no row at all: nothing found and nothing set. */
-export function sensorsAbsent(rows: SensorRow[], frame: "copter" | "plane"): SensorKind[] {
+export function sensorsAbsent(rows: SensorRow[], frame: Vehicle): SensorKind[] {
   return EXPECTED[frame].filter((kind) => !rows.some((r) => r.kind === kind));
 }
 
 /** The sensor list as setup_status and vehicle_state give it to the assistant, in English. */
-export function sensorsForAssistant(rows: SensorRow[], frame: "copter" | "plane") {
+export function sensorsForAssistant(rows: SensorRow[], frame: Vehicle) {
   const fill = (text: string, vars?: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (_, k: string) => String(vars?.[k] ?? ""));
   return {
     rows: rows.map((r) => ({
@@ -112,7 +115,7 @@ export function SensorsStep({ onOpen, steps }: { onOpen: (id: string) => void; s
 
   const found = rows.filter((r) => r.source === "found").length;
   const set = rows.length - found;
-  const missing = sensorsAbsent(rows, vehicle === "plane" ? "plane" : "copter");
+  const missing = sensorsAbsent(rows, vehicle);
   const kinds = KIND_ORDER.filter((kind) => rows.some((r) => r.kind === kind));
 
   return (

@@ -24,14 +24,16 @@ export const partLabel = (id: PartId, score?: FlightScore | null): string =>
 
 /** How a rate loop answered its target, measured by the PID review. It is beside the score: most flights have no moves to measure it by. */
 export type AxisResponse = {
-  axis: "roll" | "pitch" | "yaw";
+  axis: "roll" | "pitch" | "yaw" | "steering" | "speed";
   /** How the gains of this loop are named, such as "ATC_RAT_PIT_". */
   gains: string;
-  pace: "swings" | "slow" | "sound" | null;
+  /** "short" is a rover's: its feed-forward is far off, and it gets `reach_pct` of what was asked. */
+  pace: "swings" | "slow" | "sound" | "short" | null;
   /** The zone of the overshoot, by the same damping as the score. A slow loop is at most fair. */
   zone?: Zone;
   rise_ms?: number | null;
   overshoot_pct?: number | null;
+  reach_pct?: number;
   /** Why it is not measured: the log is too slow, the log has breaks, or there were no moves. */
   why?: "rate" | "gaps" | "moves";
 };
@@ -76,6 +78,7 @@ export const weakest = (score: FlightScore): ScorePart => score.parts.reduce((lo
 /** What was measured of a loop: "overshoots its target by 59%". */
 function paceText(r: AxisResponse, t: Tr): string {
   const time = { v: Math.round(r.rise_ms ?? 0) };
+  if (r.pace === "short") return t("reaches {v}% of its target", { v: Math.round(r.reach_pct ?? 0) });
   if (r.pace === "slow") return t("answers slowly, in {v} ms", time);
   if (r.zone !== "good") return t("overshoots its target by {v}%", { v: Math.round(r.overshoot_pct ?? 0) });
   return r.rise_ms == null ? t("follows its target") : t("answers in {v} ms and does not overshoot", time);
@@ -105,7 +108,9 @@ export const zoneWord = (zone: Zone): string => ZONE_WORD[zone];
 
 /** Parameters that change how a rate loop answers, beside the loop's own gains. */
 const LOOP_FILTERS = /^(INS_(GYRO_FILTER|HNT)|FILT\d|SCHED_LOOP_RATE)/;
-const LOOP_MOTORS = /^(Q_M|MOT)_(THST_EXPO|SPIN_|BAT_VOLT_|PWM_)/;
+const LOOP_MOTORS = /^(Q_M|MOT)_(THST_EXPO|SPIN_|BAT_VOLT_|PWM_|SPD_SCA_|STR_THR_MIX|THST_ASYM)/;
+/** A rover's speed loop takes its feed forward from the cruise pair, and brakes and accelerates by these. */
+const LOOP_SPEED = /^(CRUISE_|ATC_(ACCEL|DECEL)_MAX|ATC_BRAKE)/;
 
 /**
  * The last measured response of one axis. It belongs to the tune and not to a flight, so it holds until a parameter
@@ -124,13 +129,13 @@ export type AxisTune = {
 
 /** The measured axes. `flights`: the newest first, each with what changed before it. */
 export function tuneOf(flights: { change?: Change; response: AxisResponse[] }[]): AxisTune[] {
-  return (["roll", "pitch", "yaw"] as const).flatMap((axis) => {
+  return (["roll", "pitch", "yaw", "steering", "speed"] as const).flatMap((axis) => {
     const net = new Map<string, ParamChange>();
     let unsure = false;
     for (const [from, flight] of flights.entries()) {
       const response = flight.response.find((r) => r.axis === axis && r.pace);
       if (response) {
-        const ofLoop = (name: string) => (name.startsWith(response.gains) && !name.endsWith("IMAX")) || LOOP_FILTERS.test(name) || LOOP_MOTORS.test(name);
+        const ofLoop = (name: string) => (name.startsWith(response.gains) && !name.endsWith("IMAX")) || LOOP_FILTERS.test(name) || LOOP_MOTORS.test(name) || (axis === "speed" && LOOP_SPEED.test(name));
         const changed = [...net.values()].filter((p) => p.from !== p.to && ofLoop(p.name));
         return [{ axis, response, from, changed, stale: unsure || changed.length > 0 }];
       }
@@ -173,13 +178,13 @@ export function verdict(score: FlightScore, before: FlightScore | null, clean: b
 }
 
 const GROUPS: { label: string; test: RegExp }[] = [
-  { label: "PID", test: /^(Q_A|ATC)_|^(Q_P|PSC)_|^AUTOTUNE_/ },
+  { label: "PID", test: /^(Q_A|ATC)_|^(Q_P|PSC)_|^AUTOTUNE_|^CRUISE_/ },
   { label: "Filters", test: /^INS_(HNTC|GYRO_FILTER|ACCEL_FILTER)|^FFT_/ },
   { label: "Motors", test: /^(Q_M|MOT|SERVO|ESC|H)_|^SERVO\d/ },
   { label: "Battery", test: /^BATT/ },
   { label: "Compass", test: /^COMPASS_/ },
   { label: "Accelerometer", test: /^INS\d?_ACC\d?(OFFS|SCAL)|^AHRS_TRIM/ },
-  { label: "Position and modes", test: /^(WPNAV|LOIT|RTL|EK2|EK3|AHRS|GPS|FLTMODE|PHLD|LAND|PILOT|WP|CIRCLE|GUID|SIMPLE|SUPER_SIMPLE|FLOW|RNGFND)/ },
+  { label: "Position and modes", test: /^(WPNAV|LOIT|RTL|EK2|EK3|AHRS|GPS|FLTMODE|PHLD|LAND|PILOT|WP|CIRCLE|GUID|SIMPLE|SUPER_SIMPLE|FLOW|RNGFND|MODE|INITIAL_MODE|SRTL|CIRC_|TURN_|ACRO_|SPEED_MAX|FOLL|DOCK)/ },
   { label: "Safety", test: /^(FS|FENCE|ARMING|DISARM|BRD_SAFETY)/ },
   { label: "Logging", test: /^(LOG|INS_LOG|INS_RAW_LOG)_/ },
   { label: "Telemetry", test: /^(MAV\d*|SR\d|SERIAL\d)_/ },

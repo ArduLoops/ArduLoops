@@ -8,6 +8,7 @@ import {
 } from "../lib/vehicleProfile";
 import { APP_HTTP } from "../mav/link";
 import { usePicked } from "../mav/view";
+import { asVehicle, type Vehicle } from "../lib/vehicle";
 
 /**
  * The assistant's profile card (`profile_widget`). It starts from what the model filled in, then the board.
@@ -62,18 +63,19 @@ export function ProfileCard({ payload, pending, busy, onSave, onSkip }: {
 
 type Translate = ReturnType<typeof useT>;
 
-/** The frame as the header names it: copter from FRAME_CLASS / FRAME_TYPE, plane from the surface layout. */
-export function frameLabel(t: Translate, vehicle: "copter" | "plane" | "", params: Record<string, number>): { name: string; source: string } {
+/** The frame as the header names it: copter from FRAME_CLASS / FRAME_TYPE, plane from the surface layout, rover from its drive. */
+export function frameLabel(t: Translate, vehicle: Vehicle | "", params: Record<string, number>): { name: string; source: string } {
   const shape = markShape(vehicle, params);
   if (shape.kind === "plane") {
     const name = shape.quad ? "QuadPlane" : shape.layout === "wing" ? t("Flying wing") : shape.layout === "vtail" ? t("V-tail") : t("Conventional");
     return { name, source: t("SERVOn_FUNCTION and Q_ENABLE") };
   }
+  if (shape.kind === "rover") return { name: shape.title ? t(shape.title) : "", source: "FRAME_CLASS · FRAME_TYPE · SERVOn_FUNCTION" };
   return { name: shape.kind === "copter" ? shape.title : "", source: "FRAME_CLASS · FRAME_TYPE" };
 }
 
 export type ProfileStart = {
-  vehicle: "copter" | "plane" | "";
+  vehicle: Vehicle | "";
   profile: VehicleProfile;
   /** The note body ("Anything else"); the name line is kept as it is. */
   note: string;
@@ -113,7 +115,7 @@ export function useProfileStart(saved: VehicleProfile | null, comment: string): 
   put("MOT_BAT_VOLT_MAX", vmax);
   put("ARSPD_TYPE", arspdType);
   put("ARSPD_USE", arspdUse);
-  return profileStart(t, frame === "plane" || frame === "copter" ? frame : "", params, volts === "" ? null : Number(volts), saved, comment);
+  return profileStart(t, asVehicle(frame), params, volts === "" ? null : Number(volts), saved, comment);
 }
 
 /**
@@ -122,7 +124,7 @@ export function useProfileStart(saved: VehicleProfile | null, comment: string): 
  */
 export function profileStart(
   t: Translate,
-  vehicle: "copter" | "plane" | "",
+  vehicle: Vehicle | "",
   params: Record<string, number>,
   volts: number | null,
   saved: VehicleProfile | null,
@@ -175,6 +177,7 @@ function Row({ label, need, top, children }: { label: string; need?: boolean; to
 /**
  * The vehicle profile form. Copter: props and blades, battery, weight, frame size, motors, how it flies.
  * Plane: span, props, battery, weight, motors, type, and the airspeed sensor as the board reports it.
+ * Rover and boat: battery, weight, length, motors.
  * "needed" marks what the copter's starting values are computed from. Frame is read from the board, not asked.
  */
 export function ProfileForm({
@@ -203,6 +206,9 @@ export function ProfileForm({
 }) {
   const t = useT();
   const plane = start.vehicle === "plane";
+  const rover = start.vehicle === "rover";
+  // Only a copter's starting values are computed from the profile.
+  const need = !plane && !rover;
   const [p, setP] = useState<VehicleProfile>(start.profile);
   const [note, setNote] = useState(start.note);
   const set = (patch: Partial<VehicleProfile>) => setP((cur) => ({ ...cur, ...patch }));
@@ -236,7 +242,7 @@ export function ProfileForm({
           {numField(p.span_mm, "mm", t("Wingspan"), (v) => set({ span_mm: v }), 10, 72)}
         </Row>
       ) : null}
-      <Row label={t("Props")} need={!plane}>
+      {rover ? null : <Row label={t("Props")} need={need}>
         <span className="pf-line">
           <span className="pf-pills" role="group" aria-label={t("Props")}>
             {shortcuts.map((size) => (
@@ -258,8 +264,8 @@ export function ProfileForm({
             <span className="pf-h">{t("for the notch filter")}</span>
           </span>
         )}
-      </Row>
-      <Row label={t("Battery")} need={!plane}>
+      </Row>}
+      <Row label={t("Battery")} need={need}>
         <span className="pf-line">
           <span className="pf-step">
             <button type="button" aria-label={t("Fewer cells")} disabled={(p.cells ?? 1) <= 1} onClick={() => set({ cells: Math.max(1, (p.cells ?? 2) - 1) })}>−</button>
@@ -287,16 +293,16 @@ export function ProfileForm({
       </Row>
       <Row label={t("Weight")}>
         {numField(p.weight_g, "g", t("Weight"), (v) => set({ weight_g: v }), 10)}
-        <span className="pf-h">{t("ready to fly, with battery")}</span>
+        <span className="pf-h">{t(rover ? "ready to drive, with battery" : "ready to fly, with battery")}</span>
       </Row>
       {plane ? null : (
-        <Row label={t("Frame size")}>
-          {numField(p.span_mm, "mm", t("Frame size"), (v) => set({ span_mm: v }), 5)}
-          <span className="pf-h">{t("motor to motor, across the diagonal")}</span>
+        <Row label={t(rover ? "Length" : "Frame size")}>
+          {numField(p.span_mm, "mm", t(rover ? "Length" : "Frame size"), (v) => set({ span_mm: v }), 5)}
+          <span className="pf-h">{t(rover ? "nose to tail" : "motor to motor, across the diagonal")}</span>
         </Row>
       )}
       <Row label={t("Motors")}>
-        <input className="pf-text" value={p.motors} maxLength={80} placeholder={plane ? "2814 900KV" : "2207 1950KV"} aria-label={t("Motors")} onChange={(e) => set({ motors: e.target.value })} />
+        <input className="pf-text" value={p.motors} maxLength={80} placeholder={plane ? "2814 900KV" : rover ? "3650 3900KV, 12T" : "2207 1950KV"} aria-label={t("Motors")} onChange={(e) => set({ motors: e.target.value })} />
         <span className="pf-h">{t("optional")}</span>
       </Row>
       {plane ? (
@@ -307,7 +313,7 @@ export function ProfileForm({
             ))}
           </span>
         </Row>
-      ) : (
+      ) : rover ? null : (
         <Row label={t("Flying")}>
           <span className="pf-pills" role="group" aria-label={t("Flying")}>
             {STYLES.map(([s, label]) => (

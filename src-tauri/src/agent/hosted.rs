@@ -512,6 +512,8 @@ fn apply_sse(buf: &mut String, text: &mut String, thought: &mut String, calls: &
                 calls.push(tool_from_event(&value));
             }
             "document" => live_document(&value),
+            // A tool that runs in the cloud, such as a web search: the chat shows it as the step that runs.
+            "server_tool" => live_tool(value["name"].as_str().unwrap_or(""), &value["arguments"]),
             "usage" => {
                 let usd = value["usd"].as_f64().unwrap_or(0.0);
                 let toks = value["totalTokens"].as_u64().or_else(|| value["tokens"].as_u64()).unwrap_or(0);

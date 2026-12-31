@@ -2,16 +2,22 @@ import "./FailsafeStep.css";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { channelOf } from "../lib/radio";
+import { ROVER_BATT_ACTION, ROVER_FS_ACTION, ROVER_FS_CRASH, ROVER_FS_EKF, ROVER_FS_ON } from "../lib/roverFailsafe";
+import type { Vehicle } from "../lib/vehicle";
 import { getLatest, getSetupSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
 import { type WizardClose } from "../wizards/close";
 import { readPack } from "./BatteryStep";
 import { Icon, Toggle } from "./MotorSetup";
-import { NumField, SelectField, StepFooter, SwitchField, pnum, useParamDraft } from "./OutputSetup";
+import { NumField, SelectField, StepFooter, Switch, SwitchField, pnum, useParamDraft } from "./OutputSetup";
 import { SensorWizard } from "./SensorWizard";
 import { StepPreArm } from "./StepPreArm";
 
-const GUIDE = "https://ardupilot.org/copter/docs/failsafe-landing-page.html";
+const GUIDE: Record<Vehicle, string> = {
+  copter: "https://ardupilot.org/copter/docs/failsafe-landing-page.html",
+  plane: "https://ardupilot.org/plane/docs/apms-failsafe-function.html",
+  rover: "https://ardupilot.org/rover/docs/rover-failsafes.html",
+};
 const okPwm = (v: number | undefined): v is number => typeof v === "number" && v >= 800 && v <= 2200;
 
 /** ArduPilot's own value names (Parameters.cpp, AP_BattMonitor_Params.cpp). */
@@ -27,6 +33,12 @@ const OPT = {
   planeGcs: [[0, "Disabled"], [1, "Heartbeat"], [2, "Heartbeat and remote RSSI"], [3, "Heartbeat, in Auto too"]],
 } satisfies Record<string, [number, string][]>;
 
+const BATT_LIST: Record<Vehicle, [number, string][]> = { copter: OPT.copterBatt, plane: OPT.planeBatt, rover: ROVER_BATT_ACTION };
+
+/** The throttle level below which the radio counts as lost. */
+export function fsValueName(frame: Vehicle): string {
+  return frame === "plane" ? "THR_FS_VALUE" : "FS_THR_VALUE";
+}
 
 /** The receiver as the radio failsafe sees it: enough live channels, and the throttle above the failsafe value. */
 function radioNow(s: ReturnType<typeof getLatest>, thrCh: number, fsValue: number | null): { signal: boolean; thr: number | null; tripped: boolean } {
@@ -56,7 +68,7 @@ function Gauge({ label, value, text, lo, hi, at, tripped, dim }: { label: string
  * Failsafes: what each failsafe watches, live, against where it starts (left), then what the vehicle does for each
  * (numbered jobs), and the settings as a draft. The radio failsafe has a real test: switch the transmitter off.
  */
-export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
+export function FailsafeStep({ frame }: { frame: Vehicle }) {
   const t = useT();
   const sample = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot);
   const live = useSyncExternalStore(subscribe, getLatest, getLatest);
@@ -65,9 +77,9 @@ export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
   const draft = useParamDraft(params);
   const [test, setTest] = useState(false);
   const plane = frame === "plane";
+  const rover = frame === "rover";
   const thrCh = channelOf(params, "throttle");
-  const fsValueName = plane ? "THR_FS_VALUE" : "FS_THR_VALUE";
-  const fsValue = pnum(params, fsValueName);
+  const fsValue = pnum(params, fsValueName(frame));
   const radio = radioNow(live, thrCh, fsValue);
   const pack = readPack(live.live_nums);
   const low = pnum(params, "BATT_LOW_VOLT");
@@ -77,10 +89,9 @@ export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
   const ekf = ekfVars.length ? Math.max(...ekfVars) : null;
   const ekfThresh = pnum(params, "FS_EKF_THRESH");
 
-  const battList = plane ? OPT.planeBatt : OPT.copterBatt;
-
-  const gcsName = plane ? "FS_GCS_ENABL" : "FS_GCS_ENABLE";
-
+  const battList = BATT_LIST[frame];
+  // A rover in Hold ignores the radio and ground station failsafes unless bit 0 is set.
+  const inHold = (Math.round(draft.value("FS_OPTIONS") ?? 0) & 1) !== 0;
 
   return (
     <div className="frs">
@@ -99,7 +110,7 @@ export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
           <div className="ms-card">
             <div className="ms-card-head">
               <b>{t("Settings")}</b>
-              <button type="button" className="frs-btn quiet" disabled={!live.ok || live.armed || !radio.signal} title={t("Switch the transmitter off and see the board notice. Propellers off.")} onClick={() => setTest(true)}>{t("Test radio failsafe")}</button>
+              <button type="button" className="frs-btn quiet" disabled={!live.ok || live.armed || !radio.signal} title={t(rover ? "Switch the transmitter off and see the board notice." : "Switch the transmitter off and see the board notice. Propellers off.")} onClick={() => setTest(true)}>{t("Test radio failsafe")}</button>
             </div>
             {plane ? (
               <>
@@ -110,6 +121,13 @@ export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
                 <SelectField draft={draft} name="FS_LONG_ACTN" label="Long radio loss" options={OPT.planeLong} />
                 <NumField draft={draft} name="FS_LONG_TIMEOUT" label="Long loss after" unit="s" />
               </>
+            ) : rover ? (
+              <>
+                <SelectField draft={draft} name="FS_ACTION" label="On a failsafe" options={ROVER_FS_ACTION} />
+                <NumField draft={draft} name="FS_TIMEOUT" label="Acts after" unit="s" step={0.5} />
+                <SelectField draft={draft} name="FS_THR_ENABLE" label="Radio failsafe" options={ROVER_FS_ON} />
+                <NumField draft={draft} name="FS_THR_VALUE" label="Throttle failsafe value" unit="µs" />
+              </>
             ) : (
               <>
                 <SelectField draft={draft} name="FS_THR_ENABLE" label="Radio lost" options={OPT.copterRadio} />
@@ -118,20 +136,33 @@ export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
             )}
             <SelectField draft={draft} name="BATT_FS_LOW_ACT" label="Battery low" options={battList} />
             <SelectField draft={draft} name="BATT_FS_CRT_ACT" label="Battery critical" options={battList} />
-            <SelectField draft={draft} name={gcsName} label="Ground station lost" options={plane ? OPT.planeGcs : OPT.copterGcs} />
-            {!plane ? (
+            <SelectField draft={draft} name={plane ? "FS_GCS_ENABL" : "FS_GCS_ENABLE"} label="Ground station lost" options={plane ? OPT.planeGcs : rover ? ROVER_FS_ON : OPT.copterGcs} />
+            {rover ? (
+              <>
+                <NumField draft={draft} name="FS_GCS_TIMEOUT" label="Ground station lost after" unit="s" />
+                <SelectField draft={draft} name="FS_EKF_ACTION" label="EKF unhealthy" options={ROVER_FS_EKF} />
+                <NumField draft={draft} name="FS_EKF_THRESH" label="EKF threshold" step={0.1} />
+                <SelectField draft={draft} name="FS_CRASH_CHECK" label="After a crash" options={ROVER_FS_CRASH} />
+                {draft.value("FS_OPTIONS") != null ? (
+                  <div className="ops-field">
+                    <span className="ops-field-copy"><b>{t("Failsafes act in Hold too")}</b><span>FS_OPTIONS</span></span>
+                    <Switch on={inHold} label={t("Failsafes act in Hold too")} onChange={(on) => draft.set("FS_OPTIONS", on ? Math.round(draft.value("FS_OPTIONS") ?? 0) | 1 : Math.round(draft.value("FS_OPTIONS") ?? 0) & ~1)} />
+                  </div>
+                ) : null}
+              </>
+            ) : !plane ? (
               <>
                 <SelectField draft={draft} name="FS_EKF_ACTION" label="EKF unhealthy" options={OPT.copterEkf} />
                 <NumField draft={draft} name="FS_EKF_THRESH" label="EKF threshold" step={0.1} />
                 <SwitchField draft={draft} name="FS_CRASH_CHECK" label="Disarm after a crash" />
               </>
             ) : null}
-            <span className="ms-hint">{t(plane ? "Battery levels are set on the Battery step. RTL needs GPS." : "Battery levels are set on the Battery step. RTL needs a position.")}</span>
+            <span className="ms-hint">{t(plane ? "Battery levels are set on the Battery step. RTL needs GPS." : rover ? "Battery levels are set on the Battery step. RTL and Loiter need a position; without one the rover stops in Hold." : "Battery levels are set on the Battery step. RTL needs a position.")}</span>
           </div>
         </div>
       </div>
       {test ? <RadioFailsafeTest frame={frame} onClose={() => setTest(false)} /> : null}
-      <StepFooter draft={draft} armed={armed} ok={sample.ok} guide={GUIDE} guideLabel="Failsafe landing page" rebootNames={[]} />
+      <StepFooter draft={draft} armed={armed} ok={sample.ok} guide={GUIDE[frame]} guideLabel="Failsafe landing page" rebootNames={[]} />
     </div>
   );
 }
@@ -140,13 +171,14 @@ export function FailsafeStep({ frame }: { frame: "copter" | "plane" }) {
  * Switch the transmitter off and see the board notice: the receiver stops sending, or sends its failsafe throttle
  * below the failsafe value. A receiver that keeps the last sticks would never trip it, and is the case this catches.
  */
-export function RadioFailsafeTest({ frame, onClose, fromAssistant }: { frame: "copter" | "plane"; onClose: (report?: WizardClose) => void; fromAssistant?: boolean }) {
+export function RadioFailsafeTest({ frame, onClose, fromAssistant }: { frame: Vehicle; onClose: (report?: WizardClose) => void; fromAssistant?: boolean }) {
   const t = useT();
   const s = useSyncExternalStore(subscribe, getLatest, getLatest);
   const params = s.params ?? {};
   const thrCh = channelOf(params, "throttle");
-  const fsValue = pnum(params, frame === "plane" ? "THR_FS_VALUE" : "FS_THR_VALUE");
+  const fsValue = pnum(params, fsValueName(frame));
   const radio = radioNow(s, thrCh, fsValue);
+  const rover = frame === "rover";
   const [props, setProps] = useState(false);
   const [phase, setPhase] = useState<"ready" | "off" | "on" | "done">("ready");
   const [how, setHow] = useState<"stopped" | "low" | null>(null);
@@ -202,7 +234,7 @@ export function RadioFailsafeTest({ frame, onClose, fromAssistant }: { frame: "c
     );
     footer = (<><span /><span className="mw-dim mw-sm">{t("Waiting for the signal to come back…")}</span></>);
   } else {
-    body = <div className="mw-headline"><h3>{t("The radio failsafe works")}</h3><p>{t("Loss and return both seen. In flight, the vehicle does what Radio lost is set to.")}</p></div>;
+    body = <div className="mw-headline"><h3>{t("The radio failsafe works")}</h3><p>{t(rover ? "Loss and return both seen. When armed, the vehicle does what On a failsafe is set to." : "Loss and return both seen. In flight, the vehicle does what Radio lost is set to.")}</p></div>;
     footer = (<><span /><button type="button" className="mw-btn primary" onClick={leave}>{t("Close")}</button></>);
   }
   return (
@@ -211,7 +243,7 @@ export function RadioFailsafeTest({ frame, onClose, fromAssistant }: { frame: "c
       fromAssistant={fromAssistant}
       steps={[t("Ready"), t("Transmitter off"), t("Back on")]}
       step={phase === "ready" ? 0 : phase === "off" ? 1 : 2}
-      left={phase === "ready" ? <div className="mw-safety"><Toggle on={props} icon={Icon.propOff} label={t("Propellers off")} sub={t("On every motor")} onToggle={() => setProps(!props)} /></div> : (
+      left={phase === "ready" ? <div className="mw-safety"><Toggle on={props} icon={Icon.propOff} label={t(rover ? "Wheels off the ground" : "Propellers off")} sub={t(rover ? "Or the propellers clear" : "On every motor")} onToggle={() => setProps(!props)} /></div> : (
         <div className="sw-art"><div className={`fs-big ${phase === "off" ? "" : "hot"}`}>{phase === "off" ? t("Signal") : phase === "on" ? t("Lost") : t("Back")}</div></div>
       )}
       body={body}

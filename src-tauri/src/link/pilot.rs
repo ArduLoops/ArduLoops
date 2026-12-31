@@ -12,8 +12,31 @@ fn gcs_heartbeat() -> MavMessage {
     })
 }
 
-fn stick_deg(st: &LinkState, pwm: i32) -> f64 {
+/// A stick as the angle it asks for; a rover's asks for a turn or a speed, so it is in percent.
+fn stick_deg(st: &LinkState, word: &str, pwm: i32) -> f64 {
+    if st.sample.frame == "rover" {
+        return rover_stick(&st.sample, word, pwm);
+    }
     (pwm as f64 - 1500.0) / 500.0 * st.angle_max
+}
+
+/// A rover's stick in percent as the board reads it (RC_Channel::pwm_to_angle_dz_trim): from the channel's trim, past its
+/// dead zone, to its ends.
+fn rover_stick(s: &Sample, word: &str, pwm: i32) -> f64 {
+    let word = word.to_ascii_uppercase();
+    let channel = s.params.get(&format!("RCMAP_{word}")).map_or(match word.as_str() { "ROLL" => 1, "PITCH" => 2, "THROTTLE" => 3, _ => 4 }, |v| v.round() as i64);
+    let of = |name: &str, default: f64| s.params.get(&format!("RC{channel}_{name}")).copied().unwrap_or(default);
+    let (min, max, trim, dz) = (of("MIN", 1000.0), of("MAX", 2000.0), of("TRIM", 1500.0), of("DZ", 0.0));
+    let pwm = (pwm as f64).max(min).min(max);
+    let (high, low) = (trim + dz, trim - dz);
+    let part = if pwm > high && max > high {
+        (pwm - high) / (max - high)
+    } else if pwm < low && low > min {
+        (pwm - low) / (low - min)
+    } else {
+        0.0
+    };
+    100.0 * if of("REVERSED", 0.0) == 1.0 { -part } else { part }
 }
 
 fn axis_pwm(st: &LinkState, pitch: bool) -> i32 {
@@ -48,11 +71,15 @@ fn thr_pwm(st: &LinkState) -> i32 {
     if (801..2200).contains(&raw) {
         raw
     } else {
-        1500
+        throttle_rest(&st.sample)
     }
 }
 
-fn thr_pct(pwm: i32) -> f64 {
+fn thr_pct(st: &LinkState) -> f64 {
+    let pwm = thr_pwm(st);
+    if st.sample.frame == "rover" {
+        return rover_stick(&st.sample, "throttle", pwm);
+    }
     (pwm as f64 - 1500.0) / 5.0
 }
 
@@ -113,6 +140,12 @@ fn alt_below_target(st: &LinkState) -> Option<f64> {
 }
 
 fn apply_d_targets(st: &mut LinkState) {
+    if st.sample.frame == "rover" {
+        // Nothing holds a height on the ground.
+        st.sample.alt_tar = None;
+        st.sample.climb_des = None;
+        return;
+    }
     st.sample.alt_tar = match (st.sample.alt, alt_below_target(st)) {
         (Some(alt), Some(err)) => Some(alt + err),
         _ => None,
@@ -168,6 +201,17 @@ fn release_sticks(conn: &dyn MavConnection<MavMessage>, st: &mut LinkState) {
     );
 }
 
+/// The throttle that lets go of the vehicle. A rover's stick rests at its channel's trim, wherever that is: 1500 is almost half
+/// ahead for one that rests low. The other vehicles hold their height at 1500.
+pub(crate) fn throttle_rest(s: &Sample) -> i32 {
+    if s.frame != "rover" {
+        return 1500;
+    }
+    let channel = s.params.get("RCMAP_THROTTLE").map_or(3, |v| v.round() as i64);
+    let trim = s.params.get(&format!("RC{channel}_TRIM")).map_or(1500, |v| v.round() as i32);
+    if (800..=2200).contains(&trim) { trim } else { 1500 }
+}
+
 /// Overrides go out only while the virtual sticks are on (or a roll pulse runs). Nothing is sent otherwise,
 /// so a physical receiver always shows through.
 fn send_rc(conn: &dyn MavConnection<MavMessage>, st: &LinkState) {
@@ -180,7 +224,7 @@ fn send_rc(conn: &dyn MavConnection<MavMessage>, st: &LinkState) {
         roll = st.rc.roll;
         pitch = st.rc.pitch;
         yaw = st.rc.yaw;
-        thr = if st.rc.thr >= 800 && st.rc.thr <= 2200 { st.rc.thr } else { 1500 };
+        thr = if st.rc.thr >= 800 && st.rc.thr <= 2200 { st.rc.thr } else { throttle_rest(&st.sample) };
     }
     if pulsing {
         roll = st.pulse_roll;
@@ -270,6 +314,15 @@ fn reboot_heartbeat(heartbeat_at: f64) {
     use std::sync::atomic::Ordering;
     if REBOOT_PHASE.load(Ordering::Relaxed) == 2 && (heartbeat_at * 1000.0) as u64 > REBOOT_GAP_MS.load(Ordering::Relaxed) + 300 {
         REBOOT_PHASE.store(0, Ordering::Relaxed);
+        REBOOT_BACK_MS.store(wall_ms(), Ordering::Relaxed);
+    }
+}
+
+/// The board's clock started again, so the reboot is over, even when no silence was seen: a simulator is back in
+/// less than a second.
+fn reboot_clock() {
+    use std::sync::atomic::Ordering;
+    if REBOOT_PHASE.swap(0, Ordering::Relaxed) != 0 {
         REBOOT_BACK_MS.store(wall_ms(), Ordering::Relaxed);
     }
 }

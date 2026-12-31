@@ -22,11 +22,12 @@ function fmt(v: unknown, d: number): string {
 }
 
 function LegVal({ read, d, unit }: { read: (s: Sample) => number | null; d: number; unit?: string }) {
+  const t = useT();
   const v = usePicked(read);
   return (
     <b className="leg-val">
       {fmt(v, d)}
-      {unit ? ` ${unit}` : ""}
+      {unit ? ` ${t(unit)}` : ""}
     </b>
   );
 }

@@ -181,8 +181,7 @@ fn reload_scripts(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(err))
-                if err.kind() == std::io::ErrorKind::TimedOut
-                    || err.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&err) => {}
             Err(_) => return Err("Connection lost during reload".into()),
         }
     }

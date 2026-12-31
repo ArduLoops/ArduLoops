@@ -1,14 +1,16 @@
 import "./Loop.css";
 import { useState } from "react";
-import { GYRO_LPF, GYRO_NOTCH, NODES as COPTER_NODES, nodesLiveIn as copterLive, pidTerms, type Gain, type NodeDef } from "../cascade";
+import { GYRO_LPF, GYRO_NOTCH, pidTerms, type Gain, type NodeDef } from "../lib/gains";
 import { t, useT } from "../i18n/i18n";
-import { axisTar, axisView, remapGainKey, type Axis } from "../mav/axis";
+import { axisTar, axisView, remapGainKey, wrap180, type Axis } from "../mav/axis";
 import { LoopLiveBox, LoopPidBlock, LoopSumBlock, LoopFrame, loopBoxHit, type LoopMark } from "./LoopPids";
 import { SchemeKey, SchemeKnobs, loopCls, schemeHit } from "./SchemeKnobs";
 import { GainRow, fmtGain, liveGain, paramOf, paramUi } from "./GainRow";
 import { getLatest, isPaused } from "../mav/store";
 import { usePicked, useVehicle } from "../mav/view";
-import { NODES as PLANE_NODES, nodesLiveIn as planeLive } from "../plane/cascade";
+import type { Vehicle } from "../lib/vehicle";
+import { liveSet, vehicleNodes } from "../lib/watch";
+import { hasSteering, steeringScale } from "../rover/drive";
 import type { Sample } from "../mav/types";
 import { PaneHead } from "./Studio";
 import { FilterView } from "./FilterView";
@@ -38,9 +40,11 @@ function fmt(v: number | null, d: number): string {
 
 const EMPTY_PARAMS: Record<string, number> = {};
 
-function closedKey(vehicle: "copter" | "plane", s: Sample): string {
-  const set = vehicle === "plane" ? planeLive(s.mode, s) : copterLive(s.mode);
-  return [...set].sort().join(",");
+/** The loop shown when the selection has none of its own. */
+const DEFAULT_NODE: Record<Vehicle, string> = { copter: "atc_rat", plane: "rll_rate", rover: "str_rate" };
+
+function closedKey(vehicle: Vehicle, s: Sample): string {
+  return [...liveSet(vehicle, s)].sort().join(",");
 }
 
 function gainOf(node: NodeDef, letter: "P" | "I" | "D", s: Sample, axis: Axis): { text: string; key: string; v: number | null } | null {
@@ -77,9 +81,41 @@ type Wire = {
   pTerm: number | null;
   iTerm: number | null;
   dTerm: number | null;
+  /** Feed-forward from telemetry, when the vehicle reports it. */
+  ffTerm?: number | null;
+  /** A heading: its error is the shorter way round. */
+  wrap?: boolean;
 };
 
+function errorOf(w: Wire): number | null {
+  if (w.ref == null || w.act == null || Number.isNaN(w.ref) || Number.isNaN(w.act)) return null;
+  return w.wrap ? wrap180(w.ref - w.act) : w.ref - w.act;
+}
+
+/** The loops of a rover. Its position loop works on a moving target; telemetry has only the distance off the line. */
+function roverWires(id: string, s: Sample): Wire | null {
+  const none = { refColor: COL.amber, pTerm: null, iTerm: null, dTerm: null };
+  switch (id) {
+    case "str_rate":
+      return { ...none, ref: s.yaw_des, act: s.yaw_rate, unit: t("°/s"), digits: 1, refName: t("rate command"), actName: t("actual rate"), outName: t("steering"), pTerm: s.yaw_p, iTerm: s.yaw_i, dTerm: s.yaw_d, ffTerm: s.yaw_ff };
+    case "speed":
+      return { ...none, ref: s.spd_des ?? null, act: s.spd ?? s.gspd ?? null, unit: t("m/s"), digits: 2, refName: t("speed target"), actName: t("actual speed"), outName: t("throttle"), pTerm: s.spd_p ?? null, iTerm: s.spd_i ?? null, dTerm: s.spd_d ?? null, ffTerm: s.spd_ff };
+    case "bal":
+      return { ...none, ref: s.pitch_des, act: s.pitch, unit: "°", digits: 1, refName: t("lean target"), actName: t("actual lean"), outName: t("throttle"), pTerm: s.pitch_p, iTerm: s.pitch_i, dTerm: s.pitch_d };
+    case "hdg":
+      return { ...none, ref: s.nav_hdg ?? null, act: s.yaw, unit: "°", digits: 0, refName: t("heading target"), actName: t("heading"), outName: t("desired rate"), wrap: true };
+    case "pos":
+      return { ...none, ref: s.xtrack == null ? null : 0, act: s.xtrack ?? null, unit: "m", digits: 2, refName: t("the line"), actName: t("off the line"), outName: t("desired speed"), outUnit: t("m/s") };
+    case "vel":
+      return { ...none, ref: null, act: null, unit: t("m/s"), digits: 2, refName: t("speed target"), actName: t("NE vel"), outName: t("accel NE"), outUnit: t("m/s²") };
+    default:
+      return null;
+  }
+}
+
 function wiresOf(node: NodeDef, s: Sample, axis: Axis): Wire {
+  const rover = roverWires(node.id, s);
+  if (rover) return rover;
   if (node.id === "psc_d_pos") {
     return {
       ref: s.alt_tar ?? null,
@@ -285,7 +321,7 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
           : "—";
       rows.push({ name: "P", tex: a > 0 ? "ω* = sqrt(e, P, a)" : "ω* = P · e", live });
     } else {
-      rows.push({ name: "P", tex: node.id.startsWith("psc_") ? t("v* = P · e near, √ far") : "ω* = P · e", live: prod });
+      rows.push({ name: "P", tex: node.id.startsWith("psc_") || node.id === "pos" ? t("v* = P · e near, √ far") : "ω* = P · e", live: prod });
     }
     if (extend) rows.push({ name: "HNTCH", tex: t("gyro IMU"), live: notchOf(s).live, extra: true });
     return rows;
@@ -295,7 +331,11 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
       ? ` ${t("(−1…+1 mixer)")}`
       : node.id === "rll_rate" || node.id === "ptch_rate"
         ? ` ${t("(−1…+1 servo)")}`
-        : "";
+        : node.id === "str_rate"
+          ? ` ${t("(−1…+1 steering)")}`
+          : node.id === "speed" || node.id === "bal"
+            ? ` ${t("(−1…+1 throttle)")}`
+            : "";
   if (terms.includes("P")) {
     const prod =
       w.pTerm != null
@@ -320,16 +360,32 @@ function formulaRows(node: NodeDef, w: Wire, err: number | null, s: Sample, axis
     });
   }
   if (node.id === "rll_rate" || node.id === "ptch_rate") rows.push({ name: t("scale"), tex: "SCALING_SPEED / V", live: speedScaler(s) });
+  if (node.id === "str_rate" || node.id === "speed") {
+    rows.push({
+      name: "FF",
+      tex: node.id === "speed" ? "FF = r · CRUISE_THROTTLE / CRUISE_SPEED" : "FF = Kff · r",
+      live: w.ffTerm != null ? `${fmt(w.ffTerm, 3)}${mix}` : "—",
+    });
+  }
+  if (node.id === "bal") {
+    const k = paramOf(s, "ATC_BAL_PIT_FF");
+    rows.push({ name: "FF", tex: "FF = PIT_FF · sin θ", live: k == null || w.act == null ? "—" : `${fmt(k * Math.sin((w.act * Math.PI) / 180), 3)}${mix}` });
+  }
+  if (node.id === "str_rate" && hasSteering(s.params ?? {})) {
+    const v = s.spd ?? s.gspd;
+    const k = steeringScale(s.params ?? {}, v);
+    rows.push({ name: t("scale"), tex: "MOT_SPD_SCA_BASE / V", live: v == null ? "—" : k < 1 ? t("at {v} m/s → wheels × {k}", { v: fmt(v, 1), k: fmt(k, 2) }) : t("× 1: slower than MOT_SPD_SCA_BASE") });
+  }
   if (terms.length > 1) {
     const ff = extraOf(node, "FF", s, axis);
-    const ffLead = node.gains.some((g) => g.label === "FF");
+    const ffLead = node.gains.some((g) => g.label === "FF") || w.ffTerm !== undefined;
     const u =
       w.pTerm != null && w.iTerm != null && w.dTerm != null
-        ? `${fmt(w.pTerm + w.iTerm + w.dTerm, 3)}${mix}`
+        ? `${fmt(w.pTerm + w.iTerm + w.dTerm + (w.ffTerm ?? 0), 3)}${mix}`
         : "P + I + D";
     rows.push({
       name: t("output"),
-      tex: (extend || ffLead) && ff ? "u = P + I + D + FF·r" : "u = P + I + D",
+      tex: node.id === "speed" ? "u = P + I + D + FF" : (extend || ffLead) && ff ? "u = P + I + D + FF·r" : "u = P + I + D",
       live: u,
     });
   }
@@ -522,6 +578,16 @@ function FilterChip({
   );
 }
 
+/** What to know about each loop of a rover, under its scheme. */
+const ROVER_CAP: Record<string, string> = {
+  str_rate: "FF does most of the work: it is the steering this vehicle needs per unit of turn rate. P and I correct what is left. The same angle of the wheels turns a fast rover more, so a rover with steered wheels gets less of the output above MOT_SPD_SCA_BASE.",
+  speed: "The base throttle does most of the work: demanded speed × CRUISE_THROTTLE ÷ CRUISE_SPEED. P and I correct what is left: a slope, grass, a low battery.",
+  bal: "This loop holds the lean, not the speed. The speed loop asks for a lean, and the vehicle drives to stay under its own weight.",
+  hdg: "Only P: heading error × P is the turn rate, limited by ATC_STR_RAT_MAX and ATC_STR_ACC_MAX. The turn rate loop does the rest.",
+  pos: "The controller works on the distance to a target that moves along the path. Telemetry has only the part across the line, so that is the error shown here.",
+  vel: "This loop's numbers come only when GCS_PID_MASK has bits 64 and 128. They are in the log as PIDN and PIDE.",
+};
+
 export function Loop({
   sel,
   axis,
@@ -556,15 +622,14 @@ export function Loop({
   );
   const s = { ...getLatest(), params };
   const plane = vehicle === "plane";
-  const nodes = plane ? PLANE_NODES : COPTER_NODES;
-  const node =
-    nodes.find((n) => n.id === sel) ?? nodes.find((n) => n.id === (plane ? "rll_rate" : "atc_rat")) ?? nodes[0];
+  const rover = vehicle === "rover";
+  const nodes = vehicleNodes(vehicle);
+  const node = nodes.find((n) => n.id === sel) ?? nodes.find((n) => n.id === DEFAULT_NODE[vehicle]) ?? nodes[0];
   // The PID sets write roll and pitch rate and angle, so they sit on those two loops only.
-  const presetsHere = !plane && (node.id === "atc_rat" || node.id === "atc_ang") && (axis === "roll" || axis === "pitch");
+  const presetsHere = vehicle === "copter" && (node.id === "atc_rat" || node.id === "atc_ang") && (axis === "roll" || axis === "pitch");
   const terms = pidTerms(node);
   const w = wiresOf(node, s, axis);
-  const err =
-    w.ref != null && w.act != null && !Number.isNaN(w.ref) && !Number.isNaN(w.act) ? w.ref - w.act : null;
+  const err = errorOf(w);
   const regulator = terms.length > 0;
   const extras = node.extras ?? [];
   const paused = isPaused();
@@ -575,7 +640,14 @@ export function Loop({
   const smax = extraOf(node, "SMAX", s, axis);
   const ff = extraOf(node, "FF", s, axis);
   const ffLead = node.gains.some((g) => g.label === "FF");
-  const showFf = !!ff && (extend || ffLead);
+  // A rover's speed loop starts from the base throttle, and ATC_SPEED_FF adds to it.
+  const base = node.id === "speed";
+  const showFf = !!ff && (extend || ffLead || base);
+  const cruise = { thr: paramOf(s, "CRUISE_THROTTLE"), spd: paramOf(s, "CRUISE_SPEED") };
+  const ffText = base
+    ? `${t("base throttle")} · r  ${cruise.thr == null || !cruise.spd ? "—" : t("{v}% per m/s", { v: fmt(cruise.thr / cruise.spd, 0) })}`
+    : `FF · r  ${ff?.text ?? ""}`;
+  const ffOn = base ? !!cruise.thr && !!cruise.spd : !!ff?.v && ff.v > 0;
   const notch = notchOf(s);
   const glpf = paramOf(s, "INS_GYRO_FILTER");
   const L = extend ? EXT : BASE;
@@ -584,19 +656,26 @@ export function Loop({
   const ffFrom = extend && fltt ? L.fltt + CHIP / 2 : L.want.x + L.want.w / 2;
   const idle = link.ok && !link.closed.split(",").includes(node.id);
   const scale = paramOf(s, "SCALING_SPEED");
-  const cap = plane
+  const filterCap = t("Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.");
+  const cap = rover
+    ? extend && node.id === "str_rate"
+      ? filterCap
+      : ROVER_CAP[node.id]
+        ? t(ROVER_CAP[node.id])
+        : null
+    : plane
     ? extend
-      ? t("Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.")
+      ? filterCap
       : t("FF is the lead into the servo. P/I/D trim the error. Same FF at two speeds is a different plant because authority grows with airspeed² around SCALING_SPEED.")
     : extend
       ? extras.length
-        ? t("Filters are the violet blocks: FLTT smooths the target, FLTE the error, FLTD the D term. On the return the gyro goes through the notch, then the low-pass, before the PID sees it. Pick a filter: what it passes, what it cuts, and the delay it adds.")
+        ? filterCap
         : t("This stage is P only. Harmonic notch is still on the IMU return.")
       : t("This is a simplification of AC_PID / AC_P. Firmware also has target and D filters (FLTT / FLTE / FLTD), integrator ceiling IMAX and slew limits (SMAX). On the wing, FF · r is added.");
 
   const hit = (id: string) => schemeHit(id, pick, setPick);
   // Rate loops read the gyro; angle and position loops read the EKF's estimate.
-  const ekfFed = node.id === "atc_ang" || node.id === "rll_ang" || node.id === "ptch_ang" || node.id.startsWith("psc_");
+  const ekfFed = node.id === "atc_ang" || node.id === "rll_ang" || node.id === "ptch_ang" || node.id.startsWith("psc_") || (rover && node.id !== "str_rate");
   const extraGain = (label: string) => extras.find((x) => x.label === label);
   const knobGains = (() => {
     if (pick === "I") return extraGain("IMAX") ? [extraGain("IMAX")!] : [];
@@ -618,7 +697,7 @@ export function Loop({
 
   // The picked filter, computed from the live parameters (FilterView). AC_PID filters run at the loop
   // rate; the gyro filters at the gyro rate (shown at 1 kHz, the response below 300 Hz barely moves).
-  const loopHz = paramOf(s, "SCHED_LOOP_RATE") ?? 400;
+  const loopHz = paramOf(s, "SCHED_LOOP_RATE") ?? (rover ? 50 : 400);
   const pidFilter = (x: ReturnType<typeof extraOf>, title: string): { spec: FilterSpec; title: string } | null =>
     x ? { spec: { kind: "lpf1", hz: x.v ?? NaN, fs: loopHz }, title: `${title} · ${x.key}` } : null;
   const filterPick: { spec: FilterSpec; title: string } | null =
@@ -804,11 +883,7 @@ export function Loop({
             sub="e = r − y"
             value={`${fmt(err, w.digits)} ${w.unit}`}
             liveText={(n) => `${fmt(n, w.digits)} ${w.unit}`}
-            pick={(p) => {
-              const ww = wiresOf(node, p, axis);
-              if (ww.ref == null || ww.act == null || Number.isNaN(ww.ref) || Number.isNaN(ww.act)) return null;
-              return ww.ref - ww.act;
-            }}
+            pick={(p) => errorOf(wiresOf(node, p, axis))}
             mark="struct"
             {...hit("err")}
           />
@@ -878,7 +953,7 @@ export function Loop({
             node={node}
             axis={axis}
             label="P+I+D"
-            extra={showFf ? "+FF" : null}
+            extra={showFf ? (base ? `+${t("base")}` : "+FF") : null}
             mark={extras.length ? "later" : "struct"}
             {...hit("sum")}
           />
@@ -891,7 +966,7 @@ export function Loop({
                 stroke={COL.hot}
                 strokeWidth="1.3"
                 strokeDasharray="5 4"
-                opacity={ff.v && ff.v > 0 ? 0.9 : 0.38}
+                opacity={ffOn ? 0.9 : 0.38}
                 markerEnd="url(#loopArrX)"
               />
               <g {...loopBoxHit(hit("ff").onPick)}>
@@ -904,7 +979,7 @@ export function Loop({
                   opacity={pick === "ff" ? 1 : 0.85}
                   fontWeight={pick === "ff" ? 700 : 400}
                 >
-                  FF · r  {ff.text}
+                  {ffText}
                 </text>
               </g>
             </>
@@ -927,7 +1002,9 @@ export function Loop({
                 ? s.aspd != null && scale != null
                   ? `V ${s.aspd.toFixed(0)} / SS ${scale.toFixed(0)}`
                   : t("plant · servo / air")
-                : t("plant · motors / body")
+                : rover
+                  ? t("plant · wheels / ground")
+                  : t("plant · motors / body")
             }
             value={w.outName}
             mark="struct"
@@ -1016,7 +1093,7 @@ export function Loop({
           picked={pick}
         />
       )}
-      <p className="loop-cap">{cap}</p>
+      {cap ? <p className="loop-cap">{cap}</p> : null}
       </div>
       ) : null}
     </div>

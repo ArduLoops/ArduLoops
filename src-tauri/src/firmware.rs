@@ -43,7 +43,7 @@ pub fn tools() -> Vec<Value> {
             ),
             "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
                 "action":{"type":"string","enum":["list","detail"]},
-                "query":{"type":"string"},"mcu":{"type":"string"},"sensor":{"type":"string"},"vehicle":{"type":"string","enum":["copter","plane"]},
+                "query":{"type":"string"},"mcu":{"type":"string"},"sensor":{"type":"string"},"vehicle":{"type":"string","enum":["copter","plane","rover"]},
                 "min_uarts":{"type":"integer"},"min_outputs":{"type":"integer"},"limit":{"type":"integer"},"offset":{"type":"integer"},
                 "board":{"type":"string"},"version":{"type":"string"}}}}),
         json!({"name":"ardupilot_board_migration",
@@ -55,7 +55,7 @@ pub fn tools() -> Vec<Value> {
             "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
                 "action":{"type":"string","enum":["devices","read","import","compare","settings","hwdef_draft"]},
                 "port":{"type":"string"},"text":{"type":"string"},"read_id":{"type":"string"},"board":{"type":"string"},"version":{"type":"string"},
-                "vehicle":{"type":"string","enum":["copter","plane"]},"cells":{"type":"integer"},"prop_in":{"type":"number"},"limit":{"type":"integer"}}}}),
+                "vehicle":{"type":"string","enum":["copter","plane","rover"]},"cells":{"type":"integer"},"prop_in":{"type":"number"},"limit":{"type":"integer"}}}}),
         json!({"name":"ardupilot_firmware_flash",
             "description":concat!(
                 "ports lists USB devices. ",
@@ -70,7 +70,7 @@ pub fn tools() -> Vec<Value> {
             ),
             "inputSchema":{"type":"object","required":["action"],"additionalProperties":false,"properties":{
                 "action":{"type":"string","enum":["ports","prepare","prepare_dfu","start_bootloader","status"]},
-                "read_id":{"type":"string"},"board":{"type":"string"},"vehicle":{"type":"string","enum":["copter","plane"]},"version":{"type":"string"},
+                "read_id":{"type":"string"},"board":{"type":"string"},"vehicle":{"type":"string","enum":["copter","plane","rover"]},"version":{"type":"string"},
                 "image_path":{"type":"string"},"restore_plan_id":{"type":"string"},
                 "artifact_id":{"type":"string"},"port":{"type":"string"},"plan_id":{"type":"string"},
                 "confirmation":{"type":"string"}}}}),

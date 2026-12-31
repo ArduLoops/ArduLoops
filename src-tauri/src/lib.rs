@@ -17,10 +17,12 @@ mod firmware_native;
 mod http;
 mod link;
 mod mission_catalog;
+mod outline;
 mod mcp;
 mod migrate;
 mod ports;
 mod frames;
+mod param_groups;
 mod research;
 mod source_archive;
 #[cfg(not(target_os = "android"))]

@@ -525,23 +525,18 @@ fn publish_fft(mut scan: GyroScan) -> Value {
         "axes": primary["axes"],
         "post": post,
         "instances": views.iter().map(public_capture).collect::<Vec<_>>(),
-        "note": concat!(
-            "source says what the spectrum rests on: gyro batches or the raw GYR stream, and which captures (before, after the filters) the log holds. ",
-            "peak_hz, harmonics, peaks, spectrum, and the spectrogram describe the first capture: the pre-filter one when the log has it. ",
-            "post is the filtered capture with the same fields: its peak_hz is the loudest line that remains, not the raw motor line. ",
-            "harmonics.db is how far a line sits below that capture's own peak. ",
-            "It is not how many dB a filter removed. ",
-            "attenuation_db and harmonic_attenuation_db are how much quieter the filtered capture is. ",
-            "width_3db_hz is the width of that capture's line. ",
-            "A post peak above the raw peak is leftover energy above the raw line. ",
-            "Null post means one gyro capture. ",
-            "spectrogram.columns is the peak of each batch through the file: t_s, hz, and db against the loudest batch, plus throttle, rpm, or notch_hz when the log has them. ",
-            "hz_min, hz_median, and hz_max use the batches within 15 dB of that loudest peak and are not paired with a throttle. ",
-            "tracking uses those loud batches that have a throttle: lowest_hz, highest_hz, at_min_throttle, and at_max_throttle are four batches, and throttle_hz_r is their correlation. ",
-            "lines are the loud frequencies across batches, not only the single peak. ",
-            "follows_throttle true means that line's frequency moved with throttle. ",
-            "false means it stayed put. ",
-            "null means the batches had no throttle.",
+        "note": note!(
+            "`source`: what the spectrum rests on: gyro batches or the raw GYR stream, and which captures (before, after the filters) the log holds.",
+            "`peak_hz`: with harmonics, peaks, spectrum, and the spectrogram, it describes the first capture: the pre-filter one when the log has it.",
+            "`post`: the filtered capture with the same fields: its peak_hz is the loudest line that remains, not the raw motor line. A post peak above the raw peak is leftover energy above the raw line.",
+            "`post` null: the log holds one gyro capture.",
+            "`harmonics`: db is how far a line sits below that capture's own peak. It is not how many dB a filter removed.",
+            "`attenuation_db`, `harmonic_attenuation_db`: how much quieter the filtered capture is.",
+            "`width_3db_hz`: the width of that capture's line.",
+            "`columns`: the peak of each batch through the file: t_s, hz, and db against the loudest batch, plus throttle, rpm, or notch_hz when the log has them.",
+            "`hz_median`: with hz_min and hz_max, of the batches within 15 dB of that loudest peak, not paired with a throttle.",
+            "`tracking`: uses those loud batches that have a throttle: lowest_hz, highest_hz, at_min_throttle, and at_max_throttle are four batches, and throttle_hz_r is their correlation.",
+            "`lines`: the loud frequencies across batches, not only the single peak. follows_throttle true means that line's frequency moved with throttle, false that it stayed put, null that the batches had no throttle.",
         ),
     })
 }
@@ -602,6 +597,34 @@ fn envelope_at(view: &Value, hz: f64) -> Option<f64> {
     bins.get(bin)?.as_f64()
 }
 
+/// The line at a k-th of the bin `loud`: within 12 dB of it, or a clear line down to 30 dB below it. A clear line stands
+/// 10 dB above the middle of the spectrum around it and 3 dB above everything there; a slope of the noise has no such
+/// peak, and is not a line however loud it is.
+fn line_under(envelope: &[f64], loud: usize, k: usize, min_bin: usize) -> Option<usize> {
+    let at = loud as f64 / k as f64;
+    // The two lines of a flight with a changing throttle are not at an exact ratio, because the louder throttle weighs
+    // more in the harmonic: up to 13 % off at a half. A third has other lines close to it, so it is held to one bin.
+    let half = if k == 2 { (at * 0.13).round().max(2.0) } else { 1.0 };
+    let from = ((at - half).round() as usize).max(min_bin).max(1);
+    let to = ((at + half).round() as usize).min(envelope.len().saturating_sub(2));
+    // A peak of its own: the largest value of a slope is at the edge of the search, and is no line.
+    let i = (from..=to)
+        .filter(|i| envelope[*i] >= envelope[i - 1] && envelope[*i] >= envelope[i + 1])
+        .max_by(|&a, &b| envelope[a].partial_cmp(&envelope[b]).unwrap_or(std::cmp::Ordering::Equal))?;
+    let level = |db: f64| envelope[loud] * 10f64.powf(db / 20.0);
+    let skirt = (at * 0.08).max(3.0);
+    let mut around: Vec<f64> = ((at * 0.7) as usize..=(at * 1.4) as usize)
+        .filter(|j| (*j as f64 - i as f64).abs() > skirt)
+        .filter_map(|j| envelope.get(j).copied())
+        .collect();
+    around.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let clear = match (around.get(around.len() / 2), around.last()) {
+        (Some(middle), Some(top)) => envelope[i] >= middle * 10f64.powf(10.0 / 20.0) && envelope[i] >= top * 10f64.powf(3.0 / 20.0),
+        _ => false,
+    };
+    (envelope[i] >= level(-30.0) && clear || k == 2 && envelope[i] >= level(-12.0)).then_some(i)
+}
+
 fn gyro_group_view(group: &GyroGroup) -> Value {
     let bins = group.fft_n / 2;
     let mut envelope = vec![0.0f64; bins];
@@ -619,24 +642,17 @@ fn gyro_group_view(group: &GyroGroup) -> Value {
             fund_i = i;
         }
     }
-    // The loudest line can be a harmonic: a quad's second harmonic is often as loud as the motor line
-    // or louder. A line at a third or half of it, no more than 12 dB lower, is the motor line; taken
-    // as the fundamental, the louder harmonic moved the notch off the motor line.
+    // The loudest line can be a harmonic: a two-blade propeller passes twice per turn, and on a large copter that
+    // second harmonic can be 25 dB above the line of the turn itself. A line at half of it (at a third with three
+    // blades) is the motor line; with the harmonic taken for it, the notch stood on the harmonic and left the motor
+    // line in the control band.
     let bin_hz = group.rate / group.fft_n as f64;
-    for k in [3.0, 2.0] {
-        let hz = bin_hz * fund_i as f64 / k;
+    for k in [2usize, 3] {
+        let hz = bin_hz * fund_i as f64 / k as f64;
         if hz < 30.0 {
             continue;
         }
-        let centre = (hz / bin_hz).round() as usize;
-        let half = ((hz * 0.04 / bin_hz).round() as usize).max(2);
-        let from = centre.saturating_sub(half).max(min_bin);
-        let to = (centre + half).min(bins.saturating_sub(1));
-        if from > to {
-            continue;
-        }
-        let i = (from..=to).max_by(|&a, &b| envelope[a].partial_cmp(&envelope[b]).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(centre);
-        if envelope[i] >= fund * 10f64.powf(-12.0 / 20.0) {
+        if let Some(i) = line_under(&envelope, fund_i, k, min_bin) {
             fund_i = i;
             fund = envelope[i];
             break;
@@ -1092,11 +1108,9 @@ fn spectrum_chart(group: &GyroGroup, post: Option<&GyroGroup>, parms: &BTreeMap<
     if lines.is_empty() {
         return None;
     }
-    let mut note = String::from(concat!(
-        "The chart is drawn under the reply. ",
-        "x is frequency in Hz across the FFT bins. ",
-        "X, Y, and Z are the amplitude on each gyro axis in dB, 20·log10 of the logged gyro units, averaged over every batch with a Hann window as WebTools FilterReview does. They are absolute, not against a peak; below 20 Hz is the aircraft's own motion. ",
-        "The samples themselves are not in this text. ",
+    let mut note = String::from(note!(
+        "The chart is drawn under the reply. The samples themselves are not in this text.",
+        "x is frequency in Hz across the FFT bins. X, Y, and Z are the amplitude on each gyro axis in dB, 20·log10 of the logged gyro units, averaged over every batch with a Hann window as WebTools FilterReview does. They are absolute, not against a peak; below 20 Hz is the aircraft's own motion.",
     ));
     if let Some(post) = post {
         let mut filtered = false;
@@ -1106,7 +1120,7 @@ fn spectrum_chart(group: &GyroGroup, post: Option<&GyroGroup>, parms: &BTreeMap<
             filtered = true;
         }
         if filtered {
-            note.push_str("The faint dashed lines, named pre-filter, are the raw capture; the solid lines, named post-filter, are that scale on the filtered capture, what reaches the controller. ");
+            note.push_str("The faint dashed lines, named pre-filter, are the raw capture; the solid lines, named post-filter, are that scale on the filtered capture, what reaches the controller.\n");
         }
     }
     let mut filter_line = None;
@@ -1162,18 +1176,14 @@ fn spectrum_chart(group: &GyroGroup, post: Option<&GyroGroup>, parms: &BTreeMap<
 
 fn spectrogram_chart(group: &GyroGroup, notch: &[(u64, f64)], title: &str) -> Option<(String, Value, String)> {
     let (x, y, z, top) = heat_matrix(group)?;
-    let mut note = String::from(concat!(
-        "The chart is drawn under the reply. ",
-        "x is seconds from the first batch. ",
-        "y is frequency in Hz. ",
-        "Color is the amplitude in dB, 20·log10 of the logged gyro units, as WebTools FilterReview draws it. ",
-        "The color scale runs 50 dB down from the loudest cell from 20 Hz up; below 20 Hz is the aircraft's own motion. ",
-        "The samples themselves are not in this text. ",
+    let mut note = String::from(note!(
+        "The chart is drawn under the reply. The samples themselves are not in this text.",
+        "x is seconds from the first batch, y is frequency in Hz. Color is the amplitude in dB, 20·log10 of the logged gyro units, as WebTools FilterReview draws it. The color scale runs 50 dB down from the loudest cell from 20 Hz up; below 20 Hz is the aircraft's own motion.",
     ));
     let mut axes = Vec::new();
     if let Some((nx, ny)) = notch_line(group, notch) {
         axes.push(json!({ "label": "Hz", "lines": [{ "name": "notch", "x": nx, "y": ny }] }));
-        note.push_str("notch is the notch frequency the log recorded. ");
+        note.push_str("notch is the notch frequency the log recorded.\n");
     }
     let title = if title.is_empty() { "spectrogram".to_string() } else { title.to_string() };
     Some((title.clone(), json!({

@@ -9,6 +9,7 @@ import { downloadParamBackup } from "../mav/paramBackup";
 import { parseParamFile } from "../mav/paramFile";
 import { getLinkBits, getParamsSnapshot, getSnapshot, paramsComplete, subscribe } from "../mav/store";
 import { toggleParamStar, useParamStars } from "../lib/paramStars";
+import { vehicleOf } from "../lib/vehicle";
 
 type ParamDoc = { human?: string; doc?: string; min?: string; max?: string; range?: string; units?: string };
 
@@ -31,12 +32,12 @@ const CATEGORIES: { id: Category; label: string }[] = [
 function categoryOf(name: string): Category {
   if (/^(?:ARMING|FS|FAILSAFE|FENCE|BRD_SAFETY|LAND|CRASH)(?:_|$|\d)/.test(name)) return "safety";
   if (/^(?:SYSID|BRD|SERIAL|LOG|SCHED|CAN|STAT|FORMAT|GCS|MAV|AUTH|FRAME)(?:_|$|\d)/.test(name)) return "system";
-  if (/^(?:ATC|PSC|LOIT|WPNAV|PILOT|MOT|ACRO|ANGLE|THR|FLTD|FHLD|AUTOTUNE)(?:_|$|\d)/.test(name)) return "flight";
-  if (/^(?:WP|RTL|AVOID|OA|MIS|RALLY|TERRAIN|CIRCLE|GUID)(?:_|$|\d)/.test(name)) return "navigation";
-  if (/^(?:INS|EK[23]|AHRS|COMPASS|BARO|GPS|FLOW|OPTICALFLOW|RNGFND|RANGEFINDER|VISO|ARSPD)(?:_|$|\d)/.test(name)) return "sensors";
-  if (/^(?:RC|RSSI|FLTMODE|MODE|BTN|JSTICK)(?:_|$|\d)/.test(name)) return "radio";
+  if (/^(?:ATC|PSC|LOIT|WPNAV|PILOT|MOT|ACRO|ANGLE|THR|FLTD|FHLD|AUTOTUNE|CRUISE|TURN|SPEED|BAL|SAIL|MANUAL|STICK|SIMPLE|TRQ)(?:_|$|\d)/.test(name)) return "flight";
+  if (/^(?:WP|RTL|SRTL|AVOID|OA|MIS|RALLY|TERRAIN|CIRCLE|CIRC|GUID|FOLL|DOCK)(?:_|$|\d)/.test(name)) return "navigation";
+  if (/^(?:INS|EK[23]|AHRS|COMPASS|BARO|GPS|FLOW|OPTICALFLOW|RNGFND|RANGEFINDER|VISO|ARSPD|WENC|WNDVN)(?:_|$|\d)/.test(name)) return "sensors";
+  if (/^(?:RC|RSSI|FLTMODE|MODE|INITIAL_MODE|BTN|JSTICK)(?:_|$|\d)/.test(name)) return "radio";
   if (/^(?:BATT|BCL|FUEL|ESC|MOT_BAT)(?:_|$|\d)/.test(name)) return "power";
-  if (/^(?:SERVO|RELAY|CAM|MOUNT|GRIP|LED|NTF|OSD|VTX|RUNCAM)(?:_|$|\d)/.test(name)) return "outputs";
+  if (/^(?:SERVO|RELAY|CAM|MOUNT|GRIP|WRC|LED|NTF|OSD|VTX|RUNCAM)(?:_|$|\d)/.test(name)) return "outputs";
   return "other";
 }
 
@@ -96,7 +97,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
   }, [focus, link.ok]);
 
   useEffect(() => {
-    const vehicle = link.frame === "plane" ? "plane" : "copter";
+    const vehicle = vehicleOf(link.frame);
     const controller = new AbortController();
     void fetch(`${APP_HTTP}/param-meta?vehicle=${vehicle}`, { signal: controller.signal })
       .then((response) => response.ok ? response.json() : null)
@@ -233,7 +234,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
         headers: { "content-type": "text/plain; charset=utf-8" },
         body: text,
       });
-      const body = await response.json().catch(() => ({} as { error?: string; wrote?: number; unchanged?: number; missing?: number; failed?: number; refused?: number }));
+      const body = await response.json().catch(() => ({} as { error?: string; wrote?: number; unchanged?: number; missing?: number; after_reboot?: number; failed?: number; refused?: number }));
       if (!response.ok) {
         const message = body.error || tr("Could not restore parameters");
         setJob(tr(message));
@@ -247,8 +248,10 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
         failed: body.failed ?? 0,
         refused: body.refused ?? 0,
       });
-      setJob(summary);
-      addLog(summary, "cmd");
+      const later = body.after_reboot ?? 0;
+      const said = later > 0 ? `${summary} ${tr("{count} more appear after a reboot: reboot the vehicle, then restore this file again.", { count: later })}` : summary;
+      setJob(said);
+      addLog(said, "cmd");
     } catch {
       setJob(tr("network unavailable"));
     } finally {
@@ -358,7 +361,7 @@ export const ParameterLibrary = memo(function ParameterLibrary({ focus }: { focu
         {focus ? null : <nav className="side-nav" aria-label={tr("Parameter categories")}>
           {CATEGORIES.map((item) => (
             <button key={item.id} type="button" className={category === item.id ? "on" : undefined} onClick={() => setCategory(item.id)}>
-              <span>{tr(item.label)}</span><small>{counts[item.id]}</small>
+              <span>{tr(item.id === "flight" && vehicleOf(link.frame) === "rover" ? "Drive control" : item.label)}</span><small>{counts[item.id]}</small>
             </button>
           ))}
         </nav>}

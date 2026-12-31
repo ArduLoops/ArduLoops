@@ -9,6 +9,9 @@ import { noteUi, send } from "../mav/cmd";
 import { getLatest, getSetupSnapshot, subscribe } from "../mav/store";
 import { motorFrame } from "../lib/motorFrames";
 import { classifyLayout } from "../lib/planeAirframe";
+import { isOmni, roverClass, roverDrive } from "../lib/roverDrive";
+import { throttlePwm } from "../rover/drive";
+import type { Vehicle } from "../lib/vehicle";
 import type { CraftShape } from "./craft3d";
 import { frameLive, usePicked } from "../mav/view";
 import type { Sample } from "../mav/types";
@@ -88,7 +91,7 @@ function linkSnap(s: Sample): LinkSnap {
     att: s.att_hz > 0,
     attHz: s.att_hz,
     frame: s.frame,
-    grounded: s.alt != null && !Number.isNaN(s.alt) && s.alt < 2,
+    grounded: s.frame !== "rover" && s.alt != null && !Number.isNaN(s.alt) && s.alt < 2,
     texts: s.texts || [],
     gainP: s.gain_p,
   };
@@ -117,7 +120,7 @@ function SignalLog({
   holdUntil,
   shownGain,
 }: {
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   holdUntil: { current: number };
   shownGain: { current: string };
 }) {
@@ -168,7 +171,7 @@ function SignalLog({
       addLog(snap.att ? "ATT " + snap.attHz + " Hz" : "ATT 0 Hz", snap.att ? "ok" : "bad");
     }
     prev.current.att = snap.att;
-    if (prev.current.grounded !== null && prev.current.grounded !== snap.grounded) {
+    if (prev.current.grounded !== null && prev.current.grounded !== snap.grounded && vehicle !== "rover" && snap.frame !== "rover") {
       addLog(
         snap.grounded
           ? vehicle === "plane" || snap.frame === "plane"
@@ -233,8 +236,13 @@ function homeDistance(s: { lat?: number | null; lon?: number | null; home_lat?: 
   return Math.round(Math.hypot(x, y) * r);
 }
 
-/** The frame (copter) or surface layout (plane) the 3D view draws, from the parameters on the link. */
-function craftShape(vehicle: "copter" | "plane", params: Record<string, number>): CraftShape | null {
+/** The frame (copter), surface layout (plane) or drive (rover) the 3D view draws, from the parameters on the link. */
+function craftShape(vehicle: Vehicle, params: Record<string, number>): CraftShape | null {
+  if (vehicle === "rover") {
+    const cls = roverClass(params) ?? "rover";
+    const drive = roverDrive(params);
+    return { key: `${cls}/${drive}`, rover: { cls, drive } };
+  }
   if (vehicle === "plane") {
     const layout = classifyLayout(params);
     return layout && layout !== "other" ? { key: layout, layout } : null;
@@ -255,22 +263,31 @@ function CraftLive({
   onCam,
 }: {
   axis: Axis;
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   onCam?: (cam: "rear" | "side" | "top") => void;
 }) {
   const t = useT();
   const params = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot).params || {};
-  const shapeKey = vehicle === "plane" ? `plane:${classifyLayout(params)}` : `copter:${params.FRAME_CLASS}/${params.FRAME_TYPE}`;
+  const rover = vehicle === "rover";
+  const shapeKey = rover
+    ? `rover:${roverClass(params)}/${roverDrive(params)}`
+    : vehicle === "plane"
+      ? `plane:${classifyLayout(params)}`
+      : `copter:${params.FRAME_CLASS}/${params.FRAME_TYPE}`;
   const shape = useMemo(() => craftShape(vehicle, params), [shapeKey]);
   const pose = usePicked(
     (s) => ({
       roll: s.roll || 0,
       pitch: s.pitch || 0,
       yaw: s.yaw || 0,
-      tarRoll: s.tar == null ? s.cmd || 0 : s.tar,
-      tarPitch: s.pitch_tar == null ? s.pitch_cmd || 0 : s.pitch_tar,
-      tarYaw: s.yaw_tar == null ? s.yaw || 0 : s.yaw_tar,
-      grounded: s.alt != null && !Number.isNaN(s.alt) && s.alt < 2,
+      // A rover has no roll or yaw target; a balance bot has a pitch one, and the autopilot modes a heading to steer to.
+      tarRoll: rover ? s.roll || 0 : s.tar == null ? s.cmd || 0 : s.tar,
+      tarPitch: rover ? (s.pitch_des ?? s.pitch ?? 0) : s.pitch_tar == null ? s.pitch_cmd || 0 : s.pitch_tar,
+      tarYaw: rover ? (s.nav_hdg ?? s.yaw ?? 0) : s.yaw_tar == null ? s.yaw || 0 : s.yaw_tar,
+      steer: rover ? Math.round((s.cmd || 0) * 0.3) : 0,
+      speed: rover ? (s.gspd ?? null) : null,
+      reversing: rover && (s.thr_out ?? 0) < 0,
+      grounded: !rover && s.alt != null && !Number.isNaN(s.alt) && s.alt < 2,
       alt: s.alt ?? null,
       climb: s.climb || 0,
       status: s.texts?.[0] ?? "",
@@ -295,6 +312,9 @@ function CraftLive({
       a.tarRoll === b.tarRoll &&
       a.tarPitch === b.tarPitch &&
       a.tarYaw === b.tarYaw &&
+      a.steer === b.steer &&
+      a.speed === b.speed &&
+      a.reversing === b.reversing &&
       a.grounded === b.grounded &&
       a.alt === b.alt &&
       a.climb === b.climb &&
@@ -306,7 +326,12 @@ function CraftLive({
   );
   let altLabel: ReactNode = t("AGL height");
   let altClass = "";
-  if (pose.grounded) {
+  if (rover) {
+    const moving = (pose.speed ?? 0) >= 0.1;
+    altLabel = pose.speed == null ? t("Speed") : !moving ? t("Standing") : pose.reversing ? t("Reversing") : t("Driving");
+    // A reverse keeps its word: the number has no sign.
+    altClass = moving && pose.reversing ? "dn" : "";
+  } else if (pose.grounded) {
     altLabel = pose.climb > 0.15 ? t("takeoff ↑ {v} m/s", { v: pose.climb.toFixed(1) }) : t("Sitting");
     altClass = "gnd";
   } else if (pose.alt != null && !Number.isNaN(pose.alt)) {
@@ -335,8 +360,10 @@ function CraftLive({
       tarRoll={pose.tarRoll}
       tarPitch={pose.tarPitch}
       tarYaw={pose.tarYaw}
+      steer={pose.steer}
       grounded={pose.grounded}
-      alt={pose.alt}
+      alt={rover ? pose.speed : pose.alt}
+      unit={rover ? "m/s" : "m"}
       altLabel={altLabel}
       altClass={altClass}
       axis={axis}
@@ -359,7 +386,7 @@ function FlightBar({
   onDisarm,
 }: {
   modes: string[];
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   onDisarm: () => void;
 }) {
   const t = useT();
@@ -388,7 +415,7 @@ function FlightBar({
   return (
     <div className="flight">
       <select
-        title={t("Flight mode")}
+        title={t(vehicle === "rover" ? "Driving mode" : "Flight mode")}
         aria-label={t("Mode")}
         disabled={!face.ok}
         onPointerDown={refresh}
@@ -458,11 +485,14 @@ export function Aside({
   log: LogRow[];
   axis: Axis;
   modes?: string[];
-  vehicle?: "copter" | "plane";
+  vehicle?: Vehicle;
 }) {
   const t = useT();
   const alive = usePicked((s) => s.ok);
   const [planeCam, setPlaneCam] = useState<"rear" | "side" | "top">("rear");
+  const rover = vehicle === "rover";
+  // One stick drives a rover; one that can also move sideways has a second for it.
+  const sideways = usePicked((s) => vehicle === "rover" && isOmni(roverDrive(s.params)));
   const stickTimer = useRef(0);
   const rc = useRef({ roll: 1500, pitch: 1500, yaw: 1500, thr: 1500 });
   const leftN = useRef({ x: 0, y: 0 });
@@ -487,7 +517,11 @@ export function Aside({
 
   function pushStick(immediate: boolean) {
     if (!frameLive(vehicle, getLatest())) return;
-    const fire = () => send({ op: "stick", ...rc.current });
+    const fire = () => {
+      // A rover's throttle is centred on its channel's trim: ahead above the middle, backwards below, and letting go stops it.
+      if (rover) rc.current.thr = throttlePwm(getLatest().params ?? {}, rightN.current.y);
+      send({ op: "stick", ...rc.current });
+    };
     if (immediate) {
       window.clearTimeout(stickTimer.current);
       stickTimer.current = 0;
@@ -559,10 +593,10 @@ export function Aside({
       };
     }
     const u1 = bind(stickL.current, (nx, ny) => {
-      leftN.current = { x: nx, y: ny };
+      leftN.current = { x: nx, y: rover ? 0 : ny };
       rc.current.yaw = pwmFromNorm(nx);
-      rc.current.thr = pwmFromNorm(ny);
-      setKnob(knobL.current, nx, ny);
+      if (!rover) rc.current.thr = pwmFromNorm(ny);
+      setKnob(knobL.current, nx, leftN.current.y);
       pushStick(false);
     }, () => {
       leftN.current.x = 0;
@@ -573,7 +607,7 @@ export function Aside({
     const u2 = bind(stickR.current, (nx, ny) => {
       rightN.current = { x: nx, y: ny };
       rc.current.roll = pwmFromNorm(nx);
-      rc.current.pitch = pwmFromNorm(-ny);
+      if (!rover) rc.current.pitch = pwmFromNorm(-ny);
       setKnob(knobR.current, nx, ny);
       pushStick(false);
     }, () => {
@@ -587,7 +621,7 @@ export function Aside({
       u1();
       u2();
     };
-  }, [vehicle]);
+  }, [vehicle, sideways]);
 
 
   const stickAxis = vehicle === "plane" ? camStickAxis(planeCam) : axis;
@@ -612,6 +646,26 @@ export function Aside({
       </button>
       <div className="controls" hidden={!controlsOpen}>
       <FlightBar modes={modes} vehicle={vehicle} onDisarm={resetSticks} />
+      {rover ? (
+        <div className={`sticks drive${sideways ? "" : " one"} axis-${stickAxis}`} aria-label={t("Virtual driving stick")}>
+          {sideways ? (
+            <div className="stick thr" ref={stickL} role="button" tabIndex={0} title={t("Left stick: sideways")}>
+              <div className="cross" />
+              <span className="tag w">{t("Left")}</span>
+              <span className="tag e">{t("Right")}</span>
+              <div className="knob" ref={knobL} />
+            </div>
+          ) : null}
+          <div className="stick" ref={stickR} role="button" tabIndex={0} title={t("Up drives ahead, down backwards, left and right steer. Let go to stop.")}>
+            <div className="cross" />
+            <span className="tag n">{t("Ahead")}</span>
+            <span className="tag s">{t("Backwards")}</span>
+            <span className="tag w">{t("Left")}</span>
+            <span className="tag e">{t("Right")}</span>
+            <div className="knob" ref={knobR} />
+          </div>
+        </div>
+      ) : (
       <div className={`sticks axis-${stickAxis}`} aria-label={t("Virtual Mode 2 sticks")}>
         <div className="stick thr" ref={stickL} role="button" tabIndex={0} title={stickAxis === "d" ? t("Left stick: throttle (up-down)") : stickAxis === "yaw" ? t("Left stick: yaw (left-right)") : t("Left stick: throttle and yaw")}>
           <div className="cross" />
@@ -630,6 +684,7 @@ export function Aside({
           <div className="knob" ref={knobR} />
         </div>
       </div>
+      )}
       </div>
       <div className="log-label">{t("Log")}</div>
       <div className="log" ref={logEl}>

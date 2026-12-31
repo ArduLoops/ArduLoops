@@ -5,7 +5,7 @@ import { getLatest, subscribe } from "../mav/store";
 import type { WizardClose } from "../wizards/close";
 import { currentMatrix, fitBoard, mean, namedMatrix, orientLabel, toEuler, vlen, type BoardFit, type V3 } from "./compass-orient";
 import { Icon } from "./MotorSetup";
-import { BoardTop, HoldRing, PoseArt, SensorWizard, TiltGauge } from "./SensorWizard";
+import { BoardTop, HoldRing, PoseArt, SensorWizard, TiltGauge, craftOf, type Craft } from "./SensorWizard";
 
 /** `ready` waits for Start, so the vehicle can be placed before anything is measured. */
 type Phase = "ready" | "level" | "nose" | "done";
@@ -37,6 +37,14 @@ function angle(a: V3, b: V3): number {
 const deg = (cos: number) => Math.round((Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI);
 
 /** Yaw of a named orientation, for the board drawn from above. */
+/** How each vehicle rests level. */
+const LEVEL_HOW: Record<Craft, string> = {
+  copter: "On its legs, on a flat surface. It is taken by itself after a second.",
+  plane: "On its wheels or belly, on a flat surface. It is taken by itself after a second.",
+  rover: "On its wheels, on a flat surface. It is taken by itself after a second.",
+  boat: "Level, as it floats. It is taken by itself after a second.",
+};
+
 function yawOf(id: number): number {
   const m = namedMatrix(id);
   return m ? toEuler(m).yaw : 0;
@@ -63,7 +71,7 @@ export function AccelOrient({ current, onClose, fromAssistant }: {
   const now = accelNow(sample.live_nums);
   const tilt = now && bag.current.level ? angle(now.acc, bag.current.level) : 0;
   const good = fit != null && fit.level >= GOOD && fit.nose >= GOOD;
-  const craft = sample.frame === "plane" ? "plane" : "copter";
+  const craft = craftOf(sample);
 
   function report(written: boolean): WizardClose {
     return {
@@ -161,7 +169,7 @@ export function AccelOrient({ current, onClose, fromAssistant }: {
   } else if (phase === "level") {
     body = (
       <>
-        <div className="mw-headline"><h3>{t("Set it level")}</h3><p>{t(craft === "plane" ? "On its wheels or belly, on a flat surface. It is taken by itself after a second." : "On its legs, on a flat surface. It is taken by itself after a second.")}</p></div>
+        <div className="mw-headline"><h3>{t("Set it level")}</h3><p>{t(LEVEL_HOW[craft])}</p></div>
         {!sample.ok ? <div className="mw-note warn">{Icon.warn()}<span>{t("Connect a vehicle first.")}</span></div> : (
           <div className={`mw-note ${now?.still ? "ok" : "warn"}`}><i className="sw-dot" /><span>{t(!now ? "No accelerometer frame yet." : now.still ? "Still. Hold it…" : "The vehicle is moving.")}</span></div>
         )}

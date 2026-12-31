@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::db::data_dir;
+use crate::outline::note;
 
 // Local log list, inspect, schema, query, and the compute entry.
 include!("catalog.rs");

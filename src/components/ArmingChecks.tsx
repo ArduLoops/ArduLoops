@@ -8,11 +8,12 @@ import { noteUi, writeParam } from "../mav/cmd";
 import { useStorePicked } from "../mav/view";
 import { Icon } from "./MotorSetup";
 import { type WizardClose } from "../wizards/close";
+import { vehicleOf, type Vehicle } from "../lib/vehicle";
 
 type Live = {
   ok: boolean;
   armed: boolean;
-  frame: "copter" | "plane";
+  frame: Vehicle;
   /** ARMING_SKIPCHK or ARMING_CHECK as read, "" before it arrives. */
   skip: string;
   fail: string[];
@@ -28,7 +29,7 @@ function useLive(): Live {
       return {
         ok: !!s.ok,
         armed: !!s.armed,
-        frame: s.frame === "plane" ? "plane" : "copter",
+        frame: vehicleOf(s.frame),
         skip: typeof p.ARMING_SKIPCHK === "number" ? `S${p.ARMING_SKIPCHK}` : typeof p.ARMING_CHECK === "number" ? `C${p.ARMING_CHECK}` : "",
         fail: fresh(s.prearm),
         wouldFail: fresh(s.prearm_skipped),

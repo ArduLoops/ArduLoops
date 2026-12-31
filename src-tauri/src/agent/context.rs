@@ -398,9 +398,13 @@ fn mission_view_body(view: &Value) -> Option<String> {
     let detail = view.get("detail")?;
     let num = |key: &str| detail.get(key).and_then(Value::as_f64);
     let legs: Vec<f64> = detail["legs_m"].as_array().map(|list| list.iter().take(40).filter_map(Value::as_f64).collect()).unwrap_or_default();
-    let finish = match detail["finish"].as_str() { Some("loiter") => "loiter", _ => "rtl" };
+    let finish = match detail["finish"].as_str() { Some("loiter") => "loiter", Some("none") => "none", _ => "rtl" };
     let nav = detail.get("nav").and_then(Value::as_object).map(|nav| {
-        let keep = ["NAVL1_PERIOD", "NAVL1_DAMPING", "WP_RADIUS", "AIRSPEED_CRUISE"];
+        let keep: &[&str] = if view["vehicle"] == "rover" {
+            &["WP_SPEED", "WP_RADIUS", "WP_PIVOT_ANGLE", "TURN_RADIUS", "ATC_TURN_MAX_G"]
+        } else {
+            &["NAVL1_PERIOD", "NAVL1_DAMPING", "WP_RADIUS", "AIRSPEED_CRUISE"]
+        };
         Value::Object(keep.iter().map(|k| (k.to_string(), nav.get(*k).and_then(Value::as_f64).map_or(Value::Null, |v| json!(v)))).collect())
     });
     Some(json!({
@@ -449,7 +453,12 @@ fn mission_view_for_model(value: &Value) -> String {
     if let Some(alt) = d["alt_m"].as_f64() {
         out.push_str(&format!(" at {} m above home", short_num(alt)));
     }
-    out.push_str(if d["finish"].as_str() == Some("loiter") { ", ending in a loiter at the last point." } else { ", ending with RTL." });
+    out.push_str(match d["finish"].as_str() {
+        Some("loiter") if value["vehicle"] == "rover" => ", ending with a stop at the last point.",
+        Some("loiter") => ", ending in a loiter at the last point.",
+        Some("none") => ", ending at its last item.",
+        _ => ", ending with RTL.",
+    });
     let legs: Vec<String> = d["legs_m"].as_array().map(|l| l.iter().filter_map(Value::as_f64).map(short_num).collect()).unwrap_or_default();
     if !legs.is_empty() {
         out.push_str(&format!(" Legs from home, in metres: {}; total {} m.", legs.join(", "), d["total_m"].as_f64().map(short_num).unwrap_or_default()));
@@ -554,7 +563,7 @@ fn for_context(role: &str, body: &str) -> String {
     };
     drop_long_notes(&mut value);
     drop_skill_texts(&mut value);
-    // A text result is replayed as text after the call line, not escaped inside JSON.
+    // A result is replayed as the text the model read, after the call line.
     if let (Some(name), Some(text)) = (value.get("name").and_then(Value::as_str), value.get("output").and_then(Value::as_str)) {
         let input = value.get("input").map(Value::to_string).unwrap_or_default();
         return format!("{name} {input}\n{text}");
@@ -562,7 +571,13 @@ fn for_context(role: &str, body: &str) -> String {
     if let Some(output) = value.get_mut("output") {
         scrub_chart(output);
     }
-    value.to_string()
+    match (value.get("name").and_then(Value::as_str), value.get("output")) {
+        (Some(name), Some(output)) => {
+            let input = value.get("input").map(Value::to_string).unwrap_or_default();
+            format!("{name} {input}\n{}", crate::outline::outline(output, &mut Default::default()))
+        }
+        _ => value.to_string(),
+    }
 }
 
 /// A loaded skill's text is in the system prompt of every later turn, so the history keeps only its first line.

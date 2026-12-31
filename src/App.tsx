@@ -25,16 +25,16 @@ import { send } from "./mav/cmd";
 import { APP_HTTP, formatLink, loadLink, loadLinkHistory, noteLinkAsked, parseLink, rememberLink, saveLink, type LinkKind } from "./mav/link";
 import {
   downloadParm,
-  LAB_KEYS,
-  loadLabSnapshot,
   pickLiveLab,
-  saveLabSnapshot,
+  runtimeLabParams,
 } from "./mav/labInit";
 import { isSitl } from "./mav/sim";
 import { getLatest, isPaused, setPaused, startStream } from "./mav/store";
 import { useStorePicked, VehicleView } from "./mav/view";
 import type { Sample } from "./mav/types";
 import { PlaneApp } from "./plane/App";
+import { RoverApp } from "./rover/App";
+import { asVehicle, vehicleOf, VEHICLES, type Vehicle } from "./lib/vehicle";
 
 function stamp(): string {
   const d = new Date();
@@ -45,7 +45,7 @@ function stamp(): string {
   );
 }
 
-type Shell = "home" | "copter" | "plane";
+type Shell = "home" | Vehicle;
 
 type ShellFace = {
   ok: boolean;
@@ -91,11 +91,11 @@ function sameFace(a: ShellFace, b: ShellFace): boolean {
   );
 }
 
-const SHELLS: Shell[] = ["home", "copter", "plane"];
+const SHELLS: Shell[] = ["home", ...VEHICLES];
 
 /** `?frame=` picks the screen; without it the screen follows the vehicle on the link (lib/nav.ts). */
 function shellOf(frame: string | null): Shell | null {
-  return frame === "home" || frame === "copter" || frame === "plane" ? frame : null;
+  return frame === "home" ? frame : asVehicle(frame) || null;
 }
 
 const BOARD_WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -213,7 +213,7 @@ function ShellPicker({
           <>
             <i className="hdr-shell-sep">{t("On the link")}</i>
             <button type="button" role="option" aria-selected={linkedOn} className={linkedOn ? "on board-opt" : "board-opt"}
-              onClick={() => { if (linkedOpensBoard) onBoard(linkedRow.key); else onPick(linkedRow.vehicle === "plane" ? "plane" : "copter"); close(); }}>
+              onClick={() => { if (linkedOpensBoard) onBoard(linkedRow.key); else onPick(vehicleOf(linkedRow.vehicle)); close(); }}>
               <b>{name(linkedRow)}</b>
               <small>{sub(linkedRow)}</small>
             </button>
@@ -284,13 +284,12 @@ export function App() {
   }, []);
   const refreshSerialPorts = useRef<() => void>(() => {});
   const paused = isPaused();
-  const lastLive = useRef<Shell | null>(null);
-  const seen: Shell | null = face.ok && (face.frame === "plane" || face.frame === "copter") ? face.frame : null;
+  const lastLive = useRef<Vehicle | null>(null);
+  const seen: Vehicle | null = (face.ok && asVehicle(face.frame)) || null;
   if (seen) lastLive.current = seen;
   // A reboot this app sent drops the link for a few seconds. Keep the screen until the board is back.
-  const live: Shell | null = seen ?? (face.rebooting ? lastLive.current : null);
+  const live: Vehicle | null = seen ?? (face.rebooting ? lastLive.current : null);
   const shell: Shell = pick ?? live ?? "home";
-  const plane = shell === "plane";
   const shellAlive = shell !== "home" && live === shell;
 
   useEffect(() => {
@@ -439,16 +438,15 @@ export function App() {
   function onLabSave() {
     const now = getLatest();
     if (!now.ok) return;
-    const live = pickLiveLab(now.params);
+    const frame = vehicleOf(now.frame);
+    const live = pickLiveLab(now.params, frame);
     const n = Object.keys(live).length;
     if (n < 8) {
       addLog(t("Export · parameters have not arrived yet, wait"), "bad");
       return;
     }
-    const next = { ...loadLabSnapshot(), ...live };
-    saveLabSnapshot(next);
-    downloadParm(next);
-    addLog(t("Stand · wrote {n} of {total}", { n, total: LAB_KEYS.length }), "ok");
+    downloadParm(live, frame);
+    addLog(t("Stand · wrote {n} of {total}", { n, total: Object.keys(runtimeLabParams(frame)).length }), "ok");
   }
 
   const linked = face.ok;
@@ -558,7 +556,7 @@ export function App() {
             detail={face.detail}
             rebooting={face.rebooting}
             armed={face.armed}
-            live={live === "home" ? null : live}
+            live={live}
             shell={shell}
             away={away}
             sitl={sitl}
@@ -630,22 +628,18 @@ export function App() {
           <BoardView boardKey={boardOpen} onClose={() => openBoard(null)} />
         </main>
       ) : liveBoard ? (
-        <VehicleView vehicle={live === "plane" ? "plane" : "copter"}>
+        <VehicleView vehicle={vehicleOf(live)}>
           <main className="board-main">
             <ControllerView phone />
           </main>
         </VehicleView>
-      ) : shell === "home" ? null : plane ? (
-        <VehicleView vehicle="plane">
-          <PlaneApp log={log} />
-        </VehicleView>
-      ) : (
-        <VehicleView vehicle="copter">
-          <CopterApp log={log} />
+      ) : shell === "home" ? null : (
+        <VehicleView key={shell} vehicle={shell}>
+          {shell === "plane" ? <PlaneApp log={log} /> : shell === "rover" ? <RoverApp log={log} /> : <CopterApp log={log} />}
         </VehicleView>
       )}
       {/* The Setup verdicts for setup_status, from the vehicle on the link, whatever the user is looking at. */}
-      <VehicleView vehicle={live === "plane" ? "plane" : "copter"}>
+      <VehicleView vehicle={vehicleOf(live)}>
         <SetupStatusFeed />
         <LogAutoDownload />
         {/* The board doc window stays open across tabs and workspaces. */}

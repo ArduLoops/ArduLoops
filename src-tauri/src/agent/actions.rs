@@ -103,32 +103,34 @@ fn connect_url(args: &Value) -> Result<String, String> {
 
 struct WizardSpec {
     name: &'static str,
-    copter: bool,
-    plane: bool,
+    /// The vehicles that have this step, by `Sample::frame`.
+    vehicles: &'static [&'static str],
 }
 
+const EVERY_VEHICLE: &[&str] = &["copter", "plane", "rover"];
+
 const WIZARDS: &[WizardSpec] = &[
-    WizardSpec { name: "accel", copter: true, plane: true },
-    WizardSpec { name: "board_orientation", copter: true, plane: true },
-    WizardSpec { name: "compass", copter: true, plane: true },
-    WizardSpec { name: "compass_orient", copter: true, plane: true },
-    WizardSpec { name: "compass_mot", copter: true, plane: false },
-    WizardSpec { name: "motors", copter: true, plane: false },
-    WizardSpec { name: "frame", copter: true, plane: false },
-    WizardSpec { name: "arming_checks", copter: true, plane: true },
-    WizardSpec { name: "radio_ends", copter: true, plane: true },
-    WizardSpec { name: "radio_directions", copter: true, plane: true },
-    WizardSpec { name: "modes", copter: true, plane: true },
-    WizardSpec { name: "battery_sensor", copter: true, plane: true },
-    WizardSpec { name: "battery_voltage", copter: true, plane: true },
-    WizardSpec { name: "battery_current", copter: true, plane: true },
-    WizardSpec { name: "failsafe", copter: true, plane: true },
-    WizardSpec { name: "failsafe_test", copter: true, plane: true },
-    WizardSpec { name: "servos", copter: false, plane: true },
-    WizardSpec { name: "airspeed", copter: false, plane: true },
-    WizardSpec { name: "airframe", copter: false, plane: true },
-    WizardSpec { name: "flow_check", copter: true, plane: true },
-    WizardSpec { name: "osd", copter: true, plane: true },
+    WizardSpec { name: "accel", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "board_orientation", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "compass", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "compass_orient", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "compass_mot", vehicles: &["copter"] },
+    WizardSpec { name: "motors", vehicles: &["copter", "rover"] },
+    WizardSpec { name: "frame", vehicles: &["copter", "rover"] },
+    WizardSpec { name: "arming_checks", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "radio_ends", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "radio_directions", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "modes", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "battery_sensor", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "battery_voltage", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "battery_current", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "failsafe", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "failsafe_test", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "servos", vehicles: &["plane"] },
+    WizardSpec { name: "airspeed", vehicles: &["plane"] },
+    WizardSpec { name: "airframe", vehicles: &["plane"] },
+    WizardSpec { name: "flow_check", vehicles: EVERY_VEHICLE },
+    WizardSpec { name: "osd", vehicles: EVERY_VEHICLE },
 ];
 
 fn wizard_spec(name: &str) -> Option<&'static WizardSpec> {
@@ -144,11 +146,13 @@ fn wizard_list() -> String {
     WIZARDS.iter().map(|item| item.name).collect::<Vec<_>>().join(", ")
 }
 
-fn wizard_vehicle(spec: &WizardSpec) -> &'static str {
-    match (spec.copter, spec.plane) {
-        (true, false) => "copter",
-        (false, true) => "plane",
-        _ => "both",
+/// The vehicles of a wizard as words: "a copter or a rover".
+fn wizard_vehicles(spec: &WizardSpec) -> String {
+    let names: Vec<String> = spec.vehicles.iter().map(|v| format!("a {v}")).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => "a vehicle".into(),
     }
 }
 
@@ -156,21 +160,11 @@ fn wizard_frame_ok(name: &str, frame: &str) -> Result<&'static WizardSpec, Strin
     let Some(spec) = wizard_spec(name) else {
         return Err(format!("wizard must be {}.", wizard_list()));
     };
-    let fits = match frame {
-        "plane" => spec.plane,
-        "copter" => spec.copter,
-        _ => false,
-    };
-    if fits {
+    if spec.vehicles.contains(&frame) {
         return Ok(spec);
     }
-    let need = match (spec.copter, spec.plane) {
-        (true, true) => "a copter or a plane",
-        (false, true) => "a plane",
-        (true, false) => "a copter",
-        (false, false) => "a vehicle",
-    };
-    if frame == "plane" || frame == "copter" {
+    let need = wizard_vehicles(spec);
+    if EVERY_VEHICLE.contains(&frame) {
         Err(format!("{name} is for {need}."))
     } else {
         Err(format!("{name} needs {need} heartbeat."))
@@ -183,6 +177,10 @@ fn motor_wizard_frame(sample: &Sample) -> Result<(), &'static str> {
     let (Some(cls), Some(_)) = (cls, kind) else {
         return Err("Frame parameters have not arrived.");
     };
+    // A rover's window tests the outputs its drive uses.
+    if sample.frame == "rover" {
+        return Ok(());
+    }
     // Matrix frames (the window draws them from AP_MotorsMatrix) and Tri.
     if matches!(cls.round() as i64, 1 | 2 | 3 | 4 | 5 | 7 | 12 | 14) {
         Ok(())
@@ -247,7 +245,7 @@ fn wizard_widget(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
         Ok(description) => description,
         Err(error) => return json!({ "status": "failed", "error": error }),
     };
-    let mut payload = json!({ "wizard": wizard, "title": title, "vehicle": wizard_vehicle(spec) });
+    let mut payload = json!({ "wizard": wizard, "title": title, "vehicles": spec.vehicles });
     if wizard == "motors" {
         if let Err(error) = motor_wizard_frame(sample) {
             return json!({ "status": "failed", "error": error, "wizard": "motors" });
@@ -256,6 +254,9 @@ fn wizard_widget(args: &Value, sample: &Sample, c: &Connection, chat: &str) -> V
             Ok(scope) => scope,
             Err(error) => return json!({ "status": "failed", "error": error, "wizard": "motors" }),
         };
+        if sample.frame == "rover" && !(steps.is_empty() && motors.is_empty()) {
+            return json!({ "status": "failed", "error": "`steps` and `motors` are for a copter. On a rover the window tests every output of the drive.", "wizard": "motors" });
+        }
         if !steps.is_empty() {
             payload["steps"] = json!(steps);
         }

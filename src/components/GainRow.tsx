@@ -44,6 +44,22 @@ export function paramUi(s: Sample, g: Gain, axis: Axis = "roll"): number | null 
   return v / scale;
 }
 
+/** Units of the rover's parameters. */
+const ROVER_UNIT: Record<string, string> = {
+  CRUISE_SPEED: "m/s", WP_SPEED: "m/s", ATC_STOP_SPEED: "m/s", MOT_SPD_SCA_BASE: "m/s",
+  CRUISE_THROTTLE: "%", MOT_THR_MIN: "%", MOT_THR_MAX: "%", MOT_SLEWRATE: "%/s",
+  WP_RADIUS: "m", TURN_RADIUS: "m",
+  ACRO_TURN_RATE: "°/s", WP_PIVOT_RATE: "°/s", ATC_STR_RAT_MAX: "°/s",
+  ATC_STR_ACC_MAX: "°/s²", ATC_STR_DEC_MAX: "°/s²",
+  ATC_ACCEL_MAX: "m/s²", ATC_DECEL_MAX: "m/s²", WP_ACCEL: "m/s²", WP_JERK: "m/s³",
+  ATC_TURN_MAX_G: "g", WP_PIVOT_DELAY: "s",
+  WP_PIVOT_ANGLE: "°", MOT_VEC_ANGLEMAX: "°", BAL_PITCH_MAX: "°", BAL_PITCH_TRIM: "°",
+  SAIL_ANGLE_IDEAL: "°", SAIL_ANGLE_MIN: "°", SAIL_ANGLE_MAX: "°", SAIL_HEEL_MAX: "°", SAIL_NO_GO_ANGLE: "°",
+};
+/** Zero switches these off, or leaves the value to another parameter. */
+const ZERO_OFF = new Set(["MOT_SPD_SCA_BASE", "MOT_SLEWRATE", "WP_PIVOT_ANGLE", "MOT_VEC_ANGLEMAX", "ATC_STR_RAT_MAX", "ATC_STR_ACC_MAX", "ATC_ACCEL_MAX"]);
+const ZERO_AUTO = new Set(["ATC_DECEL_MAX", "ATC_STR_DEC_MAX", "WP_ACCEL", "WP_JERK"]);
+
 export function fmtGain(g: Gain, v: number, name = g.key): string {
   if ((name === "ATC_RATE_R_MAX" || name === "ATC_RATE_P_MAX" || name === "ATC_RATE_Y_MAX") && v <= 0) return "off";
   if (/_(FLTT|FLTE|FLTD)$/.test(name) || name === "INS_GYRO_FILTER" || name === "INS_HNTCH_FREQ" || name === "INS_HNTCH_BW") {
@@ -89,6 +105,11 @@ export function fmtGain(g: Gain, v: number, name = g.key): string {
   ) {
     return `${v.toFixed(g.digits)} m/s`;
   }
+  if (name === "ATC_BRAKE") return v >= 0.5 ? "on" : "off";
+  if (v <= 0 && ZERO_OFF.has(name)) return "off";
+  if (v <= 0 && ZERO_AUTO.has(name)) return "auto";
+  const unit = ROVER_UNIT[name];
+  if (unit) return `${v.toFixed(g.digits)}${unit === "°" || unit === "%" ? "" : " "}${unit}`;
   if (name === "ATC_ANGLE_MAX" || name === "ANGLE_MAX") return `${Math.round(v)}°`;
   return v.toFixed(g.digits);
 }

@@ -4,6 +4,7 @@
 import "./FilterView.css";
 import { centres, DELAY_HZ, delayMs, gainDb, sampleSignal, type FilterSpec } from "../lib/filters";
 import { useT } from "../i18n/i18n";
+import { useVehicle } from "../mav/view";
 
 const W = 560;
 const H = 150;
@@ -24,6 +25,7 @@ function marker(f: FilterSpec): number | null {
 
 export function FilterView({ spec, title, accent }: { spec: FilterSpec; title: string; accent: string }) {
   const t = useT();
+  const rover = useVehicle() === "rover";
   // NaN: the value is not read yet (no link). 0: the filter is off.
   const unknown = Number.isNaN(spec.hz);
   const off = unknown || !(spec.hz > 0) || (spec.kind === "notch" && spec.harmonics === 0);
@@ -109,7 +111,7 @@ export function FilterView({ spec, title, accent }: { spec: FilterSpec; title: s
           <g>
             <line x1={fx(m)} x2={fx(m)} y1={BODE.y} y2={BODE.y + BODE.h} className="mark" />
             <text x={fx(m) - 3} y={BODE.y - 4} className="mark-t">
-              {track?.src === "throttle" ? t("{hz} Hz at hover", { hz: Math.round(m) }) : `${Math.round(m)} Hz`}
+              {track?.src === "throttle" ? t(rover ? "{hz} Hz at the reference throttle" : "{hz} Hz at hover", { hz: Math.round(m) }) : `${Math.round(m)} Hz`}
             </text>
           </g>
         ) : null}

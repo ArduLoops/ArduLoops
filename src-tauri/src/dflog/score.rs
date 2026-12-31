@@ -823,4 +823,39 @@ mod score_tests {
         let rows = vec![row("a", 10, 1), row("b", 5, 0), row("c", 7, 1), row("a", 30, 1), row("a", 30, 1), row("d", 9, 2)];
         assert_eq!(flown_logs(&rows, &[0, 1, 2, 3, 4, 5]), vec![(3, 0), (2, 2), (5, 5)]);
     }
+
+    #[test]
+    fn the_flight_before_is_left_out_while_a_log_between_is_unread() {
+        let row = |id: &str, utc: &str, scan: Value, since: Value| json!({ "id": id, "vehicle": "B1", "scan": scan, "flight_utc": null, "flight_stamp": utc, "flight_changes": { "since": since } });
+        let read = |utc: &str| json!({ "flights": 1, "armed_s": 60, "start_utc": utc });
+        let mut local = json!({ "logs": [
+            row("B1/c", "20260503100000", read("2026-05-03T10:00:00Z"), json!("B1/a")),
+            row("B1/a", "20260501100000", read(""), Value::Null),
+        ] });
+        let listed = json!({ "logs": [{ "id": "B1/c", "flight_utc": null }, { "id": "B1/a", "flight_utc": null }] });
+        let out = add_flight_facts(listed.clone(), &local);
+        assert_eq!(out["logs"][0]["flight_before"], json!("B1/a"), "{out}");
+        assert_eq!(out["logs"][0]["flight_utc"], json!("2026-05-03T10:00:00Z"), "{out}");
+        assert_eq!((&out["logs"][1]["flight_before"], &out["logs"][1]["flight_utc"]), (&Value::Null, &Value::Null), "{out}");
+        // The app has a log of the day between the two and has not read it: it may be the flight before.
+        local["logs"].as_array_mut().unwrap().push(row("B1/b", "20260502100000", Value::Null, Value::Null));
+        assert!(add_flight_facts(listed.clone(), &local)["logs"][0]["flight_before"].is_null());
+        // One of another day changes nothing.
+        local["logs"][2]["flight_stamp"] = json!("20260504100000");
+        assert_eq!(add_flight_facts(listed, &local)["logs"][0]["flight_before"], json!("B1/a"));
+    }
+
+    #[test]
+    fn logs_from_the_card_and_from_the_link_are_in_one_order_of_flight() {
+        // A file from the SD card has the GPS time, a downloaded one also a time in its name; without either there is
+        // only the time it was stored.
+        let card = json!({ "flight_utc": "2026-05-02T10:00:00Z", "saved_at": "2026-05-09T08:00:00Z" });
+        let link = json!({ "flight_stamp": "20260501120000", "saved_at": "2026-05-09T09:00:00Z" });
+        let scanned = json!({ "scan": { "start_utc": "2026-05-03T10:00:00Z" }, "flight_stamp": "19800106000000", "saved_at": "2026-05-09T07:00:00Z" });
+        let bare = json!({ "flight_stamp": "", "saved_at": "2026-05-04T07:00:00Z" });
+        let mut rows = vec![bare, scanned, card, link];
+        rows.sort_by_key(flown_at);
+        let order: Vec<&str> = rows.iter().map(|row| row["saved_at"].as_str().unwrap()).collect();
+        assert_eq!(order, vec!["2026-05-09T09:00:00Z", "2026-05-09T08:00:00Z", "2026-05-09T07:00:00Z", "2026-05-04T07:00:00Z"]);
+    }
 }

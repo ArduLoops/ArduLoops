@@ -172,8 +172,25 @@ export const ukMission: Record<string, string> = {
   "an item number in this mission": "номер пункту цієї місії",
   "negative is counter-clockwise": "мінус — проти годинникової",
   "negative is counter-clockwise, 0 the default": "мінус — проти годинникової, 0 типове",
+  "negative is counter-clockwise; 0 is the default, on a rover TURN_RADIUS": "мінус — проти годинникової; 0 — типове, у ровера TURN_RADIUS",
+  "negative drives backwards": "мінус — задній хід",
   "negative winds in": "мінус — намотує",
   "not ArduPlane": "не ArduPlane",
+
+  // Mission screen of a rover
+  "Stop and wait": "Стати й чекати",
+  "Drive forwards": "Рух уперед",
+  "Drive here…": "Їхати сюди…",
+  "Drive here": "Їхати сюди",
+  "GUIDED: drive to {p}": "GUIDED: їхати до {p}",
+  "GUIDED drives straight there and stops.": "GUIDED поїде туди напряму й зупиниться.",
+  "GUIDED holds the present place.": "GUIDED утримає поточне місце.",
+  "Drive the mission from here": "Їхати місію звідси",
+  "Drive from point {n}": "Їхати з точки {n}",
+  "Drive home and stay there": "Їхати додому й стати там",
+  "Stay at home": "Лишитися вдома",
+  "Runs when the mission starts, before the vehicle drives to the first point.": "Виконується на старті місії, перш ніж апарат поїде до першої точки.",
+  "Runs when this point is reached, while the vehicle drives on. A condition holds only the actions below it.": "Виконується, коли апарат дістався цієї точки, і він їде далі. Умова затримує лише дії під нею.",
 
   // Mission screen
   "Altitude above sea level, m": "Висота над рівнем моря, м",

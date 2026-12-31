@@ -10,6 +10,7 @@ import { useStorePicked } from "../mav/view";
 import type { WizardClose } from "../wizards/close";
 import { FloatWindow } from "./FloatWindow";
 import { NumField, pnum, Switch, useParamDraft } from "./OutputSetup";
+import { vehicleOf } from "../lib/vehicle";
 
 /** One character cell in SVG units: the MAX7456 character is 12 × 18 pixels. */
 const CW = 12;
@@ -28,7 +29,7 @@ export function OsdEditor({ onClose, start = 1 }: { onClose: (report?: WizardClo
   const sample = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot);
   const armed = useStorePicked((s) => !!s.armed);
   const params = sample.params || {};
-  const docs = useParamDocs(sample.frame === "plane" ? "plane" : "copter");
+  const docs = useParamDocs(vehicleOf(sample.frame));
   const draft = useParamDraft(params);
   const [screen, setScreen] = useState(start);
   const [picked, setPicked] = useState<string | null>(null);

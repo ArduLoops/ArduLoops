@@ -1,3 +1,5 @@
+import type { Vehicle } from "../lib/vehicle";
+
 export type Sample = {
   ok: boolean;
   detail: string;
@@ -22,14 +24,26 @@ export type Sample = {
   yaw_p: number | null;
   yaw_i: number | null;
   yaw_d: number | null;
+  /** PID_TUNING.FF on the yaw axis: most of a rover's steering. */
+  yaw_ff?: number | null;
+  /** A rover's speed controller (PID_TUNING on the ACCZ axis), m/s along the nose; reverse is below zero. */
+  spd_des?: number | null;
+  spd?: number | null;
+  spd_p?: number | null;
+  spd_i?: number | null;
+  spd_d?: number | null;
+  /** Includes the base throttle from CRUISE_THROTTLE and CRUISE_SPEED. */
+  spd_ff?: number | null;
   gain_p: number | null;
   gain_i: number | null;
   gain_d: number | null;
   input_tc: number | null;
   acc_max: number | null;
   rate_max: number | null;
+  /** Roll stick as an angle, °. On a rover it is the steering, −100…100 %. */
   cmd: number;
   pitch_cmd: number;
+  /** On a rover, the sideways stick of an omni drive, %. */
   yaw_cmd: number;
   tar: number | null;
   pitch_tar: number | null;
@@ -66,7 +80,10 @@ export type Sample = {
   wp_seq?: number | null;
   /** NAV_CONTROLLER_OUTPUT distance to the active waypoint, metres. */
   wp_dist?: number | null;
-  /** VFR_HUD throttle 0…100. */
+  /** Metres off the line between waypoints, and the heading a rover steers to, °. Null outside its autopilot modes. */
+  xtrack?: number | null;
+  nav_hdg?: number | null;
+  /** VFR_HUD throttle 0…100; −100…100 on a rover, whose sign the link takes from the live outputs. */
   thr_out: number | null;
   /** Rangefinder distance, metres. */
   rng_m?: number | null;
@@ -84,8 +101,8 @@ export type Sample = {
   live_nums?: Record<string, number>;
   att_hz: number;
   rx: string;
-  /** HEARTBEAT.type → copter | plane. Empty until the vehicle speaks. */
-  frame: "copter" | "plane" | "";
+  /** The vehicle type of HEARTBEAT.type. Empty until the vehicle speaks. */
+  frame: Vehicle | "";
   board_name?: string;
   boot_uid?: string;
   /** Off the ground by the vehicle's own account; null before it says. */
@@ -232,7 +249,7 @@ export type Cmd =
   | { op: "reboot" }
   | {
       op: "sitl_start";
-      vehicle: "copter" | "plane";
+      vehicle: Vehicle;
       wipe: boolean;
       home: string;
       speedup: number;

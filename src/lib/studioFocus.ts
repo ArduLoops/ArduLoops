@@ -46,6 +46,10 @@ onWindowMsg((msg) => {
   else if (msg.type === "sync-req") postWindowMsg({ type: "studio-focus", focus });
 });
 
+/** The focus outlives the link: an axis another vehicle left that this one does not have is roll. */
+export const copterAxisOf = (axis: Axis): Axis => (axis === "spd" ? "roll" : axis);
+export const planeAxisOf = (axis: Axis): Axis => (axis === "d" || axis === "spd" ? "roll" : axis);
+
 /** Copter: a card picked on the map or in a list, and the axis it belongs to. */
 export function copterPick(next: string | null): void {
   setStudioFocus((cur) => {
@@ -82,6 +86,21 @@ export function planePick(next: string | null): void {
 /** Plane: a new axis selects that axis's rate loop. */
 export function planeAxis(next: Axis): void {
   setStudioFocus({ axis: next, sel: next === "pitch" ? "ptch_rate" : next === "yaw" ? "yaw_damp" : "rll_rate" });
+}
+
+/** Rover: a card picked on the map, and the loop it belongs to: steering, or speed. */
+export function roverPick(next: string | null): void {
+  setStudioFocus((cur) => {
+    let axis: Axis = cur.axis === "spd" ? "spd" : "yaw";
+    if (next === "speed" || next === "bal") axis = "spd";
+    else if (next === "hdg" || next === "turn" || next === "str_rate") axis = "yaw";
+    return { sel: next, axis };
+  });
+}
+
+/** Rover: steering or speed selects that loop. */
+export function roverAxis(next: Axis): void {
+  setStudioFocus({ axis: next, sel: next === "spd" ? "speed" : "str_rate" });
 }
 
 /** A pane of the loops studio. */

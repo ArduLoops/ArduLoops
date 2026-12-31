@@ -1,0 +1,11 @@
+@layer components {
+  .rst-table tr.on td { background: var(--card-dim); color: var(--ink); }
+  .rst-table td { color: var(--dim); }
+  .rst-table .mm-n { color: var(--ink-2); }
+  .rst-table { table-layout: fixed; }
+  .rst-table th { white-space: normal; }
+  .rst-table th:first-child { width: 31%; }
+  .rst-table td { vertical-align: top; }
+  .rst-table .mm-n { width: auto; }
+  .rst-table small { display: block; font-size: 10px; font-weight: 400; color: var(--faint); }
+}

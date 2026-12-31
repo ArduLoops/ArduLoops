@@ -1,6 +1,7 @@
 import type { SetupView } from "../lib/setupView";
 import { IS_ANDROID } from "../config";
 import type { StepState } from "../lib/setupSteps";
+import { asVehicle, type Vehicle } from "../lib/vehicle";
 
 /**
  * Every phrase the app offers to the assistant, in one place: the empty-chat starters, the screen starters,
@@ -22,7 +23,7 @@ type Tr = (s: string, vars?: Record<string, string | number>) => string;
 // ── Empty chat, vehicle linked ───────────────────────────────────────────────
 
 /** Four starts: before the first flight, tuning after it, the WebTools check, and a review of the last flight. */
-const EMPTY_LINKED: Record<"plane" | "copter" | "other", Phrase[]> = {
+const EMPTY_LINKED: Record<Vehicle | "other", Phrase[]> = {
   plane: [
     { label: "Prepare for the first flight", text: "Get this plane ready for its first flight. Read the Setup status first and skip what is already done; name only what is still missing or wrong, and help me finish it. Check and set up logging so the next log can be read by the WebTools reviews." },
     { label: "Tune from the newest log", text: "Download the newest log from the board, review the control loops and filters of this plane, and make the changes that give the best result. Then get the plane and me ready for the next test flight: what to fly and what to watch. When the tune is done, say so and suggest ending the tuning phase." },
@@ -34,6 +35,12 @@ const EMPTY_LINKED: Record<"plane" | "copter" | "other", Phrase[]> = {
     { label: "Tune from the newest log", text: "Download the newest log from the board, review the PID loops and filters of this copter, and make the changes that give the best result. Then get the copter and me ready for the next test flight: what to fly and what to watch. When the tune is done, say so and suggest ending the tuning phase." },
     { label: "WebTools check", text: "Download the newest log from the board and check this copter with the WebTools that apply to it: HardwareReport, FilterReview, PIDReview, motor balance, and MAGFit when a compass is fitted. Skip a review this copter or the log cannot support and say why. Give each finding with its number and the parameter it points to, and fix what needs fixing." },
     { label: "Review the last flight", text: "Download the newest log from the board and review that flight of this copter: what it did, every warning, failsafe, and error, vibration and power, and what changed since the previous log. Fix what needs fixing." },
+  ],
+  rover: [
+    { label: "Prepare for the first drive", text: "Get this rover ready for its first drive. Read the Setup status first and skip what is already done; name only what is still missing or wrong, and help me finish it. Check and set up logging so the next log can show how the steering and speed loops answer." },
+    { label: "Tune from the newest log", text: "Download the newest log from the board, review the steering and speed loops of this rover, and make the changes that give the best result. Then get the rover and me ready for the next test drive: what to drive and what to watch. When the tune is done, say so and suggest ending the tuning phase." },
+    { label: "WebTools check", text: "Download the newest log from the board and check this rover with the WebTools that apply to it: HardwareReport, PIDReview for steering and speed, and MAGFit when a compass is fitted. Skip a review this rover or the log cannot support and say why. Give each finding with its number and the parameter it points to, and fix what needs fixing." },
+    { label: "Review the last drive", text: "Download the newest log from the board and review that drive of this rover: what it did, every warning, failsafe, and error, power, how well it held its speed and its path, and what changed since the previous log. Fix what needs fixing." },
   ],
   other: [
     { label: "Prepare for the first flight", text: "Get this vehicle ready for its first flight. Read the Setup status first and skip what is already done; name only what is still missing or wrong, and help me finish it. Check and set up logging so the next log can be read by the WebTools reviews." },
@@ -57,19 +64,28 @@ const EMPTY_OFFLINE: Phrase[] = [
 ];
 
 /** Any vehicle: what the changes since the last flight did. */
-const COMPARE: Phrase = { label: "Compare with the previous flight", text: "Download the newest log from the board and compare that flight with the flight before it: which parameters changed, and what got better, worse or cannot be compared (response, vibration, motor noise, hover throttle). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or fly next, and check that the next flight will be logged so it can be measured." };
+const COMPARE: Phrase = { label: "Compare with the previous flight", text: "Download the newest log from the board and compare that flight with the flight before it: which parameters changed, and what got better, worse or cannot be compared (response, vibration, motor noise, motor balance, hover throttle). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or fly next, and check that the next flight will be logged so it can be measured." };
+
+const COMPARE_ROVER: Phrase = { label: "Compare with the previous drive", text: "Download the newest log from the board and compare that drive with the drive before it: which parameters changed, and what got better, worse or cannot be compared (steering and speed response, distance off the path, throttle for the same speed). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or drive next, and check that the next drive will be logged so it can be measured." };
 
 /** The empty-chat starters, untranslated. `newLog`: a log came from the board just now, so comparing it is the first offer. */
 export function emptyStarters(frame: string | undefined, linked: boolean, newLog = false): Phrase[] {
   if (!linked) return EMPTY_OFFLINE;
-  const rest = EMPTY_LINKED[frame === "plane" || frame === "copter" ? frame : "other"];
-  return newLog ? [COMPARE, ...rest] : [...rest, COMPARE];
+  const vehicle = asVehicle(frame);
+  const rest = EMPTY_LINKED[vehicle || "other"];
+  const compare = vehicle === "rover" ? COMPARE_ROVER : COMPARE;
+  return newLog ? [compare, ...rest] : [...rest, compare];
 }
 
 // ── Screens the assistant sees ───────────────────────────────────────────────
 
 const MISSION: Phrase[] = [
   { label: "Check the mission", text: "Check this mission for this vehicle: altitude, leg lengths and turns against the navigation settings. What would go wrong, and what should I change?" },
+];
+/** A rover's mission has no altitudes. */
+const MISSION_ROVER: Phrase[] = [
+  { label: "Check the mission", text: "Check this mission for this rover: speed, leg lengths and turns against the navigation settings. What would go wrong, and what should I change?" },
+  { label: "Move the mission to home", text: "Move the whole mission on the rover to the current home position: shift every point by the offset between the mission's start and home, keeping its shape. Show me the change to approve." },
 ];
 /** Copter only: ArduPlane does not fly spline waypoints. */
 const MISSION_SPLINES: Phrase = { label: "Convert the waypoints to splines", text: "Convert the waypoints of the mission on the vehicle to spline waypoints, so it flies smooth curves through them. Keep the takeoff, loiters, landing and actions as they are, and show me the change to approve." };
@@ -87,6 +103,7 @@ const LUA_FILE: Phrase[] = [
 /** One-tap questions for the screen the assistant sees; null where the screen has none of its own. Already translated. */
 export function screenStarters(v: SetupView, linked: boolean, t: Tr): Phrase[] | null {
   const tr = (p: Phrase, vars?: Record<string, string>) => ({ label: t(p.label), text: t(p.text, vars), id: p.label });
+  if (v.view === "mission" && v.vehicle === "rover") return MISSION_ROVER.map((p) => tr(p));
   if (v.view === "mission") return [...MISSION, ...(v.vehicle === "copter" ? [MISSION_SPLINES] : []), MISSION_HOME].map((p) => tr(p));
   if (v.view === "lua") {
     const file = v.detail && "file" in v.detail ? v.detail.file : "";
@@ -103,11 +120,21 @@ export type LogPreset = "review" | "compare" | "incident" | "tuneQuality" | "tun
 /** The questions offered for an attached log. The order is picked from the findings in LogFindings.tsx. */
 export const LOG_PRESETS: Record<LogPreset, Phrase> = {
   review: { label: "Flight review", text: "What happened in this flight, and what in the log tool results is worth fixing? Start with the most important." },
-  compare: { label: "Compare with the previous flight", text: "Compare this flight with the flight before it of the same vehicle: which parameters changed, and what got better, worse or cannot be compared (response, vibration, motor noise, hover throttle). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or fly next, and check that the next flight will be logged so it can be measured." },
+  compare: { label: "Compare with the previous flight", text: "Compare this flight with the flight before it of the same vehicle: which parameters changed, and what got better, worse or cannot be compared (response, vibration, motor noise, motor balance, hover throttle). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or fly next, and check that the next flight will be logged so it can be measured." },
   incident: { label: "Incident", text: "Analyze what happened before and during the event: the timeline, the most likely cause (mechanics, power, failsafe, EKF, control), and what to check on the vehicle before the next flight." },
   tuneQuality: { label: "Tune quality", text: "How well is this vehicle tuned? Look at the response on each axis, filters and noise, and vibrations. Does it need a retune, and if so, of what? Prepare the vehicle for the retune." },
   tune: { label: "Tune", text: "From this log, propose parameter changes (notch, filters, PID) as a proposal, with the reason for each change. Then prepare the vehicle for the check flight." },
   hardware: { label: "Hardware and safety", text: "Check hardware and safety: vibrations, power, motor balance and center of gravity, compass, failsafe settings. What must be fixed before the next flight? Make the changes." },
+};
+
+/** The same questions for the log of a rover or a boat. */
+export const ROVER_LOG_PRESETS: Record<LogPreset, Phrase> = {
+  review: { label: "Drive review", text: "What happened in this drive, and what in the log tool results is worth fixing? Start with the most important." },
+  compare: { label: "Compare with the previous drive", text: "Compare this drive with the drive before it of the same vehicle: which parameters changed, and what got better, worse or cannot be compared (steering and speed response, distance off the path, throttle for the same speed). Name the change that most likely did it. If something got worse, propose the old values. Then say what to change or drive next, and check that the next drive will be logged so it can be measured." },
+  incident: { label: "Incident", text: "Analyze what happened before and during the event: the timeline, the most likely cause (mechanics, power, failsafe, EKF, control), and what to check on the vehicle before the next drive." },
+  tuneQuality: { label: "Tune quality", text: "How well is this rover tuned? Look at the response of the steering and speed loops and at how close it keeps to its path. Does it need a retune, and if so, of what? Prepare the rover for the retune." },
+  tune: { label: "Tune", text: "From this log, propose parameter changes (cruise speed and throttle, speed PID, steering PID, navigation) as a proposal, with the reason for each change. Then prepare the rover for the check drive." },
+  hardware: { label: "Hardware and safety", text: "Check hardware and safety: power, vibrations, compass, steering and drive outputs, failsafe settings. What must be fixed before the next drive? Make the changes." },
 };
 
 // ── Setup ────────────────────────────────────────────────────────────────────
@@ -163,10 +190,11 @@ export const STEP_BUTTONS = {
   receiver: { label: "Find the receiver", text: "The board gets nothing from my RC receiver. Check the receiver port, protocol and RCMAP, and tell me what to check on the receiver." },
   /** Compass: motor interference fitted from a flight log. */
   magfit: { label: "From a flight", text: "Fit the compass motor interference from my latest flight log with MAGFit, and propose the parameters." },
+  magfitDrive: { label: "From a drive", text: "Fit the compass motor interference from the log of my latest drive with MAGFit, and propose the parameters." },
 };
 
 /** The sparkle beside a parameter field; `{name}` is the parameter. */
-export const PARAM_ASK: Text[] = [
-  { text: "Is my value for {name} right for this vehicle?" },
-  { text: "What does {name} change in flight?" },
-];
+const PARAM_RIGHT: Text = { text: "Is my value for {name} right for this vehicle?" };
+const PARAM_FLIGHT: Text = { text: "What does {name} change in flight?" };
+const PARAM_DRIVE: Text = { text: "What does {name} change while driving?" };
+export const paramAsk = (frame: string | undefined): Text[] => [PARAM_RIGHT, frame === "rover" ? PARAM_DRIVE : PARAM_FLIGHT];

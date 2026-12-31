@@ -1,25 +1,25 @@
 {
-  "_about": "Every command AP_Mission stores (AP_Mission::mavlink_int_to_mission_cmd). loc: the item carries a place in x, y, z. p: the params ArduPilot keeps for it; any other param uploads as 0. xyz: x, y, z used as values, for an item without a place. for: the vehicle that runs it, when not every vehicle does. A field with only/not is stored only on that vehicle, or on every vehicle but that one; sign: only its sign is stored. The bridge, the assistant's mission tools and the Mission screen all read this file.",
+  "_about": "Every command AP_Mission stores (AP_Mission::mavlink_int_to_mission_cmd). loc: the item carries a place in x, y, z. p: the params ArduPilot keeps for it; any other param uploads as 0. xyz: x, y, z used as values, for an item without a place. for: the vehicle that runs it, when not every vehicle does; not: the vehicle that skips it. A field with only/not is used only on that vehicle, or on every vehicle but that one; sign: only its sign is stored. The bridge, the assistant's mission tools and the Mission screen all read this file.",
   "commands": [
     { "id": 16, "kind": "waypoint", "mav": "NAV_WAYPOINT", "label": "Waypoint", "loc": true, "p": [
       { "f": "p1", "label": "hold", "unit": "s", "min": 0, "max": 65535, "note": "not ArduPlane", "not": "plane" },
       { "f": "p2", "label": "acceptance radius", "unit": "m", "min": 0, "max": 255, "note": "ArduPlane", "only": "plane" },
       { "f": "p3", "label": "pass-by", "unit": "m", "min": 0, "max": 255, "note": "ArduPlane", "only": "plane" } ] },
     { "id": 17, "kind": "loiter", "mav": "NAV_LOITER_UNLIM", "label": "Loiter until stopped", "loc": true, "p": [
-      { "f": "p3", "label": "radius", "unit": "m", "min": -65535, "max": 65535, "note": "negative is counter-clockwise, 0 the default" } ] },
+      { "f": "p3", "label": "radius", "unit": "m", "min": -65535, "max": 65535, "note": "negative is counter-clockwise, 0 the default", "not": "rover" } ] },
     { "id": 18, "kind": "loiter_turns", "mav": "NAV_LOITER_TURNS", "label": "Circle turns", "loc": true, "p": [
       { "f": "p1", "label": "turns", "min": 0, "max": 255 },
-      { "f": "p3", "label": "radius", "unit": "m", "min": -2550, "max": 2550, "note": "negative is counter-clockwise, 0 the default" },
-      { "f": "p4", "label": "leave on the tangent", "min": 0, "max": 1 } ] },
+      { "f": "p3", "label": "radius", "unit": "m", "min": -2550, "max": 2550, "note": "negative is counter-clockwise; 0 is the default, on a rover TURN_RADIUS" },
+      { "f": "p4", "label": "leave on the tangent", "min": 0, "max": 1, "not": "rover" } ] },
     { "id": 19, "kind": "loiter_time", "mav": "NAV_LOITER_TIME", "label": "Circle for time", "loc": true, "p": [
       { "f": "p1", "label": "time", "unit": "s", "min": 0, "max": 65535 },
-      { "f": "p3", "label": "direction", "min": -1, "max": 1, "note": "-1 counter-clockwise; only the sign is kept", "sign": true },
-      { "f": "p4", "label": "leave on the tangent", "min": 0, "max": 1 } ] },
+      { "f": "p3", "label": "direction", "min": -1, "max": 1, "note": "-1 counter-clockwise; only the sign is kept", "sign": true, "not": "rover" },
+      { "f": "p4", "label": "leave on the tangent", "min": 0, "max": 1, "not": "rover" } ] },
     { "id": 20, "kind": "rtl", "mav": "NAV_RETURN_TO_LAUNCH", "label": "Return to launch", "loc": false, "p": [] },
-    { "id": 21, "kind": "land", "mav": "NAV_LAND", "label": "Land", "loc": true, "p": [
+    { "id": 21, "kind": "land", "mav": "NAV_LAND", "label": "Land", "loc": true, "not": "rover", "p": [
       { "f": "p1", "label": "abort altitude", "unit": "m", "min": 0, "max": 65535, "note": "ArduPlane" },
       { "f": "p4", "label": "deepstall direction", "min": -1, "max": 1, "note": "ArduPlane; only the sign is kept", "sign": true } ] },
-    { "id": 22, "kind": "takeoff", "mav": "NAV_TAKEOFF", "label": "Take off", "loc": true, "p": [
+    { "id": 22, "kind": "takeoff", "mav": "NAV_TAKEOFF", "label": "Take off", "loc": true, "not": "rover", "p": [
       { "f": "p1", "label": "minimum pitch", "unit": "deg", "min": 0, "max": 90, "note": "ArduPlane" } ] },
     { "id": 30, "kind": "change_alt", "mav": "NAV_CONTINUE_AND_CHANGE_ALT", "label": "Continue and change altitude", "loc": true, "for": "plane", "p": [
       { "f": "p1", "label": "mode", "min": 0, "max": 2, "note": "0 within 5 m, 1 climb to it, 2 descend to it" } ] },
@@ -50,7 +50,7 @@
       { "f": "p1", "label": "time", "unit": "s", "min": 0, "max": 86400 } ] },
     { "id": 114, "kind": "distance", "mav": "CONDITION_DISTANCE", "label": "Wait until near next point", "loc": false, "p": [
       { "f": "p1", "label": "distance", "unit": "m", "min": 0, "max": 100000 } ] },
-    { "id": 115, "kind": "yaw", "mav": "CONDITION_YAW", "label": "Wait for heading", "loc": false, "p": [
+    { "id": 115, "kind": "yaw", "mav": "CONDITION_YAW", "label": "Wait for heading", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "heading", "unit": "deg", "min": 0, "max": 360 },
       { "f": "p2", "label": "turn rate", "unit": "deg/s", "min": 0, "max": 360, "note": "0 the default" },
       { "f": "p3", "label": "direction", "min": -1, "max": 1, "note": "-1 counter-clockwise, 1 clockwise, 0 the shorter way" },
@@ -59,9 +59,9 @@
       { "f": "p1", "label": "item", "min": 1, "item": true, "note": "an item number in this mission" },
       { "f": "p2", "label": "times", "min": -1, "max": 32767, "note": "-1 forever" } ] },
     { "id": 178, "kind": "speed", "mav": "DO_CHANGE_SPEED", "label": "Change speed", "loc": false, "p": [
-      { "f": "p1", "label": "speed type", "min": 0, "max": 3, "note": "0 airspeed, 1 ground speed, 2 climb, 3 descent" },
+      { "f": "p1", "label": "speed type", "min": 0, "max": 3, "note": "0 airspeed, 1 ground speed, 2 climb, 3 descent", "not": "rover" },
       { "f": "p2", "label": "speed", "unit": "m/s", "min": -2, "max": 100, "note": "-1 no change, -2 back to the default" },
-      { "f": "p3", "label": "throttle", "unit": "%", "min": -1, "max": 100, "note": "0 or -1 leaves it" } ] },
+      { "f": "p3", "label": "throttle", "unit": "%", "min": -1, "max": 100, "note": "0 or -1 leaves it", "not": "rover" } ] },
     { "id": 179, "kind": "set_home", "mav": "DO_SET_HOME", "label": "Set home", "loc": true, "p": [
       { "f": "p1", "label": "use this place", "min": 0, "max": 1, "note": "0 sets home where the vehicle is" } ] },
     { "id": 181, "kind": "relay", "mav": "DO_SET_RELAY", "label": "Set relay", "loc": false, "p": [
@@ -79,16 +79,16 @@
       { "f": "p2", "label": "PWM", "min": 500, "max": 2500 },
       { "f": "p3", "label": "count", "min": 0, "max": 65535 },
       { "f": "p4", "label": "cycle", "unit": "s", "min": 0, "max": 3600 } ] },
-    { "id": 188, "kind": "return_path_start", "mav": "DO_RETURN_PATH_START", "label": "Return path starts here", "loc": true, "p": [] },
-    { "id": 189, "kind": "land_start", "mav": "DO_LAND_START", "label": "Landing starts here", "loc": true, "p": [] },
-    { "id": 191, "kind": "go_around", "mav": "DO_GO_AROUND", "label": "Go-around altitude", "loc": true, "p": [] },
-    { "id": 193, "kind": "pause_continue", "mav": "DO_PAUSE_CONTINUE", "label": "Pause or continue", "loc": false, "p": [
+    { "id": 188, "kind": "return_path_start", "mav": "DO_RETURN_PATH_START", "label": "Return path starts here", "loc": true, "not": "rover", "p": [] },
+    { "id": 189, "kind": "land_start", "mav": "DO_LAND_START", "label": "Landing starts here", "loc": true, "not": "rover", "p": [] },
+    { "id": 191, "kind": "go_around", "mav": "DO_GO_AROUND", "label": "Go-around altitude", "loc": true, "not": "rover", "p": [] },
+    { "id": 193, "kind": "pause_continue", "mav": "DO_PAUSE_CONTINUE", "label": "Pause or continue", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "continue", "min": 0, "max": 1, "note": "0 pauses" } ] },
     { "id": 194, "kind": "set_reverse", "mav": "DO_SET_REVERSE", "label": "Drive in reverse", "loc": false, "for": "rover", "p": [
       { "f": "p1", "label": "reverse", "min": 0, "max": 1 } ] },
     { "id": 195, "kind": "roi_location", "mav": "DO_SET_ROI_LOCATION", "label": "Point at a place", "loc": true, "p": [
       { "f": "p1", "label": "gimbal", "min": 0, "max": 255 } ] },
-    { "id": 196, "kind": "roi_wpnext_offset", "mav": "DO_SET_ROI_WPNEXT_OFFSET", "label": "Point at the next waypoint, offset", "loc": false, "p": [
+    { "id": 196, "kind": "roi_wpnext_offset", "mav": "DO_SET_ROI_WPNEXT_OFFSET", "label": "Point at the next waypoint, offset", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "gimbal", "min": 0, "max": 255 } ], "xyz": [
       { "f": "x", "label": "pitch offset", "unit": "deg", "min": -180, "max": 180 },
       { "f": "y", "label": "roll offset", "unit": "deg", "min": -180, "max": 180 },
@@ -112,7 +112,7 @@
       { "f": "p4", "label": "focus lock" } ], "xyz": [
       { "f": "x", "label": "shoot", "note": "1 takes a photo" },
       { "f": "y", "label": "command id" } ] },
-    { "id": 205, "kind": "mount_control", "mav": "DO_MOUNT_CONTROL", "label": "Aim gimbal", "loc": false, "p": [
+    { "id": 205, "kind": "mount_control", "mav": "DO_MOUNT_CONTROL", "label": "Aim gimbal", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "pitch", "unit": "deg", "min": -180, "max": 180 },
       { "f": "p2", "label": "roll", "unit": "deg", "min": -180, "max": 180 },
       { "f": "p3", "label": "yaw", "unit": "deg", "min": -360, "max": 360 } ] },
@@ -122,7 +122,7 @@
       { "f": "p4", "label": "camera", "min": 0, "max": 255 } ] },
     { "id": 207, "kind": "fence_enable", "mav": "DO_FENCE_ENABLE", "label": "Fence", "loc": false, "p": [
       { "f": "p1", "label": "action", "min": 0, "max": 2, "note": "0 off, 1 on, 2 floor off" } ] },
-    { "id": 208, "kind": "parachute", "mav": "DO_PARACHUTE", "label": "Parachute", "loc": false, "p": [
+    { "id": 208, "kind": "parachute", "mav": "DO_PARACHUTE", "label": "Parachute", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "action", "min": 0, "max": 2, "note": "0 disable, 1 enable, 2 release" } ] },
     { "id": 210, "kind": "inverted_flight", "mav": "DO_INVERTED_FLIGHT", "label": "Inverted flight", "loc": false, "for": "plane", "p": [
       { "f": "p1", "label": "inverted", "min": 0, "max": 1 } ] },
@@ -133,8 +133,8 @@
       { "f": "p1", "label": "on", "min": 0, "max": 1 } ] },
     { "id": 213, "kind": "set_yaw_speed", "mav": "NAV_SET_YAW_SPEED", "label": "Heading and speed", "loc": false, "for": "rover", "p": [
       { "f": "p1", "label": "heading", "unit": "deg", "min": -360, "max": 360 },
-      { "f": "p2", "label": "speed", "unit": "m/s", "min": 0, "max": 100 },
-      { "f": "p3", "label": "relative", "min": 0, "max": 1 } ] },
+      { "f": "p2", "label": "speed", "unit": "m/s", "min": -100, "max": 100, "note": "negative drives backwards" },
+      { "f": "p3", "label": "relative", "min": 0, "max": 1, "note": "1 turns by the heading from the current one" } ] },
     { "id": 215, "kind": "resume_repeat_dist", "mav": "DO_SET_RESUME_REPEAT_DIST", "label": "Resume rewind distance", "loc": false, "p": [
       { "f": "p1", "label": "distance", "unit": "m", "min": 0, "max": 65535 } ] },
     { "id": 216, "kind": "sprayer", "mav": "DO_SPRAYER", "label": "Sprayer", "loc": false, "p": [
@@ -152,7 +152,7 @@
       { "f": "p2", "label": "minimum altitude", "unit": "m" },
       { "f": "p3", "label": "maximum altitude", "unit": "m" },
       { "f": "p4", "label": "horizontal limit", "unit": "m", "min": 0 } ] },
-    { "id": 223, "kind": "engine_control", "mav": "DO_ENGINE_CONTROL", "label": "Engine", "loc": false, "p": [
+    { "id": 223, "kind": "engine_control", "mav": "DO_ENGINE_CONTROL", "label": "Engine", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "start", "min": 0, "max": 1, "note": "0 stops" },
       { "f": "p2", "label": "cold start", "min": 0, "max": 1 },
       { "f": "p3", "label": "height delay", "unit": "m", "min": 0, "max": 655 },
@@ -194,7 +194,7 @@
       { "f": "p1", "label": "stream", "min": 0, "max": 255 } ] },
     { "id": 3000, "kind": "vtol_transition", "mav": "DO_VTOL_TRANSITION", "label": "VTOL transition", "loc": false, "for": "plane", "p": [
       { "f": "p1", "label": "state", "min": 3, "max": 4, "note": "3 multicopter, 4 fixed wing" } ] },
-    { "id": 42600, "kind": "winch", "mav": "DO_WINCH", "label": "Winch", "loc": false, "p": [
+    { "id": 42600, "kind": "winch", "mav": "DO_WINCH", "label": "Winch", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "winch", "min": 0, "max": 255 },
       { "f": "p2", "label": "action", "min": 0, "max": 2, "note": "0 relax, 1 length, 2 rate" },
       { "f": "p3", "label": "length", "unit": "m", "note": "negative winds in" },
@@ -206,7 +206,7 @@
       { "f": "p4", "label": "argument 2" } ], "xyz": [
       { "f": "x", "label": "argument 3", "min": -32768, "max": 32767 },
       { "f": "y", "label": "argument 4", "min": -32768, "max": 32767 } ] },
-    { "id": 42703, "kind": "attitude_time", "mav": "NAV_ATTITUDE_TIME", "label": "Hold an attitude", "loc": false, "p": [
+    { "id": 42703, "kind": "attitude_time", "mav": "NAV_ATTITUDE_TIME", "label": "Hold an attitude", "loc": false, "not": "rover", "p": [
       { "f": "p1", "label": "time", "unit": "s", "min": 0, "max": 65535 },
       { "f": "p2", "label": "roll", "unit": "deg", "min": -180, "max": 180 },
       { "f": "p3", "label": "pitch", "unit": "deg", "min": -90, "max": 90 },

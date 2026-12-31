@@ -15,7 +15,9 @@ const PREARM_STEP: [RegExp, string][] = [
   [/accel|gyro|\bINS\b|AHRS_ORIENTATION|AHRS_TRIM|level|inconsistent/i, "level"],
   [/\bRC\b|radio|throttle below/i, "radio"],
   [/fs_|failsafe/i, "failsafe"],
-  [/motors|frame|servo/i, "motors"],
+  // Rover names its drive: "check skid steering config", "no motor, sail or scripting outputs defined".
+  [/motors|no motor|steering|relay function|frame|servo/i, "motors"],
+  [/^Mode not/i, "modes"],
   [/airspeed|ARSPD/i, "airspeed"],
 ];
 

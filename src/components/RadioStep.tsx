@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { askAssistant } from "../lib/assistantAsk";
 import { STEP_BUTTONS } from "../i18n/starters";
-import { AUX_NAMES, AUX_PICK, STICKS, channelOf, endsOf, pnum, stickPos, sticksCalibrated, type Stick } from "../lib/radio";
+import { AUX_NAMES, AUX_PICK, STICKS, channelOf, endsOf, pnum, stickPos, sticksCalibrated, sticksFor, type Stick } from "../lib/radio";
 import { useParamValues } from "../lib/paramMeta";
 import { noteUi, sameParam, send, writeParam } from "../mav/cmd";
 import { getLatest, getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
@@ -12,6 +12,10 @@ import { SensorWizard } from "./SensorWizard";
 import { Icon } from "./MotorSetup";
 import { StepNum } from "./OutputSetup";
 import { StepPreArm } from "./StepPreArm";
+import { modeChannel } from "../lib/flightModes";
+import { isOmni, roverDrive } from "../lib/roverDrive";
+import { vehicleOf, type Vehicle } from "../lib/vehicle";
+import { useStorePicked, useVehicle } from "../mav/view";
 
 /**
  * Radio: the transmitter drawn with the live sticks, then three jobs: the receiver is sending, the stick ends are
@@ -19,26 +23,35 @@ import { StepPreArm } from "./StepPreArm";
  * failsafe, aux functions and the receiver port are elsewhere.
  */
 
-/** The picker's value for the flight mode switch: not an RCx_OPTION, it moves FLTMODE_CH. */
+/** The picker's value for the flight mode switch: not an RCx_OPTION, it moves FLTMODE_CH (MODE_CH on a rover). */
 const MODE_PICK = -1;
 
 const okPwm = (v: number | undefined): v is number => typeof v === "number" && v >= 800 && v <= 2200;
 
+/** Channels a sending receiver has at least: a surface radio can have two or three, any other has the four sticks. */
+const channelsNeeded = (vehicle: Vehicle) => (vehicle === "rover" ? 2 : 4);
+
 /** While the app's virtual sticks override channels 1–4, the board reports them instead of the transmitter. */
 function OverrideNote() {
   const t = useT();
+  const rover = useVehicle() === "rover";
   return (
     <div className="mw-note warn rs-override">
       {Icon.warn()}
-      <span>{t("Virtual sticks are overriding roll, pitch, throttle and yaw (the pilot-stick panel or the assistant). The board shows them, not your transmitter.")}</span>
+      <span>{t(rover ? "Virtual sticks are overriding steering and throttle (the pilot-stick panel or the assistant). The board shows them, not your transmitter." : "Virtual sticks are overriding roll, pitch, throttle and yaw (the pilot-stick panel or the assistant). The board shows them, not your transmitter.")}</span>
       <button type="button" className="mw-btn quiet" onClick={() => send({ op: "release" })}>{t("Release virtual sticks")}</button>
     </div>
   );
 }
 
-/** Mode 2 transmitter from the front. Positions are -1..1; `hl` is the stick being asked for, with an arrow toward `to`. */
+/**
+ * Mode 2 transmitter from the front. Positions are -1..1; `hl` is the stick being asked for, with an arrow toward `to`.
+ * A rover's steering is on the right stick and its throttle on the left, as ArduPilot's default channels put them.
+ */
 export function Transmitter({ left, right, hl, to, ends, dim }: { left: [number, number]; right: [number, number]; hl?: Stick | null; to?: [number, number] | null; ends?: boolean; dim?: boolean }) {
   const t = useT();
+  const rover = useVehicle() === "rover";
+  const omni = useStorePicked((s) => rover && isOmni(roverDrive(s.params)));
   const G = 46;
   const gimbal = (cx: number, [x, y]: [number, number], axisX: Stick, axisY: Stick, label: string) => {
     const sx = cx + x * (G - 10);
@@ -63,8 +76,8 @@ export function Transmitter({ left, right, hl, to, ends, dim }: { left: [number,
       <line x1="150" y1="4" x2="150" y2="26" className="tx-antenna" />
       <rect x="6" y="24" width="288" height="156" rx="26" className="tx-body" />
       {[40, 70, 230, 260].map((x) => <rect key={x} x={x - 4} y="30" width="8" height="16" rx="3" className="tx-switch" />)}
-      {gimbal(84, left, "yaw", "throttle", t("Throttle · Yaw"))}
-      {gimbal(216, right, "roll", "pitch", t("Pitch · Roll"))}
+      {gimbal(84, left, "yaw", "throttle", t(rover ? (omni ? "Throttle · Sideways" : "Throttle") : "Throttle · Yaw"))}
+      {gimbal(216, right, "roll", "pitch", t(rover ? "Steering" : "Pitch · Roll"))}
     </svg>
   );
 }
@@ -74,14 +87,17 @@ function useSticks(): { left: [number, number]; right: [number, number]; raw: Re
   const sample = useSyncExternalStore(subscribe, getLatest, getLatest);
   const params = sample.params ?? {};
   const rc = sample.rc ?? [];
+  const rover = vehicleOf(sample.frame) === "rover";
   const raw = {} as Record<Stick, number | null>;
   const pos = {} as Record<Stick, number>;
   for (const s of STICKS) {
     const ch = channelOf(params, s.key);
     const v = rc[ch - 1];
     raw[s.key] = okPwm(v) ? v : null;
-    pos[s.key] = stickPos(v ?? 0, endsOf(params, ch), s.key);
+    pos[s.key] = stickPos(v ?? 0, endsOf(params, ch), s.key, rover);
   }
+  // A rover has no pitch stick: what its channel carries is not drawn.
+  if (rover) return { left: [isOmni(roverDrive(params)) ? pos.yaw : 0, pos.throttle], right: [pos.roll, 0], raw };
   // Pitch forward lowers the channel, so up on the gimbal is the negative of the stick value.
   return { left: [pos.yaw, pos.throttle], right: [pos.roll, -pos.pitch], raw };
 }
@@ -102,20 +118,25 @@ export function RadioStep() {
   const params = sample.params || {};
   const nums = live.live_nums ?? {};
   const sticks = useSticks();
+  const vehicle = vehicleOf(sample.frame);
+  const rover = vehicle === "rover";
+  const stickList = sticksFor(vehicle, params);
   const [open, setOpen] = useState<null | "ends" | "directions">(null);
   const ready = live.ok && !live.armed;
   const count = nums["RC_CHANNELS.chancount"];
   const rssi = nums["RC_CHANNELS.rssi"];
   const rc = live.rc ?? [];
-  const sending = live.ok && (typeof count === "number" ? count > 0 : true) && rc.filter(okPwm).length >= 4;
+  const sending = live.ok && (typeof count === "number" ? count > 0 : true) && rc.filter(okPwm).length >= channelsNeeded(vehicle);
   const protocol = protocolOf(live.texts);
   const quality = typeof rssi === "number" && rssi < 255 ? Math.round((rssi / 254) * 100) : null;
   const linkText = [protocol, typeof count === "number" && count > 0 ? t("{n} channels", { n: count }) : null, quality != null ? t("link {n}%", { n: quality }) : null].filter(Boolean).join(" · ");
-  const calibrated = sticksCalibrated(params);
-  const reversed = STICKS.filter((s) => endsOf(params, channelOf(params, s.key)).reversed).map((s) => t(s.name));
-  const modeCh = Math.round(pnum(params, "FLTMODE_CH") ?? pnum(params, "MODE_CH") ?? 5);
+  const calibrated = sticksCalibrated(params, stickList);
+  const reversed = stickList.filter((s) => endsOf(params, channelOf(params, s.key)).reversed).map((s) => t(s.name));
+  const modeChan = modeChannel(vehicle);
+  const modeCh = Math.round(pnum(params, modeChan.param) ?? modeChan.def);
   const chans = Math.max(8, typeof count === "number" ? Math.min(16, count) : 8);
-  const stickOf = (ch: number) => STICKS.find((s) => channelOf(params, s.key) === ch);
+  const stickOf = (ch: number) => stickList.find((s) => channelOf(params, s.key) === ch);
+  const modeLabel = rover ? "Driving mode" : "Flight mode";
   const [fnBusy, setFnBusy] = useState(false);
   const [fnError, setFnError] = useState("");
   const optionOf = (ch: number) => Math.round(pnum(params, `RC${ch}_OPTION`) ?? 0);
@@ -125,23 +146,23 @@ export function RadioStep() {
     return 0;
   };
   // Every RCx_OPTION the firmware documents; the short built-in list until that arrives.
-  const optionNames = useParamValues(sample.frame === "plane" ? "plane" : "copter").RC1_OPTION;
+  const optionNames = useParamValues(vehicle).RC1_OPTION;
   const auxName = (n: number) => optionNames?.[String(n)] ?? AUX_NAMES[n];
   const pickList = (current: number) => {
     const list = optionNames
       ? Object.keys(optionNames).map(Number).filter((n) => Number.isFinite(n) && n > 0)
-      : AUX_PICK[sample.frame === "plane" ? "plane" : "copter"];
+      : AUX_PICK[vehicle];
     const all = current > 0 && !list.includes(current) ? [current, ...list] : list;
     return [...all].sort((a, b) => a - b);
   };
   /**
    * Gives a channel a function. An aux function moves here from any channel that had it (ArduPilot refuses to arm with
-   * one twice); Flight mode moves FLTMODE_CH here and clears this channel's aux function.
+   * one twice); Flight mode moves the mode channel here and clears this channel's aux function.
    */
   async function setFunction(ch: number, value: number) {
     const writes: [string, number][] = [];
     if (value === MODE_PICK) {
-      writes.push([`RC${ch}_OPTION`, 0], ["FLTMODE_CH", ch]);
+      writes.push([`RC${ch}_OPTION`, 0], [modeChan.param, ch]);
     } else {
       if (value > 0) for (let c = 1; c <= 16; c++) if (c !== ch && optionOf(c) === value) writes.push([`RC${c}_OPTION`, 0]);
       writes.push([`RC${ch}_OPTION`, value]);
@@ -180,7 +201,7 @@ export function RadioStep() {
         </div>
         <div className="ms-cards">
           <div className="ms-card">
-            <div className="ms-card-head"><b>{t("Radio")}</b><span className="ms-fix">{t("Transmitter on, propellers off")}</span></div>
+            <div className="ms-card-head"><b>{t("Radio")}</b><span className="ms-fix">{t(rover ? "Transmitter on, wheels off the ground" : "Transmitter on, propellers off")}</span></div>
             {job(1, sending ? "done" : "warn", "Receiver", sending ? linkText || t("Sticks are arriving.") : t("Nothing from the receiver"), "", null)}
             {!sending && live.ok ? (
               <div className="rs-check">
@@ -192,7 +213,7 @@ export function RadioStep() {
             ) : null}
             {job(2, calibrated ? "done" : sending ? "warn" : "todo", "Stick ends", !sending ? t("Needs a signal") : calibrated ? t("Calibrated") : t("ArduPilot's defaults, 1100 to 1900: not calibrated"), t("Calibrate"), () => setOpen("ends"), !calibrated)}
             {job(3, reversed.length ? "done" : "todo", "Directions", !sending ? t("Needs a signal") : reversed.length ? t("Reversed: {list}", { list: reversed.join(", ") }) : t("Check that each stick moves the way ArduPilot expects."), t("Check"), () => setOpen("directions"), !!calibrated && !reversed.length)}
-            <span className="ms-hint">{t("The mode switch is on Flight modes; what the radio does when the signal is lost is on Failsafes.")}</span>
+            <span className="ms-hint">{t(rover ? "The mode switch is on Driving modes; what the radio does when the signal is lost is on Failsafes." : "The mode switch is on Flight modes; what the radio does when the signal is lost is on Failsafes.")}</span>
           </div>
           {radioStatus ? (
             <div className="ms-card">
@@ -205,7 +226,7 @@ export function RadioStep() {
       </div>
       {sending ? (
         <>
-          <h4 className="sov-sect pas-sect"><span>{t("Channels")}</span><span className="pas-src">{t("what each channel does · sticks 1–4 follow RCMAP")}</span></h4>
+          <h4 className="sov-sect pas-sect"><span>{t("Channels")}</span><span className="pas-src">{t(rover ? "what each channel does · the sticks follow RCMAP" : "what each channel does · sticks 1–4 follow RCMAP")}</span></h4>
           {fnError ? <div className="mw-note warn">{Icon.warn()}<span>{fnError}</span></div> : null}
           <div className="cps-table" role="table">
             <div className="rs-tr head" role="row"><span>CH</span><span>{t("Function")}</span><span>{t("Now")}</span><span /><span>{t("Min · trim · max")}</span></div>
@@ -214,7 +235,7 @@ export function RadioStep() {
               const v = rc[ch - 1];
               const stick = stickOf(ch);
               const option = Math.round(pnum(params, `RC${ch}_OPTION`) ?? 0);
-              const use = stick ? t(stick.name) : ch === modeCh ? t("Flight mode") : option ? auxName(option) ?? `RC${ch}_OPTION ${option}` : "—";
+              const use = stick ? t(stick.name) : ch === modeCh ? t(modeLabel) : option ? auxName(option) ?? `RC${ch}_OPTION ${option}` : "—";
               const current = ch === modeCh ? MODE_PICK : option;
               const p = (x: number) => Math.max(0, Math.min(100, ((x - 900) / 1200) * 100));
               return (
@@ -226,11 +247,11 @@ export function RadioStep() {
                         aria-label={t("Function of channel {n}", { n: ch })}
                         value={current}
                         disabled={!ready || fnBusy || ch === modeCh}
-                        title={ch === modeCh ? t("Pick Flight mode on another channel to free this one.") : undefined}
+                        title={ch === modeCh ? t(rover ? "Pick Driving mode on another channel to free this one." : "Pick Flight mode on another channel to free this one.") : undefined}
                         onChange={(ev) => void setFunction(ch, Number(ev.target.value))}
                       >
                         <option value={0}>—</option>
-                        <option value={MODE_PICK}>{t("Flight mode")}</option>
+                        <option value={MODE_PICK}>{t(modeLabel)}</option>
                         {pickList(current).map((n) => {
                           const elsewhere = usedOn(n, ch);
                           return <option key={n} value={n}>{`${n}: ${auxName(n) ?? "?"}` + (elsewhere ? ` · CH${elsewhere}` : "")}</option>;
@@ -277,7 +298,8 @@ const SWITCH_SPAN = 200;
 
 /**
  * Stick ends: sweep every stick (and switch) to its ends, then centre with throttle down. Writes RCn_MIN, RCn_MAX and
- * RCn_TRIM for each channel that moved; the throttle's trim is its low end, as ArduPilot uses it.
+ * RCn_TRIM for each channel that moved; the throttle's trim is its low end, as ArduPilot uses it, and on a rover its
+ * middle, which is stop.
  */
 export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (report?: WizardClose) => void; onNext?: () => void; fromAssistant?: boolean }) {
   const t = useT();
@@ -288,11 +310,15 @@ export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState<Record<number, [number, number, number]>>({});
-  const stickCh = STICKS.map((s) => channelOf(params, s.key));
+  const vehicle = vehicleOf(sample.frame);
+  const rover = vehicle === "rover";
+  const stickList = sticksFor(vehicle, params);
+  const need = channelsNeeded(vehicle);
+  const stickCh = stickList.map((s) => channelOf(params, s.key));
   const thrCh = channelOf(params, "throttle");
   // A plane with FLIGHT_OPTIONS bit 10 (CENTER_THROTTLE_TRIM) takes zero thrust from the throttle trim, and will not arm
   // unless it is between 1250 and 1750; everywhere else the throttle's trim is its low end.
-  const centreThrottle = sample.frame === "plane" && ((Math.round(pnum(params, "FLIGHT_OPTIONS") ?? 0) & 1024) !== 0);
+  const centreThrottle = rover || (vehicle === "plane" && (Math.round(pnum(params, "FLIGHT_OPTIONS") ?? 0) & 1024) !== 0);
   const n = Math.min(16, Math.max(8, rc.length));
 
   // Ends: widen each channel's seen range.
@@ -315,7 +341,7 @@ export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (
 
   // Centre: roll, pitch and yaw near the middle of their swept range and the throttle fully down (centred instead on a
   // plane with a centred throttle); the user presses Next when they rest there. The throttle's trim is its low end.
-  const offCentre = phase === "centre" ? STICKS.filter((s) => {
+  const offCentre = phase === "centre" ? stickList.filter((s) => {
     const ch = channelOf(params, s.key);
     const v = rc[ch - 1];
     if (!seen[ch] || !okPwm(v)) return true;
@@ -347,7 +373,7 @@ export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (
   }
 
   const p = (x: number) => Math.max(0, Math.min(100, ((x - 900) / 1200) * 100));
-  const rows = STICKS.map((s) => {
+  const rows = stickList.map((s) => {
     const ch = channelOf(params, s.key);
     const [lo, hi] = seen[ch] ?? [0, 0];
     const v = rc[ch - 1];
@@ -362,9 +388,9 @@ export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (
       </div>
     );
   });
-  const stuck = phase === "ends" && Object.keys(seen).length > 0 ? STICKS.filter((s) => {
+  const stuck = phase === "ends" && Object.keys(seen).length > 0 ? stickList.filter((s) => {
     const ch = channelOf(params, s.key);
-    return seen[ch] && seen[ch][1] - seen[ch][0] < 20 && STICKS.some((o) => moved(channelOf(params, o.key), STICK_SPAN));
+    return seen[ch] && seen[ch][1] - seen[ch][0] < 20 && stickList.some((o) => moved(channelOf(params, o.key), STICK_SPAN));
   }) : [];
 
   let body;
@@ -376,31 +402,31 @@ export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (
         <div className="mw-checks">
           <span className={sample.ok ? "ok" : "bad"}>{sample.ok ? Icon.check("var(--ok)", 12) : Icon.x("var(--hot)", 12)}{t(sample.ok ? "Connected" : "No link")}</span>
           <span className={sample.armed ? "bad" : "ok"}>{sample.armed ? Icon.x("var(--hot)", 12) : Icon.check("var(--ok)", 12)}{t(sample.armed ? "Armed" : "Disarmed")}</span>
-          <span className={rc.filter(okPwm).length >= 4 ? "ok" : "bad"}>{rc.filter(okPwm).length >= 4 ? Icon.check("var(--ok)", 12) : Icon.x("var(--hot)", 12)}{t(rc.filter(okPwm).length >= 4 ? "Receiver sending" : "No signal")}</span>
+          <span className={rc.filter(okPwm).length >= need ? "ok" : "bad"}>{rc.filter(okPwm).length >= need ? Icon.check("var(--ok)", 12) : Icon.x("var(--hot)", 12)}{t(rc.filter(okPwm).length >= need ? "Receiver sending" : "No signal")}</span>
         </div>
-        <span className="mw-dim mw-sm">{t("Propellers off: the motors can start while the sticks move. Transmitter trims at zero.")}</span>
+        <span className="mw-dim mw-sm">{t(rover ? "Wheels off the ground, or the boat held: the motors can start while the sticks move. Transmitter trims at zero." : "Propellers off: the motors can start while the sticks move. Transmitter trims at zero.")}</span>
         {sample.rc_override ? <OverrideNote /> : null}
       </>
     );
-    footer = (<><button type="button" className="mw-btn text" onClick={leave}>{t("Cancel")}</button><button type="button" className="mw-btn primary" disabled={!ready || rc.filter(okPwm).length < 4 || !!sample.rc_override} onClick={() => { setSeen({}); setPhase("ends"); }}><span>{t("Start")}</span>{Icon.chevR()}</button></>);
+    footer = (<><button type="button" className="mw-btn text" onClick={leave}>{t("Cancel")}</button><button type="button" className="mw-btn primary" disabled={!ready || rc.filter(okPwm).length < need || !!sample.rc_override} onClick={() => { setSeen({}); setPhase("ends"); }}><span>{t("Start")}</span>{Icon.chevR()}</button></>);
   } else if (phase === "ends") {
     body = (
       <>
-        <div className="mw-headline"><h3>{t("Move every stick to its ends")}</h3><p>{t("Circle both sticks to the corners a few times, and flip each switch through its positions. Each bar widens as it sees new ends.")}</p></div>
+        <div className="mw-headline"><h3>{t("Move every stick to its ends")}</h3><p>{t(rover ? "Move the steering and the throttle fully both ways a few times, and flip each switch through its positions. Each bar widens as it sees new ends." : "Circle both sticks to the corners a few times, and flip each switch through its positions. Each bar widens as it sees new ends.")}</p></div>
         <div className="rs-rrs">{rows}</div>
         {stuck.length ? <div className="mw-note warn">{Icon.warn()}<span>{t("{name} is not moving. The transmitter may send it on another channel; the assistant can set the stick map (RCMAP).", { name: stuck.map((s) => t(s.name)).join(", ") })}</span></div> : null}
-        <div className={`mw-note ${allSticks ? "ok" : "warn"}`}><i className="sw-dot" /><span>{t(allSticks ? "All four sticks reached their ends." : "Keep moving: every stick needs to reach both ends.")}</span></div>
+        <div className={`mw-note ${allSticks ? "ok" : "warn"}`}><i className="sw-dot" /><span>{t(allSticks ? (rover ? "Every stick reached its ends." : "All four sticks reached their ends.") : "Keep moving: every stick needs to reach both ends.")}</span></div>
       </>
     );
     footer = (<><button type="button" className="mw-btn text" onClick={leave}>{t("Cancel")}</button><button type="button" className="mw-btn primary" disabled={!allSticks} onClick={() => setPhase("centre")}><span>{t("Next")}</span>{Icon.chevR()}</button></>);
   } else if (phase === "centre") {
     body = (
       <>
-        <div className="mw-headline"><h3>{t(centreThrottle ? "Centre the sticks" : "Centre the sticks, throttle down")}</h3><p>{t(centreThrottle ? "Let go of roll, pitch and yaw so they rest in the middle, and put the throttle in the middle too, then press Next. This plane uses a centred throttle (FLIGHT_OPTIONS 1024): its trim is the zero-thrust point." : "Let go of roll, pitch and yaw so they rest in the middle, pull the throttle fully down, then press Next.")}</p></div>
+        <div className="mw-headline"><h3>{t(centreThrottle ? "Centre the sticks" : "Centre the sticks, throttle down")}</h3><p>{t(rover ? "Let go of the steering and put the throttle in the middle, then press Next. On a rover the middle of the throttle is stop: up drives forward, down drives back." : centreThrottle ? "Let go of roll, pitch and yaw so they rest in the middle, and put the throttle in the middle too, then press Next. This plane uses a centred throttle (FLIGHT_OPTIONS 1024): its trim is the zero-thrust point." : "Let go of roll, pitch and yaw so they rest in the middle, pull the throttle fully down, then press Next.")}</p></div>
         <div className="rs-rrs">{rows}</div>
         {offCentre.length
           ? <div className="mw-note warn">{Icon.warn()}<span>{t("Not there yet: {list}.", { list: offCentre.map((x) => t(x.key === "throttle" && !centreThrottle ? "throttle not fully down" : "{name} not centred", { name: t(x.name) })).join(", ") })}</span></div>
-          : <div className="mw-note ok"><i className="sw-dot" /><span>{t(centreThrottle ? "All four sticks are centred." : "Sticks centred, throttle down.")}</span></div>}
+          : <div className="mw-note ok"><i className="sw-dot" /><span>{t(rover ? "The sticks are centred." : centreThrottle ? "All four sticks are centred." : "Sticks centred, throttle down.")}</span></div>}
       </>
     );
     footer = (
@@ -414,7 +440,7 @@ export function RadioEndsWizard({ onClose, onNext, fromAssistant }: { onClose: (
       <>
         <div className="mw-headline"><h3>{t(busy ? "Saving…" : "Stick ends saved")}</h3><p>{t("ArduPilot uses them at once; no reboot.")}</p></div>
         <div className="mw-sums rs-sums">
-          {STICKS.map((s) => {
+          {stickList.map((s) => {
             const ch = channelOf(params, s.key);
             const v = saved[ch];
             return <div key={s.key} className="mw-sum"><span className="mw-dim mw-sm">{`${t(s.name)} · CH${ch}`}</span><b>{v ? `${v[0]} · ${v[1]} · ${v[2]}` : "—"}</b></div>;
@@ -456,8 +482,10 @@ export function RadioDirectionsWizard({ onClose, fromAssistant }: { onClose: (re
   const [written, setWritten] = useState(false);
   const base = useRef<number | null>(null);
   const since = useRef<{ at: number; sign: 1 | -1 } | null>(null);
-  const done = index >= STICKS.length;
-  const s = STICKS[Math.min(index, STICKS.length - 1)];
+  const rover = vehicleOf(sample.frame) === "rover";
+  const stickList = sticksFor(vehicleOf(sample.frame), params);
+  const done = index >= stickList.length;
+  const s = stickList[Math.min(index, stickList.length - 1)];
   const ch = channelOf(params, s.key);
   const v = rc[ch - 1];
 
@@ -492,17 +520,17 @@ export function RadioDirectionsWizard({ onClose, fromAssistant }: { onClose: (re
   const need = (k: Stick): boolean | null => {
     const sign = found[k];
     if (sign == null) return null;
-    const st = STICKS.find((x) => x.key === k)!;
+    const st = stickList.find((x) => x.key === k)!;
     return sign !== st.expect;
   };
-  const changes = STICKS.flatMap((st) => {
+  const changes = stickList.flatMap((st) => {
     const r = need(st.key);
     if (r == null) return [];
     const c = channelOf(params, st.key);
     const cur = (pnum(params, `RC${c}_REVERSED`) ?? 0) !== 0;
     return r === cur ? [] : [[`RC${c}_REVERSED`, r ? 1 : 0] as [string, number]];
   });
-  const leave = () => onClose({ outcome: done ? "completed" : "cancelled", measures: { ...Object.fromEntries(STICKS.map((st) => [st.key, need(st.key) == null ? null : need(st.key) ? "reversed" : "right way"])), written: written ? 1 : 0 } });
+  const leave = () => onClose({ outcome: done ? "completed" : "cancelled", measures: { ...Object.fromEntries(stickList.map((st) => [st.key, need(st.key) == null ? null : need(st.key) ? "reversed" : "right way"])), written: written ? 1 : 0 } });
 
   async function write() {
     setBusy(true);
@@ -514,7 +542,7 @@ export function RadioDirectionsWizard({ onClose, fromAssistant }: { onClose: (re
 
   const rows = (
     <div className="rs-drs">
-      {STICKS.map((st, i) => {
+      {stickList.map((st, i) => {
         const r = need(st.key);
         const cls = i === index && !done ? "on" : r == null ? "" : r ? "rev" : "ok";
         return (
@@ -535,7 +563,7 @@ export function RadioDirectionsWizard({ onClose, fromAssistant }: { onClose: (re
         <div className="mw-headline"><h3>{t(s.ask)}</h3><p>{t("Hold it there. The wizard reads which way the channel moves.")}</p></div>
         {sample.rc_override ? <OverrideNote /> : <div className="mw-note ok"><i className="sw-dot" /><span>{okPwm(v) ? t("CH{n} at {v}", { n: ch, v }) : t("No signal")}</span></div>}
         {rows}
-        {s.key === "throttle" ? <span className="mw-dim mw-sm">{t("Propellers off. The board stays disarmed; nothing spins.")}</span> : null}
+        {s.key === "throttle" ? <span className="mw-dim mw-sm">{t(rover ? "The board stays disarmed; nothing drives." : "Propellers off. The board stays disarmed; nothing spins.")}</span> : null}
       </>
     );
     footer = (<><button type="button" className="mw-btn text" onClick={leave}>{t("Cancel")}</button>{index > 0 ? <button type="button" className="mw-btn quiet" onClick={() => setIndex(index - 1)}>{t("Back")}</button> : <span />}</>);
@@ -563,8 +591,8 @@ export function RadioDirectionsWizard({ onClose, fromAssistant }: { onClose: (re
     <SensorWizard
       title={t("Check the stick directions")}
       fromAssistant={fromAssistant}
-      steps={[t("Roll"), t("Pitch"), t("Throttle"), t("Yaw"), t("Result")]}
-      step={Math.min(index, 4)}
+      steps={[...stickList.map((st) => t(st.name)), t("Result")]}
+      step={Math.min(index, stickList.length)}
       left={<div className="sw-art"><Transmitter left={sticks.left} right={sticks.right} hl={done ? null : s.key} to={done ? null : s.to} /></div>}
       body={<>{body}{message ? <div className="mw-note warn">{Icon.warn()}<span>{t(message)}</span></div> : null}</>}
       footer={footer}

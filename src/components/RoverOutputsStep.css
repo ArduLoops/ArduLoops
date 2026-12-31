@@ -1,0 +1,8 @@
+@layer components {
+  .rvo-mtm { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .rvo-mtm label { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--dim); font-size: 11px; }
+  .rvo-mtm input { width: 100%; font-variant-numeric: tabular-nums; }
+  .rvo-power { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+  .rvo-power input { flex: 1; min-width: 0; }
+  .rvo-power b { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+}

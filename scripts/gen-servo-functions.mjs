@@ -14,7 +14,7 @@ if (start < 0 || end < 0) throw new Error("SERVOn_FUNCTION block not found");
 const block = src.slice(start, end);
 
 // Vehicle-tagged lines say which firmware has the value: "// @Values{Plane, Copter}: 2:Flap,3:FlapAuto"
-const lists = { copter: new Map(), plane: new Map() };
+const lists = { copter: new Map(), plane: new Map(), rover: new Map() };
 for (const m of block.matchAll(/\/\/ @Values\{([^}]*)\}:\s*(.*)/g)) {
   const vehicles = m[1].split(",").map((v) => v.trim().toLowerCase());
   for (const item of m[2].split(",")) {
@@ -36,6 +36,10 @@ ${dump(lists.copter)}
 export const PLANE_FUNCTIONS: [number, string][] = [
 ${dump(lists.plane)}
 ];
+
+export const ROVER_FUNCTIONS: [number, string][] = [
+${dump(lists.rover)}
+];
 `;
 writeFileSync(join(root, "src", "lib", "servoFunctionData.ts"), out);
-console.log(`copter ${lists.copter.size}, plane ${lists.plane.size}`);
+console.log(`copter ${lists.copter.size}, plane ${lists.plane.size}, rover ${lists.rover.size}`);

@@ -1,5 +1,8 @@
 // The simulator this app runs: what is running, start it with a physics and a model file, and stop it.
 
+/// The vehicles this app has a simulator of.
+const SITL_VEHICLES: [&str; 3] = ["copter", "plane", "rover"];
+
 /// `sitl_status`, `sitl_start` and `sitl_stop`, with the physics ids of `crate::sitl_catalog` in `sitl_start`.
 fn sitl_tools_into(tools: &mut Value) {
     use crate::sitl_catalog::{models, CATALOG};
@@ -26,8 +29,7 @@ fn sitl_tools_into(tools: &mut Value) {
             .collect::<Vec<_>>()
             .join("; ")
     };
-    let mut all_ids = ids("copter");
-    all_ids.extend(ids("plane"));
+    let all_ids: Vec<String> = SITL_VEHICLES.iter().flat_map(|v| ids(v)).collect();
     let options: Vec<String> = CATALOG.plane_options.iter().map(|o| o.suffix.clone()).collect();
     let option_text: Vec<String> = CATALOG.plane_options.iter().map(|o| format!("`{}` {}: {}", o.suffix, o.label, o.does)).collect();
     list.push(json!({
@@ -39,7 +41,7 @@ fn sitl_tools_into(tools: &mut Value) {
         "parameters": {
             "type": "object",
             "properties": {
-                "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "The vehicle `model` belongs to." },
+                "vehicle": { "type": "string", "enum": SITL_VEHICLES, "description": "The vehicle `model` belongs to." },
                 "model": { "type": "string", "enum": all_ids, "description": "A physics id from `sitl_start`, for its model file keys." }
             }
         }
@@ -55,14 +57,14 @@ fn sitl_tools_into(tools: &mut Value) {
         "parameters": {
             "type": "object",
             "properties": {
-                "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "`copter` runs arducopter, `plane` runs arduplane (also QuadPlane)." },
-                "model": { "type": "string", "enum": all_ids, "description": format!("The physics. Copter: {}. Plane: {}.", describe("copter"), describe("plane")) },
+                "vehicle": { "type": "string", "enum": SITL_VEHICLES, "description": "`copter` runs arducopter, `plane` runs arduplane (also QuadPlane), `rover` runs ardurover (also boats and the balance bot)." },
+                "model": { "type": "string", "enum": all_ids, "description": format!("The physics. Copter: {}. Plane: {}. Rover: {}.", describe("copter"), describe("plane"), describe("rover")) },
                 "options": { "type": "array", "items": { "type": "string", "enum": options }, "description": format!("Plane options added to the physics name, for physics marked options: {}.", option_text.join("; ")) },
                 "model_json": { "type": "object", "description": "The model file: keys from `sitl_status` with `model`, each a number or [x, y, z]. Omit for the built-in physics." },
                 "home": { "type": "string", "description": "Home as `lat,lon,alt_m,heading_deg`. Omit for the app's default home." },
                 "speedup": { "type": "number", "description": "Simulation speed, 1 to 10. Omit for 1." },
                 "wipe": { "type": "boolean", "description": "Erase the stored parameters at this start, so the physics' parameters and the model file's frame defaults apply. Omit to keep them. A later reboot keeps the parameters either way." },
-                "init": { "type": "boolean", "description": "After the start, write the app's stand parameters as the rail's Init does: sensor calibration and a flyable tune, then the physics' frame parameters. A fresh EEPROM has no accelerometer calibration and refuses to arm without it." },
+                "init": { "type": "boolean", "description": "After the start, write the app's stand parameters as the rail's Init does: sensor calibration and a usable tune, then the physics' frame parameters. A fresh EEPROM has no accelerometer calibration and refuses to arm without it." },
                 "reason": { "type": "string", "description": "Why, in the user's language, for the chat." }
             },
             "required": ["vehicle", "model", "reason"]
@@ -110,7 +112,7 @@ fn sitl_status_tool(args: &Value) -> Value {
     let mut out = sitl_state_json(&bridge_get("/state", 3));
     if let Some(id) = args["model"].as_str().filter(|s| !s.is_empty()) {
         let vehicle = args["vehicle"].as_str().filter(|v| !v.is_empty()).map(str::to_string).unwrap_or_else(|| {
-            if crate::sitl_catalog::find("copter", id).is_some() { "copter".into() } else { "plane".into() }
+            SITL_VEHICLES.iter().find(|v| crate::sitl_catalog::find(v, id).is_some()).unwrap_or(&"plane").to_string()
         });
         match crate::sitl_catalog::find(&vehicle, id) {
             Some(m) => {
@@ -133,10 +135,8 @@ fn sitl_start_tool(args: &Value, sample: &Sample, tx: &Sender<Cmd>) -> Value {
     if sample.ok && !sample.is_simulator() {
         return json!({ "ok": false, "error": "The app is linked to a vehicle that is not a simulator. Starting SITL would move the link to it. Disconnect first, when the user asks for that." });
     }
-    let vehicle = match args["vehicle"].as_str() {
-        Some("plane") => "plane",
-        Some("copter") => "copter",
-        _ => return json!({ "ok": false, "error": "`vehicle` is copter or plane." }),
+    let Some(vehicle) = SITL_VEHICLES.iter().copied().find(|v| args["vehicle"].as_str() == Some(*v)) else {
+        return json!({ "ok": false, "error": "`vehicle` is copter, plane or rover." });
     };
     let id = args["model"].as_str().unwrap_or("").trim();
     let options: Vec<String> = args["options"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -207,9 +207,13 @@ fn catalog_options() -> impl Iterator<Item = &'static crate::sitl_catalog::Plane
     crate::sitl_catalog::CATALOG.plane_options.iter()
 }
 
-/// The rail's Init: the stand dump (sensor calibration, a flyable tune), then the physics' frame parameters.
+/// The rail's Init: the stand dump (sensor calibration, a usable tune), then the physics' frame parameters.
 fn sitl_init(vehicle: &str, id: &str, tx: &Sender<Cmd>) -> Value {
-    let dump = if vehicle == "plane" { include_str!("../../../src/mav/stand-plane.parm") } else { include_str!("../../../src/mav/stand-copter.parm") };
+    let dump = match vehicle {
+        "plane" => include_str!("../../../src/mav/stand-plane.parm"),
+        "rover" => include_str!("../../../src/mav/stand-rover.parm"),
+        _ => include_str!("../../../src/mav/stand-copter.parm"),
+    };
     let mut params = std::collections::HashMap::new();
     for line in dump.lines() {
         let line = line.split('#').next().unwrap_or("").trim();

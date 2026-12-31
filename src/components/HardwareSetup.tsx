@@ -7,6 +7,8 @@ import { BatteryStep } from "./BatteryStep";
 import { AccelStep } from "./AccelStep";
 import { CompassPanel } from "./CompassPanel";
 import { FrameStep } from "./FrameStep";
+import { RoverFrameStep } from "./RoverFrameStep";
+import { RoverOutputsStep } from "./RoverOutputsStep";
 import { PlaneAirframeStep } from "./PlaneAirframeStep";
 import { AirspeedWizard, stepGlance } from "./SetupWizards";
 import { FailsafeStep } from "./FailsafeStep";
@@ -31,8 +33,9 @@ import { getSetupView, getWaitingCards, setSetupView, setViewFocus, subscribeSet
 import { APP_HTTP } from "../mav/link";
 import { PREARM_FRESH_S, preArmState } from "../lib/vehicleHeader";
 import type { Sample } from "../mav/types";
+import type { Vehicle } from "../lib/vehicle";
 import { useSitlLaunch } from "../lib/sitlLaunch";
-import { sitlModel } from "../lib/sitlModels";
+import { sitlLabel, sitlModel } from "../lib/sitlModels";
 import { SitlLaunchStep } from "./SitlLaunchStep";
 import { SensorsStep, sensorsAttention, sensorsForAssistant, useSensorRows } from "./SensorsStep";
 
@@ -41,8 +44,11 @@ function liveNum(sample: Sample, key: string): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-const COPTER_GUIDE = "https://ardupilot.org/copter/docs/configuring-hardware.html";
-const PLANE_GUIDE = "https://ardupilot.org/plane/docs/plane-configuration-landing-page.html";
+const GUIDE: Record<Vehicle, string> = {
+  copter: "https://ardupilot.org/copter/docs/configuring-hardware.html",
+  plane: "https://ardupilot.org/plane/docs/plane-configuration-landing-page.html",
+  rover: "https://ardupilot.org/rover/docs/rover-code-configuration.html",
+};
 
 type Group = "Airframe" | "Sensors" | "Outputs" | "Control" | "Safety" | "Extras";
 
@@ -111,8 +117,15 @@ const MODES: Step = {
   body: "Find the switch channel, then give each position a mode you can fly.",
   kind: "modes",
   group: "Control",
-  params: ["FLTMODE*", "MODE_CH", "MODE*"],
+  params: ["FLTMODE*"],
   wizard: "modes",
+};
+
+const DRIVING_MODES: Step = {
+  ...MODES,
+  title: "Driving modes",
+  body: "Find the switch channel, then give each position a mode you can drive.",
+  params: ["MODE_CH", "MODE1", "MODE2", "MODE3", "MODE4", "MODE5", "MODE6", "INITIAL_MODE"],
 };
 
 const OSD: Step = {
@@ -141,8 +154,11 @@ const VIDEO: Step = {
 // The frame first; outputs after the sensors, since motor tests and ESC setup run on a pack the battery step has calibrated.
 const GROUPS: Group[] = ["Airframe", "Sensors", "Outputs", "Control", "Safety", "Extras"];
 
-const COPTER_FS = ["FS_THR_ENABLE", "FS_THR_VALUE", "FS_GCS_ENABLE", "FS_EKF_ACTION", "FS_EKF_THRESH", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
-const PLANE_FS = ["THR_FAILSAFE", "THR_FS_VALUE", "FS_SHORT_ACTN", "FS_SHORT_TIMEOUT", "FS_LONG_ACTN", "FS_LONG_TIMEOUT", "FS_GCS_ENABL", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
+// RC3_MIN is what the throttle threshold is judged by, and BATT_MONITOR 0 hides the battery failsafes.
+const COPTER_FS = ["FS_THR_ENABLE", "FS_THR_VALUE", "RC3_MIN", "BATT_MONITOR", "FS_GCS_ENABLE", "FS_EKF_ACTION", "FS_EKF_THRESH", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
+const PLANE_FS = ["THR_FAILSAFE", "THR_FS_VALUE", "RC3_MIN", "BATT_MONITOR", "FS_SHORT_ACTN", "FS_SHORT_TIMEOUT", "FS_LONG_ACTN", "FS_LONG_TIMEOUT", "FS_GCS_ENABL", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
+
+const ROVER_FS = ["FS_ACTION", "FS_TIMEOUT", "FS_THR_ENABLE", "FS_THR_VALUE", "RC3_MIN", "BATT_MONITOR", "FS_GCS_ENABLE", "FS_GCS_TIMEOUT", "FS_EKF_ACTION", "FS_EKF_THRESH", "FS_CRASH_CHECK", "FS_OPTIONS", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT", "FS_*"];
 
 // Step ids are also the `setup_status` sections: keep the enum in src-tauri/src/agent/schema.rs the same.
 const COPTER: Step[] = [
@@ -171,6 +187,21 @@ const PLANE: Step[] = [
   OSD,
   VIDEO,
 ];
+
+const ROVER: Step[] = [
+  { id: "frame", title: "Vehicle and drive", body: "Rover, boat or balance bot, how it steers, and which output drives what.", kind: "frame", group: "Airframe", params: ["FRAME_CLASS", "FRAME_TYPE", "SAIL_ENABLE"], wizard: "frame" },
+  LEVEL,
+  COMPASS,
+  BATTERY,
+  { id: "motors", title: "Motors & outputs", body: "Which way each motor runs and the steering turns, their limits, and every other output.", kind: "motors", group: "Outputs", params: ["MOT_*", "TURN_RADIUS", "SAIL_*", "SERVO_BLH_*", "SERVO*"], wizard: "motors" },
+  RADIO,
+  DRIVING_MODES,
+  { id: "failsafe", title: "Failsafes", body: "Choose what the vehicle does when the radio, the ground station or the battery is lost, before the first drive.", kind: "failsafe", group: "Safety", params: ROVER_FS, wizard: "failsafe" },
+  OSD,
+  VIDEO,
+];
+
+const STEPS: Record<Vehicle, Step[]> = { copter: COPTER, plane: PLANE, rover: ROVER };
 
 const STATE_LABEL: Record<StepState, string> = { done: "Done", warn: "Needs attention", fail: "Blocks arming", todo: "To do", opt: "Optional", off: "Off" };
 
@@ -238,6 +269,8 @@ type Translate = ReturnType<typeof useT>;
 
 /** A step's short reason in the UI language. Numbers, slashes and ArduPilot's own PreArm text stay as they are. */
 function stateReason(t: Translate, st: { state: StepState; reason: string }): string {
+  const motors = /^(\d+) motors\b/.exec(st.reason);
+  if (motors) return st.reason.replace(motors[0], t("{n} motors", { n: Number(motors[1]) }));
   if (st.reason.includes(" · ")) return st.reason.split(" · ").map((part) => t(part)).join(" · ");
   return st.reason.includes("/") || /^\d/.test(st.reason) || st.state === "fail" ? st.reason : t(st.reason);
 }
@@ -479,7 +512,7 @@ function SetupOverview({
 type StepFace = { state: StepState; reason: string };
 
 type Face = {
-  frame: "copter" | "plane";
+  frame: Vehicle;
   /** Step ids this firmware has no parameters for (only once the full list has arrived). */
   hidden: string[];
   glances: Glance[];
@@ -491,8 +524,8 @@ type Face = {
 };
 
 /** Everything the step list decides from the vehicle: one copy for the screen and for setup_status. */
-function setupFace(s: Sample, frame: "copter" | "plane"): Face {
-  const all = frame === "plane" ? PLANE : COPTER;
+function setupFace(s: Sample, frame: Vehicle): Face {
+  const all = STEPS[frame];
   const params = s.params || {};
   const rc = s.rc ?? [];
   const complete = !!s.ok && (s.param_count ?? 0) > 0 && Object.keys(params).length >= (s.param_count ?? 0);
@@ -539,7 +572,7 @@ function sameFace(a: Face, b: Face): boolean {
 function useSetupFace(): { face: Face; steps: Step[]; states: StepFace[] } {
   const vehicle = useVehicle();
   const face = useStorePicked<Face>((s) => setupFace(s, vehicle), sameFace);
-  const steps = (face.frame === "plane" ? PLANE : COPTER).filter((item) => !face.hidden.includes(item.id));
+  const steps = STEPS[face.frame].filter((item) => !face.hidden.includes(item.id));
   const states = steps.map((item, i) => stepState(face.glances[i], face.prearm[i] ?? [], !!item.optional));
   return { face, steps, states };
 }
@@ -569,7 +602,7 @@ export function SetupStatusFeed() {
   const params = useStorePicked((s) => s.params || {}, (a, b) => Object.keys(a).length === Object.keys(b).length);
   const required = steps.filter((item) => !item.optional);
   const done = steps.filter((item, i) => !item.optional && settled(states[i].state)).length;
-  const all = face.frame === "plane" ? PLANE : COPTER;
+  const all = STEPS[face.frame];
   const sensorRows = useSensorRows();
   const body = JSON.stringify({
     vehicle: face.frame,
@@ -636,8 +669,8 @@ export const HardwareSetup = memo(function HardwareSetup() {
   useEffect(() => () => setSetupView(null), []);
   const reasonOf = (st: StepFace) => stateReason(t, st);
   const openCount = required.length - done;
-  const guide = frame === "plane" ? PLANE_GUIDE : COPTER_GUIDE;
-  const all = frame === "plane" ? PLANE : COPTER;
+  const guide = GUIDE[frame];
+  const all = STEPS[frame];
   const hiddenSteps = all.filter((item) => face.hidden.includes(item.id));
   // The assistant reads the Setup status itself, so the request carries no counts or lists.
   const stepIndex = steps.indexOf(step);
@@ -693,7 +726,7 @@ export const HardwareSetup = memo(function HardwareSetup() {
               <span className="setup-copy">
                 <b>{t("Simulation launch")}</b>
                 <span className="setup-state">
-                  {[simModel ? (launch.vehicle === "plane" ? t(simModel.label) : simModel.label) : launch.model, launch.files.some((f) => f.name === "model.json") ? t("own file") : ""].filter(Boolean).join(" · ")}
+                  {[simModel ? (sitlLabel(simModel, t)) : launch.model, launch.files.some((f) => f.name === "model.json") ? t("own file") : ""].filter(Boolean).join(" · ")}
                 </span>
               </span>
             </button>
@@ -703,7 +736,7 @@ export const HardwareSetup = memo(function HardwareSetup() {
             if (!members.length) return null;
             return (
               <div className="setup-group" key={group}>
-                <div className="setup-group-head"><span>{t(group)}</span></div>
+                <div className="setup-group-head"><span>{t(frame === "rover" && group === "Airframe" ? "Vehicle" : group)}</span></div>
                 <ol className="setup-list">
                   {members.map(({ item, i }) => {
                     const on = !overview && !page && item.id === step.id;
@@ -793,8 +826,8 @@ export const HardwareSetup = memo(function HardwareSetup() {
             </div>
           ) : (
             <div className="setup-pbody">
-              {step.kind === "frame" ? <FrameStep /> : null}
-              {step.kind === "motors" ? <MotorsStep /> : null}
+              {step.kind === "frame" ? (frame === "rover" ? <RoverFrameStep /> : <FrameStep />) : null}
+              {step.kind === "motors" ? (frame === "rover" ? <RoverOutputsStep /> : <MotorsStep />) : null}
               {step.kind === "radio" ? <RadioStep /> : null}
               {step.kind === "level" ? <AccelStep /> : null}
               {step.kind === "compass" ? <CompassPanel /> : null}

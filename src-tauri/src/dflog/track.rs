@@ -1,11 +1,5 @@
 // Desired/actual tracking, step fit, and frequency response.
-// The track `note` is the field-by-field reading. One fact per line. A child is indented under its parent.
-
-macro_rules! note {
-    ($($line:literal),+ $(,)?) => {
-        concat!($($line, "\n"),+)
-    };
-}
+// The track `note` is the field-by-field reading: one line for a field that has a value, one for the same field without.
 
 struct TrackRow {
     us: u64,
@@ -137,13 +131,13 @@ fn track_rows(rows: &[TrackRow], heading: bool) -> Value {
     let (p_share, i_share, d_share, ff_share) = term_shares(p_rms, i_rms, d_rms, ff_rms);
     let (error_peak_hz, error_peak_share) = error_tone(rows, heading);
     let (hold_count, holds) = hold_list(rows, heading);
-    let out = json!({
+    let mut out = json!({
         "ok": true,
         "op": "track",
         "count": rows.len(),
         "sample_hz": sample_hz_of(rows),
         "circular": heading,
-        "wrapped_samples": wrapped,
+        "wrapped_samples": heading.then_some(wrapped),
         "error_rms": round_meas(error_rms),
         "max_abs_desired": round1(max_abs),
         "active_count": active_count,
@@ -175,76 +169,43 @@ fn track_rows(rows: &[TrackRow], heading: bool) -> Value {
         "output_abs_p95": output_span(rows).1,
         "output_at_peak": output_span(rows).2,
         "note": note!(
-            "Every number here is this interval only. None of them names a parameter.",
-            "An interval with more than one mode stretch does not describe one of those stretches.",
-            "`sample_hz` is the median rate of these rows. Faster motion is not resolved.",
-            "`actual` and `desired` are the columns. `desired` is the command recorded here, not the controller that formed it.",
-            "`actual_unit` and `desired_unit` are the units the log recorded. Null means the log named no unit.",
-            "`error` = `actual` - `desired` on the same row.",
-            "  On Roll, Pitch, and Yaw the error is the short arc. `circular` is true, and `wrapped_samples` is how many rows crossed 0°. A step across 0° is a small error. Rate columns stay linear.",
-            "`error_rms` = rms(`error`) over every sample. A moving command makes this the following error, not the error of a hold. A small value does not say the loop is tuned.",
-            "`error_p95` = percentile_95(|`error`|). It is not a limit.",
-            "`max_abs_desired` is the largest absolute command here.",
-            "`active_count` counts samples with |`desired`| >= 0.25 * `max_abs_desired`. `active_error_rms` = rms(`error`) on those samples.",
-            "`corr` is whether desired and actual share a shape. It leaves out amplitude, lag, and the size of the error.",
-            "  A modest `corr` beside a small `error_rms` is a hold.",
-            "  Actual contains motion that desired does not.",
-            "  Near zero or below, the columns do not share one shape. Noise can do that. It does not say this loop is the weakest. The outer loop is its own track.",
-            "  When desired barely moves, `corr` is not a comparison with another loop. On a heading that crossed 0°, `corr` and `spread` are null.",
-            "`spread` = std(`actual`) / std(`desired`).",
-            "  It is not a percent.",
-            "  Above 1 means actual varied more than desired. Below 1 means less.",
-            "  That difference of variation is not a frequency, not an overshoot, not damping, and not a gain.",
-            "  It does not say why actual varied more, and it does not name a parameter.",
-            "`lag_s` is the whole-sample shift of `sample_hz` that lines the columns up. Positive takes actual from a later row.",
-            "  The sentence is that the columns line up at this shift.",
-            "  It is not the delay of the controller, and it is not `group_delay_s`.",
-            "  Within one sample of zero is the resolution of that shift. It does not say the delay is zero.",
-            "  Null means the command barely moves or the heading crossed 0°.",
-            "`peak_error` is the row with the largest absolute error.",
-            "  `error` is actual minus desired on that row.",
-            "  `opposite_sign` means both were nonzero and had different signs.",
-            "`past_command` is the one row where actual ran furthest past desired, same sign, while desired was still at least half its largest absolute value.",
-            "  `excess` = |`actual`| - |`desired`| on that row.",
-            "  Null means no such row. It is not an excess of zero.",
-            "  Actual can still be past a command that has already fallen.",
-            "`release` is the largest actual left in the half-second after desired fell below a quarter of its own peak.",
-            "  `command` is that peak. `delay_s` is the time from its rise until actual first reached half of it, same sign. It is that command only.",
-            "  Null with `already_at_half` true means actual was already past half. False means it did not reach half within a second.",
-            "  `crossings` counts sign changes of the error in that half-second. `error_span` is the largest error minus the smallest. `actual_from` and `actual_to` are actual at the start and end.",
-            "`output_abs_max` and `output_abs_p95` are the absolute output beside actual, such as ROut beside R. `output_at_peak` is the share of samples at that maximum.",
-            "  The maximum is inside this interval, not a stored limit. Null means no such column.",
-            "`step` is the fit of one command that held. `zeta`, `wn_hz`, and `fit_rms` are that fit. `fit_rms` is the residual.",
-            "  Null means the command did not hold, the residual was large, or the frequency sat on the edge of the search. An edge frequency is not identified.",
-            "`hold_count` is how many times the command changed and then stayed.",
-            "`holds` lists those changes, at most ten, in time order. Further ones keep those that were steady before and held longest. The entries are not an average.",
-            "  Shorter than three samples, or shorter than 0.15 s, is not an entry. An empty list and a count of zero mean no such command.",
-            "  `from` is the level before. `command` is the new level. `hold_s` is how long it stayed.",
-            "  `overshoot` = max(0, sign(`command` - `from`) * (`actual` - `command`)). `reached` is true once actual has covered 0.9 of the step.",
-            "  `zeta`, `wn_hz`, and `fit_rms` appear only when the level before was steady for 0.15 s and the fit identified the hold.",
-            "`sides` uses the samples in `active_count` where `actual` and `desired` have the same sign.",
-            "  `beyond` = |`actual`| - |`desired`|, where that is positive.",
-            "  `short` = |`desired`| - |`actual`|, where actual is closer. `actual` = 0 gives |`desired`|.",
-            "  Opposite signs and an exact match are on neither side, so the shares can sum to less than 1.",
-            "  A null `sides` means the command never reached a quarter of its largest value, or the columns are a heading.",
-            "  Each side has `count`, `share`, `mean`, and `p95`.",
-            "    `count` is how many samples landed there.",
-            "    `share` = `count` / `active_count`.",
-            "    `mean` = sum(gaps) / `count`, in the column units.",
-            "    `p95` = percentile_95(gaps).",
-            "    No samples on a side leaves `mean` and `p95` null.",
-            "`p_rms`, `i_rms`, `d_rms`, and `ff_rms` are the PID terms when the message has Tar and Act.",
-            "  Null means that column is absent. Zero means the column was present and zero. A small `i_rms` on a short interval does not say I is missing.",
-            "  `p_share` = `p_rms`^2 / (`p_rms`^2 + `i_rms`^2 + `d_rms`^2 + `ff_rms`^2), and the same for `i_share`, `d_share`, and `ff_share`, using the terms present. The shares add to 1. A share is not a cause.",
-            "  A large `d_share` is the D column following faster changes, including noise.",
-            "  It is not evidence that D is high, and it is not a reason to change D.",
-            "  A column named P on a rate row is not the P term. The separate maximum of each column is not these rows.",
-            "`dmod_min` below 1 means D was reduced on at least one sample. 1 means it was not.",
-            "`error_peak_hz` is the loudest frequency of the error after the mean is removed.",
-            "  `error_peak_share` is that bin's fraction of the spectrum. Near 1 is one tone. A small share is spread across frequencies.",
-            "  Null means fewer than 16 samples or more than 8192. It is not a motor harmonic.",
+            "Every number here is this interval only. None of them names a parameter. An interval with more than one mode stretch does not describe one of those stretches.",
+            "`desired`: with `actual`, the columns, in the units the log recorded. `desired` is the command recorded here, not the controller that formed it. `error` is `actual` - `desired` on the same row. In RATE the column P is the pitch rate, not a P term.",
+            "`actual_unit`, `desired_unit` null: the log named no unit.",
+            "`sample_hz`: the median rate of these rows. Faster motion is not resolved.",
+            "`wrapped_samples`: on Roll, Pitch and Yaw the error is the short arc, and this is how many rows crossed 0°. A step across 0° is a small error.",
+            "`error_rms`: over every sample. A moving command makes this the following error, not the error of a hold. A small value does not say the loop is tuned. `error_p95` is the 95th percentile of the absolute error. It is not a limit.",
+            "`active_error_rms`: `error_rms` of the `active_count` samples whose command is at least a quarter of `max_abs_desired`, the largest absolute command here.",
+            "`corr`: whether desired and actual share a shape. It leaves out amplitude, lag, and the size of the error. A modest `corr` beside a small `error_rms` is a hold: actual contains motion that desired does not. Near zero or below, the columns do not share one shape. Noise can do that, and it does not say this loop is the weakest. When desired barely moves, `corr` is not a comparison with another loop.",
+            "`corr` null: desired did not move, or the heading crossed 0°.",
+            "`spread`: std(`actual`) / std(`desired`), not a percent: above 1 actual varied more than desired, below 1 less. That difference is not a frequency, not an overshoot, not damping, and not a gain. It does not say why actual varied more, and it does not name a parameter.",
+            "`lag_s`: the columns line up at this shift, a whole number of samples; positive takes actual from a later row. Within one sample of zero is its resolution, not a delay of zero. It is not the delay of the controller, and it is not `group_delay_s`.",
+            "`lag_s` null: the command barely moves, or the heading crossed 0°.",
+            "`peak_error`: the row with the largest absolute error. `opposite_sign` means both were nonzero and had different signs.",
+            "`past_command`: the one row where actual ran furthest past desired, same sign, while desired was still at least half its largest absolute value; `excess` is how far.",
+            "`past_command` null: no such row. It is not an excess of zero: actual can still be past a command that has already fallen.",
+            "`release`: the largest actual left in the half-second after desired fell below a quarter of its own peak. `command` is that peak. `delay_s` is the time from its rise until actual first reached half of it, for that command only; null with `already_at_half` true means actual was already past half, with false that it did not reach half within a second. `crossings` counts sign changes of the error in that half-second, `error_span` is its largest minus its smallest, and `actual_from` and `actual_to` are actual at the start and end.",
+            "`output_abs_max`: with `output_abs_p95`, the absolute output beside actual, such as ROut beside R. `output_at_peak` is the share of samples at that maximum. The maximum is inside this interval, not a stored limit.",
+            "`step`: the fit of one command that held: `zeta`, `wn_hz`, and the residual `fit_rms`.",
+            "`step` null: the command did not hold, the residual was large, or the frequency sat on the edge of the search. An edge frequency is not identified.",
+            "`holds`: the commands that changed and then stayed for at least three samples and 0.15 s, in time order; of more than ten, those that were steady before and held longest. The entries are not an average. `from` is the level before, `command` the new level, `overshoot` how far actual went past it in the direction of the change, and `reached` is true once actual has covered 0.9 of the step. `zeta`, `wn_hz`, and `fit_rms` are there only when the level before was steady and the fit identified the hold.",
+            "`holds` null: no command held that long.",
+            "`sides`: the `active_count` samples where actual and desired have the same sign. `beyond` is where actual is the larger, `short` where it is the smaller; `share` is of `active_count`, `mean` and `p95` are of the gaps, in the column units, and null on a side with no samples. Opposite signs and an exact match are on neither side, so the shares can sum to less than 1.",
+            "`sides` null: the command never reached a quarter of its largest value, or the columns are a heading.",
+            "`p_rms`, `i_rms`, `d_rms`, `ff_rms`: the PID terms of a message with Tar and Act; zero means the column was there and zero. A small `i_rms` on a short interval does not say I is missing. `p_share` is the square of `p_rms` over the sum of the squares of the terms, and the others the same: the shares add to 1. A share is not a cause. A large `d_share` is the D column following faster changes, including noise. It is not evidence that D is high, and it is not a reason to change D.",
+            "`dmod_min`: below 1, D was reduced on at least one sample. 1 means it was not.",
+            "`error_peak_hz`: the loudest frequency of the error after the mean is removed, and `error_peak_share` its fraction of the spectrum: near 1 is one tone, a small share is spread across frequencies. It is not a motor harmonic.",
+            "`error_peak_hz` null: fewer than 16 samples or more than 8192.",
         ),
     });
+    // A message without PID terms, D modulation or an output column has none of their fields.
+    if let Some(fields) = out.as_object_mut() {
+        for name in ["p_rms", "i_rms", "d_rms", "ff_rms", "p_share", "i_share", "d_share", "ff_share", "dmod_min", "dmod_mean", "output_abs_max", "output_abs_p95", "output_at_peak", "wrapped_samples"] {
+            if fields[name].is_null() {
+                fields.remove(name);
+            }
+        }
+    }
     out
 }
 
@@ -937,7 +898,7 @@ fn frf_bytes(bytes: &[u8], message: &str, field: &str, start_us: Option<u64>, en
     let rate = 1.0 / dt;
     let runs = pid_runs(&samples, &[], dt);
     let names = PidNames { source: wanted.clone(), target: desired_name.clone(), actual: actual_name.clone(), reference: String::new() };
-    let Some(response) = pid_estimate(&names, &runs, rate, dt, false, PID_STEP_S, false) else {
+    let Some(response) = pid_estimate(&names, &runs, rate, dt, false, PID_STEP_S, None) else {
         return json!({
             "ok": false,
             "error": "too few samples",
@@ -991,19 +952,15 @@ fn frf_bytes(bytes: &[u8], message: &str, field: &str, start_us: Option<u64>, en
         "group_delay_s": group_delay.map(|seconds| json!(seconds)).unwrap_or(Value::Null),
         "bins": bins,
         "tail_incomplete": incomplete,
-        "note": concat!(
-            "This is the closed-loop ratio of actual to desired on the same row, for the interval that was passed, by the method of log_pid_review. ",
-            "not_measured, when set, says why this interval holds no response: the command barely moved, or it followed the response instead of leading it, as a rate target does in a hover. Then bins is empty, and it is not a finding about the tune. ",
-            "bins holds only frequencies that are a measurement, up to measured_to_hz. windows of windows_total entered: a window where the command barely moved is left out. ",
-            "gain_db above zero means actual was larger than desired at that frequency. ",
-            "phase_deg is the phase of that same ratio. ",
-            "Neither is a damping ratio, a phase margin, or a gain margin, and neither names a parameter. ",
-            "One bin does not describe the rest of the band. ",
-            "bandwidth_hz is where the gain falls 3 dB below its low-frequency level, or null if it does not. ",
-            "group_delay_s is the delay of this frequency ratio over the measured bins up to 20 Hz, or null. ",
-            "It is not lag_s. ",
-            "lag_s is the time shift that lines the two columns up. ",
-            "A frequency above nyquist_hz is not in this log.",
+        "note": note!(
+            "This is the closed-loop ratio of actual to desired on the same row, for the interval that was passed, by the method of log_pid_review. One bin does not describe the rest of the band.",
+            "`not_measured`: why this interval holds no response: the command barely moved, or it followed the response instead of leading it, as a rate target does in a hover. Then bins is empty, and it is not a finding about the tune.",
+            "`bins`: only frequencies that are a measurement, up to measured_to_hz. gain_db above zero means actual was larger than desired at that frequency, and phase_deg is the phase of that same ratio. Neither is a damping ratio, a phase margin, or a gain margin, and neither names a parameter.",
+            "`windows`: of windows_total entered; a window where the command barely moved is left out.",
+            "`bandwidth_hz`: where the gain falls 3 dB below its low-frequency level.",
+            "`bandwidth_hz` null: the gain does not fall that far in the measured bins.",
+            "`group_delay_s`: the delay of this frequency ratio over the measured bins up to 20 Hz. It is not lag_s, the time shift that lines the two columns up.",
+            "`nyquist_hz`: a frequency above it is not in this log.",
         ),
     })
 }

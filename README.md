@@ -1,6 +1,6 @@
 # ArduLoops
 
-ArduLoops is a ground station for ArduPilot copters and planes. It is made for people who want to know why their vehicle flies the way it does: it shows the control loops at work, and keeps a record for each board you connect.
+ArduLoops is a ground station for ArduPilot copters, planes and rovers, boats and balance bots included. It is made for people who want to know why their vehicle flies or drives the way it does: it shows the control loops at work, and keeps a record for each board you connect.
 
 You link a vehicle and watch which loops the current mode is actually closing. The same window is where you set the vehicle up, read a DataFlash log, draw a mission, and edit Lua on the board.
 
@@ -51,7 +51,7 @@ npm install
 npm run dev
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). `dev` starts the page and the MAVLink process on `127.0.0.1:8767`. `?frame=plane` or `?frame=copter` opens that shell before anything is linked.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). `dev` starts the page and the MAVLink process on `127.0.0.1:8767`. `?frame=plane`, `?frame=copter` or `?frame=rover` opens that shell before anything is linked.
 
 `npm run build` makes an installer for the OS you are on. GitHub Actions builds Windows, Linux, macOS, and Android. The ArduPilot simulator in the app is built apart from it: [how the simulator is built](docs/sitl.md#how-the-simulator-is-built). Leave `mavlink` in `src-tauri/Cargo.toml` on **0.13.1**.
 

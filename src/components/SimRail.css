@@ -28,7 +28,7 @@
     border-bottom: 1px solid var(--btn);
   }
   .sim-launch .sim-choice { margin: 0 0 8px; }
-  .sim-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 0 8px; }
+  .sim-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0 0 8px; }
   .sim-pick button {
     position: relative; margin: 0; padding: 8px 4px 6px;
     display: flex; flex-direction: column; align-items: center; gap: 4px;

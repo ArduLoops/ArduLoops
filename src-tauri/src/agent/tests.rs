@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod link_wait_tests {
-        use super::{archive_chats, delete_chats, list_chats, late_steers_to_turn, open_work_plan, work_plan, work_plan_brief, arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, Texts, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, osd_screens, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicle, xml_block, ChartBook, ChartSlot, MsgRow, PAUSED_TURN, SKILL_ROOT, setup_view_body};
+        use super::{archive_chats, delete_chats, list_chats, late_steers_to_turn, open_work_plan, work_plan, work_plan_brief, arm_warming_up, admit_chart, alt_reached, ends_with_buttons, catalog_brief, clean_f32, list_logs_brief, new_lines, round_floats, vehicle_logs_brief, append_steer, assistant_from_calls, attached_log_board_note, image_file, image_ids, store_image, turn_images, user_message, keep_call_chunk, settled_message, tool_args, attached_log_note, batch_token, adopt_live, begin_live, call_again, call_provider, change_detail, chat_tools, claim_steers_through, compact_prompt, connect_already_up, conversation_prompt, default_model, drain_steers, end_live, failure_body, fit_result, gen_halted, halt_turn, link_fresh, live_buffer, live_fields, live_reply, live_status, live_thinking, live_thought, load_secrets, log_download_wait_s, next_fold_turn, note_stopped_turns_on, note_tool, outcome_item, plan_context, provider_failure, provider_model, provider_turn, reasoning_effort, render_context, scrub_chart, show_live, shown_reply, stamp_live, take_leaked_calls, Texts, tool_schema, tool_text, turn_halted, turn_is_live, turn_options, ui_notes, motor_scope, osd_screens, wizard_frame_ok, wizard_line, wizard_name_ok, wizard_vehicles, stick_rest, parse_mav_cmd_spec, xml_block, ChartBook, ChartSlot, MsgRow, PAUSED_TURN, SKILL_ROOT, setup_view_body, setup_status, SETUP_STATUS};
     use crate::link::Sample;
     use rusqlite::Connection;
     use serde_json::{json, Value};
@@ -72,6 +72,24 @@ mod link_wait_tests {
         assert_eq!(logs[0]["id"], 40);
         assert!(logs[0]["time"].is_null());
         assert_eq!(logs[1], json!({"id": 39, "size": 4096 * 39, "time": "2026-12-04T16:00:39Z"}));
+    }
+
+    #[test]
+    fn a_parameter_hidden_by_its_group_comes_with_the_switch() {
+        let values = [("CUST_ROT_ENABLE", 0.0), ("BATT_MONITOR", 4.0), ("BATT2_MONITOR", 0.0), ("INS_HNTCH_ENABLE", 1.0), ("INS_HNTCH_FREQ", 80.0)];
+        let seen = |value: f64| super::SeenParam { value, live: true, default: None };
+        let book = super::ParamBook { linked: true, saved_at: None, frame: "copter".into(), board_name: String::new(), values: values.iter().map(|(name, value)| (name.to_string(), seen(*value))).collect() };
+        let names = ["INS_HNTCH_FREQ", "CUST_ROT1_YAW", "BATT2_CAPACITY", "BATT_SHUNT", "SPRAY_SPINNER", "NO_SUCH_NAME"].map(str::to_string);
+        let read = super::param_rows(&book, &names);
+        let row = |at: usize| (read["params"][at]["group_switch"].clone(), read["params"][at]["switch_value"].clone());
+        assert_eq!(read["params"][0]["value"], 80.0);
+        assert_eq!(row(1), (json!("CUST_ROT_ENABLE"), json!(0.0)));
+        assert_eq!(row(2), (json!("BATT2_MONITOR"), json!(0.0)));
+        // The group is on and another driver runs.
+        assert_eq!(row(3), (json!("BATT_MONITOR"), json!(4.0)));
+        // The vehicle does not list the switch either: a build without the feature.
+        assert_eq!(row(4), (json!("SPRAY_ENABLE"), Value::Null));
+        assert_eq!(read["params"][5], json!({ "name": "NO_SUCH_NAME", "known": false }));
     }
 
     #[test]
@@ -178,8 +196,8 @@ mod link_wait_tests {
             {"id": "B1/bb_20261115162926_2.bin", "bytes": 20, "saved_at": "2026-11-15T16:29:26Z", "board": "DAKEFPVH743"},
         ]));
         assert!(!out["note"].as_str().unwrap().contains("cloud:"), "the cloud sentence comes only with a cloud row");
-        let flown = list_logs_brief(json!({"logs": [{"id": "B1/dd.bin", "bytes": 5, "source": "downloaded", "armed_s": 127.0, "params_changed": 3, "note": "new props"}]}), &json!({}));
-        assert_eq!(flown["logs"][0], json!({"id": "B1/dd.bin", "bytes": 5, "armed_s": 127.0, "params_changed": 3, "note": "new props"}));
+        let flown = list_logs_brief(json!({"logs": [{"id": "B1/dd.bin", "bytes": 5, "source": "downloaded", "armed_s": 127.0, "params_changed": 3, "flight_before": "B1/cc.bin", "note": "new props"}]}), &json!({}));
+        assert_eq!(flown["logs"][0], json!({"id": "B1/dd.bin", "bytes": 5, "armed_s": 127.0, "params_changed": 3, "flight_before": "B1/cc.bin", "note": "new props"}));
         let cloud = list_logs_brief(listed, &json!({"query": "dakef"}));
         assert_eq!(cloud["count"], 1);
         let cloud = list_logs_brief(json!({"logs": [{"id": "cloud:cc", "bytes": 30, "source": "cloud", "vehicle": "B2", "flight_utc": null}]}), &json!({}));
@@ -262,6 +280,8 @@ print(default_api.recent_status(limit=10))
         let tools = tool_schema();
         let list = tools.as_array().expect("schema");
         assert!(!list.iter().any(|tool| tool["name"] == "save_document"));
+        // The web search is the cloud's too: a chat on the user's own key does not have it.
+        assert!(!list.iter().any(|tool| tool["name"] == "web_search"));
         let tools_list = chat_tools(&tool_schema());
         assert!(!tools_list.iter().any(|tool| tool.name.to_string() == "save_document"));
     }
@@ -355,8 +375,8 @@ print(default_api.recent_status(limit=10))
     #[test]
     fn a_text_tool_result_stays_unquoted() {
         let raw = "<file>\npath: a.cpp\n<text>\nline {\"a\": true}\n</text>\n</file>\n";
-        assert_eq!(tool_text(&serde_json::Value::String(raw.into())), raw);
-        assert_eq!(tool_text(&json!({"ok": true})), r#"{"ok":true}"#);
+        assert_eq!(tool_text(&serde_json::Value::String(raw.into()), &mut Default::default()), raw);
+        assert_eq!(tool_text(&json!({"ok": true}), &mut Default::default()), "ok: true");
         let tools = tool_schema();
         let desc = tools.as_array().unwrap().iter()
             .find(|tool| tool["name"] == "source_browser")
@@ -379,9 +399,10 @@ print(default_api.recent_status(limit=10))
             "ok": true,
             "chart": { "axes": [ { "lines": [ { "name": "actual", "x": [0.0, 1.0], "y": [2.0, 3.0] } ] } ] }
         });
-        let shown = tool_text(&body);
-        assert!(!shown.contains("\"x\""));
-        let brief: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        let shown = tool_text(&body, &mut Default::default());
+        assert!(shown.contains("points: 2") && !shown.contains(" x: "), "{shown}");
+        let mut brief = body.clone();
+        scrub_chart(&mut brief);
         let line = &brief["chart"]["axes"][0]["lines"][0];
         assert_eq!(line["points"], json!(2));
         assert_eq!(line["y_min"], json!(2.0));
@@ -393,7 +414,7 @@ print(default_api.recent_status(limit=10))
             msg(2, "tool", &json!({ "name": "show_chart", "output": body }).to_string()),
         ];
         let kept = plan_context(&rows).recent.into_iter().find(|(role, _)| role == "tool").expect("tool").1;
-        assert!(!kept.contains("\"x\""), "{kept}");
+        assert!(!kept.contains(" x: ") && !kept.contains("\"x\""), "{kept}");
         assert!(kept.contains("y_min"), "{kept}");
         scrub_chart(&mut body);
         assert!(body["chart"]["axes"][0]["lines"][0].get("x").is_none());
@@ -538,7 +559,7 @@ print(default_api.recent_status(limit=10))
         assert!(note.contains("MAVLink unit"));
         let gap = live_buffer(&json!({ "line": "NOT_A_LINE" }));
         assert!(gap["note"].as_str().unwrap().contains("MAVLink definition's unit"));
-        assert!(gap["note"].as_str().unwrap().contains("missing is not a live field."));
+        assert!(gap["note"].as_str().unwrap().contains("`missing`: this is not a live field."));
         let live = tools.iter()
             .find(|tool| tool["name"] == "show_live")
             .and_then(|tool| tool["description"].as_str())
@@ -945,6 +966,8 @@ print(default_api.recent_status(limit=10))
             Some("Anthropic: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits. (HTTP 400)"),
         );
         assert!(body.contains("req_011"), "{body}");
+        let limit = "Your API key has reached its configured spend limit. Update your limit at https://platform.openai.com/goto/api-keys/key_x.";
+        assert_eq!(provider_failure(limit), "The provider account has no credit.");
         let odd = "Web stream error for model 'claude-opus-5-5 (adapter: Anthropic)'.\nCause: HTTP error.\nStatus: 400 Bad Request\nBody: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.7.content.0.tool_use.input: Input should be an object\"}}";
         assert_eq!(provider_failure(odd), "The model request failed.");
         assert!(failure_body(odd, "The model request failed.").contains("\nAnthropic: messages.7.content.0.tool_use.input: Input should be an object (HTTP 400)\n"));
@@ -1129,6 +1152,55 @@ print(default_api.recent_status(limit=10))
         assert!(wizard_frame_ok("osd", "copter").is_ok() && wizard_frame_ok("osd", "plane").is_ok());
     }
 
+    /// The low end of a rover's throttle stick is full reverse, so its rest is the trim.
+    #[test]
+    fn a_rovers_throttle_rests_at_its_trim() {
+        let mut sample = Sample::empty();
+        sample.frame = "copter".into();
+        assert_eq!(stick_rest(&sample), None);
+        sample.frame = "rover".into();
+        assert_eq!(stick_rest(&sample), Some(1500));
+        sample.params.insert("RC3_TRIM".into(), 1488.0);
+        assert_eq!(stick_rest(&sample), Some(1488));
+        sample.params.insert("RCMAP_THROTTLE".into(), 2.0);
+        sample.params.insert("RC2_TRIM".into(), 1510.0);
+        assert_eq!(stick_rest(&sample), Some(1510));
+        assert_eq!((crate::agent::stick_pwm(0.0, 1100), crate::agent::stick_pwm(1.0, 1100), crate::agent::stick_pwm(-1.0, 1100), crate::agent::stick_pwm(0.5, 1500)), (1100, 2000, 1000, 1750));
+    }
+
+    #[test]
+    fn commands_put_their_words_in_the_right_parameters() {
+        let parse_mav_cmd_spec = |val: &Value| parse_mav_cmd_spec(val, "rover");
+        let spec = parse_mav_cmd_spec(&json!({ "command": "DO_REPOSITION", "params": { "lat": 50.5, "lon": 30.5, "speed_mps": 4 } })).unwrap();
+        assert_eq!((&spec.payload["op"], &spec.payload["frame"], &spec.payload["lat"], &spec.payload["lon"]), (&json!("command_int"), &json!(3), &json!(50.5), &json!(30.5)), "ArduPilot refuses a place in a COMMAND_LONG");
+        assert!(serde_json::from_value::<crate::link::Cmd>(spec.payload.clone()).is_ok(), "{}", spec.payload);
+        assert_eq!((&spec.payload["param1"], &spec.payload["param2"]), (&json!(4.0), &json!(1.0)), "the speed is param1, and param2 lets it change to GUIDED");
+        let spec = parse_mav_cmd_spec(&json!({ "command": "DO_SET_REVERSE", "params": { "on": true } })).unwrap();
+        assert_eq!((&spec.payload["command"], &spec.payload["param1"], spec.title.as_str()), (&json!(194), &json!(1.0), "Drive in reverse"));
+        assert_eq!(parse_mav_cmd_spec(&json!({ "command": "DO_SET_REVERSE", "params": { "param1": 0 } })).unwrap().title, "Drive forwards");
+        assert!(parse_mav_cmd_spec(&json!({ "command": "DO_SET_REVERSE", "params": { "reverse": 1 } })).is_err_and(|e| e.contains("`on`")), "another word is not a request to drive forwards");
+        let spec = parse_mav_cmd_spec(&json!({ "command": "DO_REPOSITION", "params": { "param5": 50.5, "param6": 30.5 } })).unwrap();
+        assert_eq!((&spec.payload["lat"], &spec.payload["lon"]), (&json!(50.5), &json!(30.5)), "the raw names carry the place too");
+        assert!(parse_mav_cmd_spec(&json!({ "command": "DO_REPOSITION", "params": { "speed_mps": 2 } })).is_err_and(|e| e.contains("`lat`")));
+        assert!(parse_mav_cmd_spec(&json!({ "command": "DO_REPOSITION", "params": { "lat": 50.5, "lon": 30.5, "yaw_deg": 90 } })).is_err_and(|e| e.contains("heading")));
+        assert!(parse_mav_cmd_spec(&json!({ "command": "DO_SET_HOME", "params": { "lat": 50.5, "lon": 30.5 } })).is_err_and(|e| e.contains("sea level")));
+        assert!(parse_mav_cmd_spec(&json!({ "command": "DO_SET_HOME", "params": { "param1": 1 } })).is_ok(), "home where the vehicle is needs no place");
+    }
+
+    #[test]
+    fn a_reposition_in_the_air_names_its_altitude() {
+        let go = json!({ "command": "DO_REPOSITION", "params": { "lat": 50.5, "lon": 30.5 } });
+        for frame in ["copter", "plane"] {
+            assert!(parse_mav_cmd_spec(&go, frame).is_err_and(|e| e.contains("`alt_m`")), "{frame}: 0 would be the height of home");
+        }
+        let go = json!({ "command": "DO_REPOSITION", "params": { "lat": 50.5, "lon": 30.5, "alt_m": 20 } });
+        assert_eq!(parse_mav_cmd_spec(&go, "copter").unwrap().payload["alt"], json!(20.0));
+        let fast = json!({ "command": "DO_REPOSITION", "params": { "lat": 50.5, "lon": 30.5, "alt_m": 20, "speed_mps": 5 } });
+        assert!(parse_mav_cmd_spec(&fast, "copter").is_err_and(|e| e.contains("DO_CHANGE_SPEED")), "ArduCopter reads no speed there");
+        let up = parse_mav_cmd_spec(&json!({ "command": "NAV_TAKEOFF", "params": { "alt_m": 10 } }), "copter").unwrap();
+        assert_eq!((&up.payload["op"], &up.payload["param7"]), (&json!("command_long"), &json!(10.0)));
+    }
+
     #[test]
     fn chat_tools_follow_the_schema() {
         let tools = chat_tools(&tool_schema());
@@ -1139,11 +1211,17 @@ print(default_api.recent_status(limit=10))
         assert!(tools.iter().any(|tool| tool.name.to_string() == "wizard_widget"));
         assert!(wizard_name_ok("accel") && wizard_name_ok("board_orientation") && wizard_name_ok("compass") && wizard_name_ok("compass_orient") && wizard_name_ok("compass_mot") && wizard_name_ok("motors") && wizard_name_ok("radio_ends") && wizard_name_ok("radio_directions") && !wizard_name_ok("radio") && wizard_name_ok("modes") && wizard_name_ok("battery_sensor") && wizard_name_ok("battery_voltage") && wizard_name_ok("battery_current") && !wizard_name_ok("battery") && wizard_name_ok("failsafe") && wizard_name_ok("failsafe_test") && wizard_name_ok("frame") && wizard_name_ok("arming_checks") && wizard_name_ok("servos") && wizard_name_ok("airspeed") && wizard_name_ok("airframe"));
         assert!(!wizard_name_ok("horizon") && !wizard_name_ok(""));
-        assert_eq!(wizard_vehicle(wizard_frame_ok("accel", "plane").unwrap()), "both");
-        assert_eq!(wizard_vehicle(wizard_frame_ok("board_orientation", "copter").unwrap()), "both");
-        assert_eq!(wizard_vehicle(wizard_frame_ok("motors", "copter").unwrap()), "copter");
-        assert_eq!(wizard_vehicle(wizard_frame_ok("servos", "plane").unwrap()), "plane");
-        assert_eq!(wizard_vehicle(wizard_frame_ok("airspeed", "plane").unwrap()), "plane");
+        assert_eq!(wizard_vehicles(wizard_frame_ok("accel", "plane").unwrap()), "a copter, a plane or a rover");
+        assert_eq!(wizard_vehicles(wizard_frame_ok("board_orientation", "copter").unwrap()), "a copter, a plane or a rover");
+        assert_eq!(wizard_vehicles(wizard_frame_ok("motors", "copter").unwrap()), "a copter or a rover");
+        assert_eq!(wizard_vehicles(wizard_frame_ok("servos", "plane").unwrap()), "a plane");
+        assert_eq!(wizard_vehicles(wizard_frame_ok("airspeed", "plane").unwrap()), "a plane");
+        assert!(wizard_frame_ok("frame", "rover").is_ok() && wizard_frame_ok("motors", "rover").is_ok() && wizard_frame_ok("failsafe_test", "rover").is_ok());
+        assert_eq!(wizard_frame_ok("compass_mot", "rover").err().unwrap(), "compass_mot is for a copter.");
+        assert_eq!(wizard_frame_ok("airframe", "rover").err().unwrap(), "airframe is for a plane.");
+        // The model is offered every window this app opens.
+        let names = schema.as_array().unwrap().iter().find(|t| t["name"] == "wizard_widget").unwrap()["parameters"]["properties"]["wizard"]["enum"].as_array().unwrap().len();
+        assert_eq!(names, 21);
         assert!(wizard_frame_ok("servos", "copter").is_err());
         assert!(wizard_frame_ok("motors", "plane").is_err());
         assert!(wizard_frame_ok("airspeed", "").is_err());
@@ -1362,6 +1440,24 @@ print(default_api.recent_status(limit=10))
     }
 
     #[test]
+    fn a_setup_state_the_window_stopped_publishing_says_so() {
+        let sample = Sample { ok: true, ..Sample::empty() };
+        let state = json!({ "vehicle": "copter", "steps": [{ "id": "failsafe", "title": "Failsafes", "state": "warn", "reason": "Disabled", "params": [] }] });
+        let put = |at: i64| *SETUP_STATUS.lock().unwrap() = Some((state.clone(), at));
+        put(super::now());
+        for section in ["", "failsafe"] {
+            assert!(!setup_status(section, &sample)["note"].as_str().unwrap().contains("published for this long"), "{section}");
+        }
+        put(super::now() - 900);
+        for section in ["", "failsafe"] {
+            let out = setup_status(section, &sample);
+            assert!(out["note"].as_str().unwrap().contains("published for this long"), "{out}");
+            assert!(out["age_s"].as_i64().unwrap() >= 900, "{out}");
+        }
+        *SETUP_STATUS.lock().unwrap() = None;
+    }
+
+    #[test]
     fn mission_and_lua_views_describe_their_screen() {
         let mission = setup_view_body(&json!({ "view": {
             "view": "mission", "vehicle": "plane", "step": "mission", "title": "Mission",
@@ -1478,7 +1574,7 @@ mod eval_dump {
                 "call" => {
                     let name = req["name"].as_str().unwrap_or("");
                     let text = if eval_reads(name) {
-                        tool_text(&fit_result(name, run_tool(name, &req["args"], &sample, &c, &tx, "eval", req["log_id"].as_str().unwrap_or(""))))
+                        tool_text(&fit_result(name, run_tool(name, &req["args"], &sample, &c, &tx, "eval", req["log_id"].as_str().unwrap_or(""))), &mut Default::default())
                     } else {
                         json!({ "ok": false, "error": "No vehicle is linked in this session. Only the attached log and docs are available." }).to_string()
                     };
@@ -1547,7 +1643,7 @@ mod tool_guard_tests {
 
 #[cfg(test)]
 mod mission_tool_tests {
-    use super::{mission_edit_plan, mission_from_board, mission_items_check, mission_offset_m, mission_start, mission_to_home, mission_to_splines, tool_schema};
+    use super::{mission_change_text, mission_edit_plan, mission_from_board, mission_items_check, mission_offset_m, mission_start, mission_to_home, mission_to_splines, tool_schema};
     use serde_json::{json, Value};
 
     fn board_item(seq: u32, cmd: u32, frame: u32, lat: f64, lon: f64, alt: f64, p1: f64) -> Value {
@@ -1590,6 +1686,32 @@ mod mission_tool_tests {
         assert_eq!(one[4]["kind"], "spline");
         assert!(mission_to_splines(&items, &[5]).unwrap_err().contains("loiter_time"));
         assert!(mission_to_splines(&items, &[0]).is_err());
+    }
+
+    #[test]
+    fn a_rovers_mission_has_no_flying_commands() {
+        let plan = |kind: &str, frame: &str| {
+            let args = json!({ "op": "replace", "items": [
+                { "kind": "waypoint", "lat": 0, "lon": 0, "alt": 0 },
+                { "kind": kind, "lat": -35.36, "lon": 149.16, "alt": 0 },
+                { "kind": "waypoint", "lat": -35.361, "lon": 149.161, "alt": 0 },
+            ] });
+            mission_edit_plan("replace", &args, &[], frame, Some((-35.0, 149.0)))
+        };
+        assert!(plan("waypoint", "rover").is_ok());
+        for kind in ["takeoff", "land", "spline"] {
+            assert!(plan(kind, "rover").unwrap_err().contains("Rover"), "{kind}");
+        }
+        assert!(plan("takeoff", "copter").is_ok() && plan("land", "plane").is_ok());
+        let reverse = json!({ "op": "replace", "items": [
+            { "kind": "waypoint", "lat": 0, "lon": 0, "alt": 0 },
+            { "kind": "set_reverse", "p1": 1 },
+            { "kind": "waypoint", "lat": -35.361, "lon": 149.161, "alt": 0 },
+        ] });
+        let (_, summary) = mission_edit_plan("replace", &reverse, &[], "rover", Some((-35.0, 149.0))).unwrap();
+        let change = mission_change_text(&summary);
+        assert!(change.contains("3 items now") && !change.contains("before"), "a replacement does not read what was there: {change}");
+        assert!(mission_edit_plan("replace", &reverse, &[], "copter", Some((-35.0, 149.0))).unwrap_err().contains("ArduCopter"));
     }
 
     #[test]

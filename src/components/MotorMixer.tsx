@@ -13,7 +13,7 @@ import { ModelTag } from "./ModelTag";
 import { thrustCurve } from "../lib/controlMath";
 
 const AXIS_LABEL: Record<MixAxis, string> = { thr: "Throttle", roll: "Roll", pitch: "Pitch", yaw: "Yaw" };
-const AXIS_OF: Record<Axis, MixAxis> = { roll: "roll", pitch: "pitch", yaw: "yaw", d: "thr" };
+const AXIS_OF: Record<Axis, MixAxis> = { roll: "roll", pitch: "pitch", yaw: "yaw", d: "thr", spd: "thr" };
 
 function pct(v: number): string {
   return `${Math.round(v * 100)}%`;

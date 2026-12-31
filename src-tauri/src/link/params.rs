@@ -33,6 +33,8 @@ fn frame_of(mavtype: MavType) -> String {
         | MavType::MAV_TYPE_VTOL_TAILSITTER
         | MavType::MAV_TYPE_VTOL_TILTWING
         | MavType::MAV_TYPE_VTOL_RESERVED5 => "plane".into(),
+        // ArduRover sends the boat type for FRAME_CLASS 2, and the ground type for the rest.
+        MavType::MAV_TYPE_GROUND_ROVER | MavType::MAV_TYPE_SURFACE_BOAT => "rover".into(),
         _ => String::new(),
     }
 }
@@ -105,22 +107,61 @@ pub(crate) fn plane_mode(custom: u32) -> String {
     .into()
 }
 
-/// The mode number for a name in this app's tables (ArduCopter/mode.h, ArduPlane/mode.h), for firmware
-/// that does not send AVAILABLE_MODES.
+/// ArduRover's mode names by number, as in Rover/mode.h.
+pub(crate) fn rover_mode(custom: u32) -> String {
+    match custom {
+        0 => "MANUAL",
+        1 => "ACRO",
+        3 => "STEERING",
+        4 => "HOLD",
+        5 => "LOITER",
+        6 => "FOLLOW",
+        7 => "SIMPLE",
+        8 => "DOCK",
+        9 => "CIRCLE",
+        10 => "AUTO",
+        11 => "RTL",
+        12 => "SMART_RTL",
+        15 => "GUIDED",
+        16 => "INITIALISING",
+        _ => return format!("mode{custom}"),
+    }
+    .into()
+}
+
+/// The mode name in this app's table for the vehicle type. An unknown type reads as a copter.
+pub(crate) fn mode_name(frame: &str, custom: u32) -> String {
+    match frame {
+        "plane" => plane_mode(custom),
+        "rover" => rover_mode(custom),
+        _ => copter_mode(custom),
+    }
+}
+
+/// The vehicle type of ArduPilot's parameter documentation for a frame: an unknown one reads as a copter.
+pub(crate) fn doc_kind(frame: &str) -> &'static str {
+    match frame {
+        "plane" => "plane",
+        "rover" => "rover",
+        _ => "copter",
+    }
+}
+
+/// The mode number for a name in this app's tables (ArduCopter/mode.h, ArduPlane/mode.h, Rover/mode.h), for
+/// firmware that does not send AVAILABLE_MODES.
 pub(crate) fn mode_custom(frame: &str, name: &str) -> Option<u32> {
     let name = match name {
         "FLY_BY_WIRE_A" => "FBWA",
         "FLY_BY_WIRE_B" => "FBWB",
         other => other,
     };
-    let table = |n: u32| if frame == "plane" { plane_mode(n) } else { copter_mode(n) };
-    (0..64).find(|&n| table(n) == name)
+    (0..64).find(|&n| mode_name(frame, n) == name)
 }
 
 /// The name this app uses for a mode number: the table's, else the vehicle's own name in capitals
 /// with underscores (a mode a Lua script adds).
 pub(crate) fn mode_label(frame: &str, n: u32, reported: &str) -> String {
-    let known = if frame == "plane" { plane_mode(n) } else { copter_mode(n) };
+    let known = mode_name(frame, n);
     if !known.starts_with("mode") || reported.trim().is_empty() {
         return known;
     }
@@ -217,8 +258,7 @@ fn pump_rx(conn: &dyn MavConnection<MavMessage>, st: &mut LinkState) {
         match conn.recv() {
             Ok((hdr, msg)) => handle_msg(st, &hdr, msg),
             Err(mavlink::error::MessageReadError::Io(err))
-                if err.kind() == std::io::ErrorKind::TimedOut
-                    || err.kind() == std::io::ErrorKind::WouldBlock =>
+                if crate::udp::no_data_yet(&err) =>
             {
                 break;
             }
@@ -270,6 +310,8 @@ pub struct RestoreReport {
     pub wrote: u32,
     pub unchanged: u32,
     pub missing: u32,
+    /// Names of a driver this file turns on: the firmware has them only after the next boot.
+    pub after_reboot: u32,
     pub failed: u32,
     pub refused: u32,
 }
@@ -348,8 +390,7 @@ fn write_param_confirmed(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(err))
-                if err.kind() == std::io::ErrorKind::TimedOut
-                    || err.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&err) => {}
             Err(_) => break,
         }
     }
@@ -361,6 +402,48 @@ fn write_param_confirmed(
     false
 }
 
+/// Every parameter the vehicle announced has been read on this link.
+fn params_whole(st: &LinkState) -> bool {
+    st.sample.param_count > 0 && st.sample.param_indices.len() >= st.sample.param_count as usize
+}
+
+/// How many names are asked for at once: ArduPilot queues 20 such requests.
+const UNLISTED_BATCH: usize = 16;
+
+/// Asks by name for parameters the vehicle did not list. It leaves a group that is off out of its list, but reads and
+/// writes it by name, so those answers join the set and a restore does not pass them over. A name with no answer is not
+/// in this firmware.
+fn read_unlisted(conn: &dyn MavConnection<MavMessage>, st: &mut LinkState, names: &[&str], mut tick: impl FnMut(&mut LinkState)) {
+    for batch in names.chunks(UNLISTED_BATCH) {
+        for name in batch {
+            request_param_read(conn, st, name);
+        }
+        let left = |st: &LinkState| batch.iter().filter(|name| !st.sample.params.contains_key(**name)).count();
+        let (mut waiting, mut heard) = (left(st), Instant::now());
+        while waiting > 0 && heard.elapsed() < Duration::from_millis(800) {
+            match conn.recv() {
+                Ok((hdr, msg)) => handle_msg(st, &hdr, msg),
+                Err(mavlink::error::MessageReadError::Io(err)) if crate::udp::no_data_yet(&err) => {}
+                Err(_) => return,
+            }
+            let now = left(st);
+            if now < waiting {
+                (waiting, heard) = (now, Instant::now());
+            }
+        }
+        tick(st);
+    }
+}
+
+/// The name belongs to a driver that `wanted` turns on (`BATT2_VOLT_PIN` with `BATT2_MONITOR` 4): the firmware picks
+/// drivers at boot, so the name comes after the next one. The table is the one in the app: `research::switches_of` can
+/// build its own from the source on disk, which takes seconds, and the link has to read its heartbeats meanwhile.
+fn comes_with_driver(frame: &str, name: &str, wanted: &HashMap<&str, f64>) -> bool {
+    crate::param_groups::shipped(doc_kind(frame))
+        .and_then(|groups| groups.of(name).pop())
+        .is_some_and(|switch| switch.driver && wanted.get(switch.name.as_str()).is_some_and(|value| *value != 0.0))
+}
+
 fn restore_params(
     conn: &dyn MavConnection<MavMessage>,
     st: &mut LinkState,
@@ -370,16 +453,20 @@ fn restore_params(
     if !st.sample.ok || st.sample.armed || wall_time() - st.sample.heartbeat_at > 3.0 {
         return Err("Restore requires a fresh disarmed connection".into());
     }
-    if st.sample.param_count == 0 || st.sample.param_indices.len() < st.sample.param_count as usize {
+    if !params_whole(st) {
         return Err("Parameter list is incomplete".into());
     }
     let mut report = RestoreReport {
         wrote: 0,
         unchanged: 0,
         missing: 0,
+        after_reboot: 0,
         failed: 0,
         refused: 0,
     };
+    let unlisted: Vec<&str> = values.iter().map(|(name, _)| name.as_str()).filter(|name| !st.sample.params.contains_key(*name)).collect();
+    read_unlisted(conn, st, &unlisted, &mut tick);
+    let wanted: HashMap<&str, f64> = values.iter().map(|(name, value)| (name.as_str(), *value)).collect();
     let mut touched = 0u32;
     for (name, value) in values {
         if !st.sample.ok || wall_time() - st.sample.heartbeat_at > 3.0 {
@@ -395,6 +482,7 @@ fn restore_params(
             continue;
         }
         match st.sample.params.get(name).copied() {
+            None if comes_with_driver(&st.sample.frame, name, &wanted) => report.after_reboot += 1,
             None => report.missing += 1,
             Some(current) if f32_same(current, *value) => report.unchanged += 1,
             Some(_) => {
@@ -436,8 +524,7 @@ fn wait_param(
                 }
             }
             Err(mavlink::error::MessageReadError::Io(err))
-                if err.kind() == std::io::ErrorKind::TimedOut
-                    || err.kind() == std::io::ErrorKind::WouldBlock => {}
+                if crate::udp::no_data_yet(&err) => {}
             Err(_) => return false,
         }
     }
@@ -617,6 +704,28 @@ fn reboot_interval_cmds() -> Vec<(f32, f32)> {
     cmds
 }
 
+/// The interval the board accepts for this one. ArduPilot refuses a message asked for more often than 0.8 of its main
+/// loop rate (GCS_MAVLINK::cap_message_interval): on a rover, 50 loops a second by default, ATTITUDE at 50 Hz is
+/// refused and keeps the rate it had, which after a log download is the quiet one. 0, "the rate of its group", is
+/// refused the same way: the group is EXTRA1, which this app runs at 50 Hz.
+fn board_interval(st: &LinkState, us: f32) -> f32 {
+    if us < 0.0 {
+        return us;
+    }
+    let known = st.sample.params.get("SCHED_LOOP_RATE").copied().filter(|hz| *hz >= 50.0);
+    match known.or((st.sample.frame == "rover").then_some(50.0)) {
+        Some(hz) => {
+            let least = (1_250.0 / hz).ceil() as f32 * 1_000.0;
+            if us == 0.0 && least <= 20_000.0 { 0.0 } else { us.max(least) }
+        }
+        None => us,
+    }
+}
+
+fn set_interval(conn: &dyn MavConnection<MavMessage>, st: &LinkState, mid: f32, us: f32) {
+    command_long(conn, st.target_system, st.target_component, MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, mid, board_interval(st, us));
+}
+
 /// Interval commands one at a time. Two full sets back to back (a log that fails at once)
 /// were ~1.8 KB in a few ms; the board's serial receive buffer dropped part of them and the
 /// rates stayed wherever the lost commands left them.
@@ -652,7 +761,7 @@ impl IntervalQueue {
         let Some((mid, us)) = self.cmds.pop_front() else {
             return;
         };
-        command_long(conn, st.target_system, st.target_component, MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, mid, us);
+        set_interval(conn, st, mid, us);
         self.sent_at = Some(now);
     }
 }
@@ -755,28 +864,12 @@ fn request_attitude_stream(conn: &dyn MavConnection<MavMessage>, st: &LinkState)
             start_stop: 1,
         }),
     );
-    command_long(
-        conn,
-        sys,
-        comp,
-        MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
-        MSG_ATTITUDE,
-        20_000.0,
-    );
+    set_interval(conn, st, MSG_ATTITUDE, 20_000.0);
 }
 
 fn request_streams(conn: &dyn MavConnection<MavMessage>, st: &LinkState) {
-    let sys = st.target_system;
-    let comp = st.target_component;
     for &(mid, us) in STREAM_INTERVALS {
-        command_long(
-            conn,
-            sys,
-            comp,
-            MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
-            mid,
-            us,
-        );
+        set_interval(conn, st, mid, us);
     }
 }
 

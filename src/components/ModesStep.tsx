@@ -1,8 +1,9 @@
 import "./ModesStep.css";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
-import { NEEDS_TEXT, SLOT_BANDS, canFly, modeSlot, sources, useModes, type Mode } from "../lib/flightModes";
-import { STICKS, channelOf } from "../lib/radio";
+import { NEEDS_TEXT, SLOT_BANDS, canFly, modeChannel, modeParam, modeSlot, modesOn, sources, useModes, type Mode } from "../lib/flightModes";
+import { channelOf, sticksFor } from "../lib/radio";
+import type { Vehicle } from "../lib/vehicle";
 import { noteUi, sameParam, writeParam } from "../mav/cmd";
 import { getLatest, getSetupSnapshot, getSnapshot, subscribe } from "../mav/store";
 import { useStorePicked } from "../mav/view";
@@ -12,7 +13,11 @@ import { StepFooter, StepNum, pnum, useParamDraft } from "./OutputSetup";
 import { SensorWizard } from "./SensorWizard";
 import { StepPreArm } from "./StepPreArm";
 
-const GUIDE = "https://ardupilot.org/copter/docs/common-rc-transmitter-flight-mode-configuration.html";
+const GUIDE: Record<Vehicle, string> = {
+  copter: "https://ardupilot.org/copter/docs/common-rc-transmitter-flight-mode-configuration.html",
+  plane: "https://ardupilot.org/plane/docs/common-rc-transmitter-flight-mode-configuration.html",
+  rover: "https://ardupilot.org/rover/docs/common-rc-transmitter-flight-mode-configuration.html",
+};
 const okPwm = (v: number | undefined): v is number => typeof v === "number" && v >= 800 && v <= 2200;
 
 /** The switch as six equal bands, position 6 on top, with the live PWM marked inside its band. */
@@ -44,9 +49,9 @@ function SwitchArt({ pwm, names, live }: { pwm: number | null; names: string[]; 
 
 /**
  * Flight modes: the mode switch drawn as its six positions with the live one lit, then three jobs: the switch
- * channel, the six modes, and whether each can fly on this vehicle (GPS, flow, or neither). Modes are a draft.
+ * channel, the six modes, and whether each can work on this vehicle (GPS, flow, or neither). Modes are a draft.
  */
-export function ModesStep({ frame }: { frame: "copter" | "plane" }) {
+export function ModesStep({ frame }: { frame: Vehicle }) {
   const t = useT();
   const sample = useSyncExternalStore(subscribe, getSetupSnapshot, getSetupSnapshot);
   const live = useSyncExternalStore(subscribe, getLatest, getLatest);
@@ -54,15 +59,19 @@ export function ModesStep({ frame }: { frame: "copter" | "plane" }) {
   const params = sample.params || {};
   const draft = useParamDraft(params);
   const [wizard, setWizard] = useState(false);
-  const list = useModes(frame);
-  const ch = Math.round(pnum(params, "FLTMODE_CH") ?? 5);
+  const list = modesOn(frame, useModes(frame), params);
+  const rover = frame === "rover";
+  const chan = modeChannel(frame);
+  const ch = Math.round(pnum(params, chan.param) ?? chan.def);
   const pwm = live.rc?.[ch - 1];
   const slot = okPwm(pwm) ? modeSlot(pwm) : null;
   const src = sources(params);
-  const values = Array.from({ length: 6 }, (_, i) => draft.value(`FLTMODE${i + 1}`));
+  const values = Array.from({ length: 6 }, (_, i) => draft.value(modeParam(frame, i + 1)));
   const modeOf = (v: number | null) => (v == null ? undefined : list.find((m) => m.n === Math.round(v)));
   const names = values.map((v) => (v == null ? "—" : (modeOf(v)?.name ?? t("Mode {n}", { n: Math.round(v) }))));
   const cannot = values.map((v, i) => [i, modeOf(v)] as [number, Mode | undefined]).filter(([, m]) => !canFly(m, src));
+  // ArduPilot refuses a number that is not one of its modes and stays in the mode it was in.
+  const unknown = values.flatMap((v, i) => (v != null && !modeOf(v) ? [i + 1] : []));
   const safe = values.filter((v) => modeOf(v)?.needs === "none").length;
   const ready = live.ok && !live.armed;
   const loaded = values.every((v) => v != null);
@@ -70,7 +79,7 @@ export function ModesStep({ frame }: { frame: "copter" | "plane" }) {
   return (
     <div className="frs">
       <StepPreArm step="modes" />
-      {!sample.ok ? <div className="frs-note info">{t("Connect a vehicle to read its flight modes.")}</div> : null}
+      {!sample.ok ? <div className="frs-note info">{t(rover ? "Connect a vehicle to read its driving modes." : "Connect a vehicle to read its flight modes.")}</div> : null}
       <div className="ms-top">
         <div className="ms-art md-col">
           <SwitchArt pwm={okPwm(pwm) ? pwm : null} names={names} live={slot} />
@@ -78,7 +87,7 @@ export function ModesStep({ frame }: { frame: "copter" | "plane" }) {
         </div>
         <div className="ms-cards">
           <div className="ms-card">
-            <div className="ms-card-head"><b>{t("Flight modes")}</b><span className="ms-fix">{t("Flip the switch to see which row is live")}</span></div>
+            <div className="ms-card-head"><b>{t(rover ? "Driving modes" : "Flight modes")}</b><span className="ms-fix">{t("Flip the switch to see which row is live")}</span></div>
             <div className="ms-wstep">
               <StepNum n={1} state={slot != null ? "done" : "warn"} />
               <span className="ms-wstep-copy"><b>{t("Switch")}</b><span>{slot != null ? t("Channel {n} · position {p} now", { n: ch, p: slot + 1 }) : t("Channel {n} · nothing moves on it yet", { n: ch })}</span></span>
@@ -86,13 +95,17 @@ export function ModesStep({ frame }: { frame: "copter" | "plane" }) {
             </div>
             <div className="ms-wstep">
               <StepNum n={2} state={loaded ? "done" : "todo"} />
-              <span className="ms-wstep-copy"><b>{t("Six positions")}</b><span>{loaded ? names.join(" · ") : t("Waiting for the flight mode parameters.")}</span></span>
+              <span className="ms-wstep-copy"><b>{t("Six positions")}</b><span>{loaded ? names.join(" · ") : t(rover ? "Waiting for the driving mode parameters." : "Waiting for the flight mode parameters.")}</span></span>
             </div>
             <div className="ms-wstep">
-              <StepNum n={3} state={!loaded ? "todo" : cannot.length || safe === 0 ? "warn" : "done"} />
-              <span className="ms-wstep-copy"><b>{t("Can it fly them?")}</b><span>{!loaded ? "" : cannot.length
+              <StepNum n={3} state={!loaded ? "todo" : cannot.length || unknown.length || safe === 0 ? "warn" : "done"} />
+              <span className="ms-wstep-copy"><b>{t(rover ? "Can it drive them?" : "Can it fly them?")}</b><span>{!loaded ? "" : cannot.length
                 ? t("{n} need what this vehicle does not have ({src}).", { n: cannot.length, src: t(src.gps ? "GPS, no flow" : src.flow ? "flow, no GPS" : "no GPS, no flow") })
-                : safe === 0 ? t("Every position needs a position source. Keep one that flies without, for when it is lost.") : t("Every position can fly; {n} need no GPS.", { n: safe })}</span></span>
+                : unknown.length
+                  ? t("Position {list}: no mode has this number. The switch changes nothing there.", { list: unknown.join(", ") })
+                : safe === 0
+                  ? t(rover ? "Every position needs a position source. Keep one that drives without, for when it is lost." : "Every position needs a position source. Keep one that flies without, for when it is lost.")
+                  : t(rover ? "Every position can drive; {n} need no GPS." : "Every position can fly; {n} need no GPS.", { n: safe })}</span></span>
             </div>
           </div>
         </div>
@@ -102,44 +115,47 @@ export function ModesStep({ frame }: { frame: "copter" | "plane" }) {
         {values.map((v, i) => {
           const m = modeOf(v);
           const ok = canFly(m, src);
-          const options = list.some((x) => v != null && x.n === Math.round(v)) || v == null ? list : [{ n: Math.round(v), name: `Mode ${Math.round(v)}`, needs: "none" as const }, ...list];
+          const options = list.some((x) => v != null && x.n === Math.round(v)) || v == null ? list : [{ n: Math.round(v), name: t("Mode {n}", { n: Math.round(v) }), needs: "none" as const }, ...list];
           return (
             <div key={i} className={`md-tr${slot === i ? " on" : ""}`} role="row">
               <b className="cps-n">{i + 1}</b>
               <span className="mono mw-dim">{i === 0 ? `< ${SLOT_BANDS[0][1] + 1}` : i === 5 ? `${SLOT_BANDS[5][0]}+` : `${SLOT_BANDS[i][0]}–${SLOT_BANDS[i][1]}`}</span>
               {v == null ? <span>—</span> : (
-                <select value={Math.round(v)} onChange={(e) => draft.set(`FLTMODE${i + 1}`, Number(e.target.value))}>
+                <select value={Math.round(v)} onChange={(e) => draft.set(modeParam(frame, i + 1), Number(e.target.value))}>
                   {options.map((x) => <option key={x.n} value={x.n}>{x.name}</option>)}
                 </select>
               )}
-              <span className={ok ? "mw-dim" : "md-warn"}>{m ? t(ok ? NEEDS_TEXT[m.needs] : `${NEEDS_TEXT[m.needs]} · not on this vehicle`) : ""}</span>
+              <span className={ok && (m || v == null) ? "mw-dim" : "md-warn"}>{m ? t(ok ? NEEDS_TEXT[m.needs] : `${NEEDS_TEXT[m.needs]} · not on this vehicle`) : v == null ? "" : t("no such mode")}</span>
             </div>
           );
         })}
       </div>
       {wizard ? <ModeSwitchWizard frame={frame} onClose={() => setWizard(false)} /> : null}
-      <StepFooter draft={draft} armed={armed} ok={sample.ok} guide={GUIDE} guideLabel="Flight modes" rebootNames={[]} />
+      <StepFooter draft={draft} armed={armed} ok={sample.ok} guide={GUIDE[frame]} guideLabel={rover ? "Driving modes" : "Flight modes"} rebootNames={[]} />
     </div>
   );
 }
 
 /**
  * Find the mode switch: flip it through its positions; the channel that moves (not a stick) is the switch. Then the
- * six positions, each lit as the switch reaches it, and Write saves FLTMODE_CH and FLTMODE1..6.
+ * six positions, each lit as the switch reaches it, and Write saves the channel and the six modes
+ * (FLTMODE_CH and FLTMODE1..6; MODE_CH and MODE1..6 on a rover).
  */
-export function ModeSwitchWizard({ frame, onClose, fromAssistant }: { frame: "copter" | "plane"; onClose: (report?: WizardClose) => void; fromAssistant?: boolean }) {
+export function ModeSwitchWizard({ frame, onClose, fromAssistant }: { frame: Vehicle; onClose: (report?: WizardClose) => void; fromAssistant?: boolean }) {
   const t = useT();
   const sample = useSyncExternalStore(subscribe, getLatest, getLatest);
   const params = sample.params ?? {};
   const rc = sample.rc ?? [];
-  const list = useModes(frame);
+  const list = modesOn(frame, useModes(frame), params);
+  const rover = frame === "rover";
   const src = sources(params);
-  const stored = Math.round(pnum(params, "FLTMODE_CH") ?? 5);
-  const sticks = useMemo(() => new Set(STICKS.map((s) => channelOf(params, s.key))), [params]);
+  const chan = modeChannel(frame);
+  const stored = Math.round(pnum(params, chan.param) ?? chan.def);
+  const sticks = useMemo(() => new Set(sticksFor(frame, params).map((s) => channelOf(params, s.key))), [frame, params]);
   const [phase, setPhase] = useState<"flip" | "modes" | "done">("flip");
   const [span, setSpan] = useState<Record<number, [number, number]>>({});
   const [pick, setPick] = useState<number | null>(null);
-  const [modes, setModes] = useState<(number | null)[]>(() => Array.from({ length: 6 }, (_, i) => pnum(params, `FLTMODE${i + 1}`)));
+  const [modes, setModes] = useState<(number | null)[]>(() => Array.from({ length: 6 }, (_, i) => pnum(params, modeParam(frame, i + 1))));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -168,13 +184,13 @@ export function ModeSwitchWizard({ frame, onClose, fromAssistant }: { frame: "co
   const pwm = rc[ch - 1];
   const slot = okPwm(pwm) ? modeSlot(pwm) : null;
   const name = (v: number | null) => (v == null ? "—" : (list.find((m) => m.n === v)?.name ?? t("Mode {n}", { n: v })));
-  const leave = () => onClose({ outcome: phase === "done" ? "completed" : "cancelled", measures: { FLTMODE_CH: ch, ...Object.fromEntries(modes.map((v, i) => [`FLTMODE${i + 1}`, v])) } });
+  const leave = () => onClose({ outcome: phase === "done" ? "completed" : "cancelled", measures: { [chan.param]: ch, ...Object.fromEntries(modes.map((v, i) => [modeParam(frame, i + 1), v])) } });
 
   async function write() {
     setBusy(true);
     setMessage("");
     const live = getSnapshot().params;
-    const pairs: [string, number][] = [["FLTMODE_CH", ch], ...modes.flatMap((v, i) => (v == null ? [] : [[`FLTMODE${i + 1}`, v] as [string, number]]))];
+    const pairs: [string, number][] = [[chan.param, ch], ...modes.flatMap((v, i) => (v == null ? [] : [[modeParam(frame, i + 1), v] as [string, number]]))];
     for (const [k, v] of pairs) {
       const from = live[k];
       if (typeof from === "number" && sameParam(from, v)) continue;
@@ -226,10 +242,10 @@ export function ModeSwitchWizard({ frame, onClose, fromAssistant }: { frame: "co
               <label key={i} className={`md-wrow${slot === i ? " on" : ""}`}>
                 <b className="cps-n">{i + 1}</b>
                 <select value={v ?? ""} onChange={(e) => setModes((all) => all.map((x, j) => (j === i ? Number(e.target.value) : x)))}>
-                  {v == null ? <option value="">—</option> : null}
+                  {v == null ? <option value="">—</option> : m ? null : <option value={v}>{t("Mode {n}", { n: v })}</option>}
                   {list.map((x) => <option key={x.n} value={x.n}>{x.name}</option>)}
                 </select>
-                <span className={canFly(m, src) ? "mw-dim" : "md-warn"}>{m ? t(NEEDS_TEXT[m.needs]) : ""}</span>
+                <span className={canFly(m, src) && (m || v == null) ? "mw-dim" : "md-warn"}>{m ? t(NEEDS_TEXT[m.needs]) : v == null ? "" : t("no such mode")}</span>
               </label>
             );
           })}
@@ -238,12 +254,12 @@ export function ModeSwitchWizard({ frame, onClose, fromAssistant }: { frame: "co
     );
     footer = (<><button type="button" className="mw-btn text" onClick={() => setPhase("flip")}>{t("Back")}</button><button type="button" className="mw-btn primary" disabled={busy || !sample.ok || sample.armed} onClick={() => void write()}>{busy ? t("Writing…") : t("Write")}</button></>);
   } else {
-    body = <div className="mw-headline"><h3>{t("Flight modes saved")}</h3><p>{t("Switch on channel {n}. Flip it once more: the lit row follows.", { n: ch })}</p></div>;
+    body = <div className="mw-headline"><h3>{t(rover ? "Driving modes saved" : "Flight modes saved")}</h3><p>{t("Switch on channel {n}. Flip it once more: the lit row follows.", { n: ch })}</p></div>;
     footer = (<><span /><button type="button" className="mw-btn primary" onClick={leave}>{t("Close")}</button></>);
   }
   return (
     <SensorWizard
-      title={t("Flight modes")}
+      title={t(rover ? "Driving modes" : "Flight modes")}
       fromAssistant={fromAssistant}
       steps={[t("Switch"), t("Positions"), t("Result")]}
       step={phase === "flip" ? 0 : phase === "modes" ? 1 : 2}

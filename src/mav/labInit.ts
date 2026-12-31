@@ -1,5 +1,7 @@
 import standCopter from "./stand-copter.parm?raw";
 import standPlane from "./stand-plane.parm?raw";
+import standRover from "./stand-rover.parm?raw";
+import { asVehicle, VEHICLE_NAME, type Vehicle } from "../lib/vehicle";
 
 /** Stock stand dump + lab overlay. No sensor IDs. */
 export function parseParmFile(
@@ -23,19 +25,15 @@ export function parseParmFile(
 
 export const COPTER_STAND = parseParmFile(standCopter);
 export const PLANE_STAND = parseParmFile(standPlane);
-export const LAB_INIT = COPTER_STAND;
-export const LAB_KEYS = [
-  ...new Set([...Object.keys(COPTER_STAND), ...Object.keys(PLANE_STAND)]),
-];
+export const ROVER_STAND = parseParmFile(standRover);
+const STANDS: Record<Vehicle, Record<string, number>> = { copter: COPTER_STAND, plane: PLANE_STAND, rover: ROVER_STAND };
 
 /** Init writes the stand dump. Frame applies live (no reboot). */
 export function runtimeLabParams(
-  frame: "copter" | "plane" | "" = "copter",
+  frame: Vehicle | "" = "copter",
 ): Record<string, number> {
-  return { ...(frame === "plane" ? PLANE_STAND : COPTER_STAND) };
+  return { ...STANDS[asVehicle(frame) || "copter"] };
 }
-
-const STORE = "arduloops.lab-init";
 
 function fmtNum(v: number): string {
   if (!Number.isFinite(v)) return "0";
@@ -43,47 +41,20 @@ function fmtNum(v: number): string {
   return String(Number(v.toPrecision(7)));
 }
 
-export function formatParm(params: Record<string, number>): string {
+export function formatParm(params: Record<string, number>, frame: Vehicle): string {
   const lines = [
-    "# ArduLoops · stand (stock copter.parm + lab overlay)",
-    "# Init writes this dump. FRAME_CLASS applies live (no reboot).",
+    `# ArduLoops · ${VEHICLE_NAME[frame]}, live values of the parameters that Init writes`,
     "",
   ];
-  for (const key of LAB_KEYS) {
+  for (const key of Object.keys(STANDS[frame])) {
     if (params[key] == null || !Number.isFinite(params[key])) continue;
     lines.push(key.padEnd(16) + " " + fmtNum(params[key]));
   }
   return lines.join("\n") + "\n";
 }
 
-export function parseParm(text: string): Record<string, number> {
-  const allow: Record<string, number> = {};
-  for (const key of LAB_KEYS) allow[key] = 1;
-  return parseParmFile(text, allow);
-}
-
-export function loadLabSnapshot(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(STORE);
-    if (!raw) return { ...LAB_INIT };
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const extra: Record<string, number> = {};
-    for (const key of LAB_KEYS) {
-      const v = Number(parsed[key]);
-      if (Number.isFinite(v)) extra[key] = v;
-    }
-    return { ...LAB_INIT, ...extra };
-  } catch {
-    return { ...LAB_INIT };
-  }
-}
-
-export function saveLabSnapshot(params: Record<string, number>): void {
-  localStorage.setItem(STORE, JSON.stringify(params));
-}
-
-export function downloadParm(params: Record<string, number>): void {
-  const blob = new Blob([formatParm(params)], { type: "text/plain" });
+export function downloadParm(params: Record<string, number>, frame: Vehicle): void {
+  const blob = new Blob([formatParm(params, frame)], { type: "text/plain" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = "arduloops-lab.parm";
@@ -91,12 +62,11 @@ export function downloadParm(params: Record<string, number>): void {
   URL.revokeObjectURL(a.href);
 }
 
-export function pickLiveLab(
-  live: Record<string, number> | undefined,
-): Record<string, number> {
+/** The live values of the parameters in this vehicle's stand. */
+export function pickLiveLab(live: Record<string, number> | undefined, frame: Vehicle): Record<string, number> {
   const out: Record<string, number> = {};
   if (!live) return out;
-  for (const key of LAB_KEYS) {
+  for (const key of Object.keys(STANDS[frame])) {
     const v = live[key];
     if (v != null && Number.isFinite(v)) out[key] = v;
   }

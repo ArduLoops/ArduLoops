@@ -1,9 +1,9 @@
 import "./SitlPhysics.css";
 import { useMemo, useRef, useState } from "react";
 import { useT } from "../i18n/i18n";
-import { AERO_FIELDS, FRAME_FIELDS, PLANE_OPTIONS, SITL_MODELS, fileFor, sitlModel, type ModelFile, type SitlField, type SitlModel } from "../lib/sitlModels";
+import { AERO_FIELDS, FRAME_FIELDS, PLANE_OPTIONS, SITL_MODELS, fileFor, sitlLabel, sitlModel, type ModelFile, type SitlField, type SitlModel } from "../lib/sitlModels";
+import type { Vehicle } from "../lib/vehicle";
 
-type Vehicle = "copter" | "plane";
 type SetKey = (key: string, value: number | number[] | undefined) => void;
 type ClearKeys = (keys: string[]) => void;
 
@@ -64,7 +64,7 @@ export function SitlPhysics({
   const used = fileFor(model, file);
   const fileInput = useRef<HTMLInputElement>(null);
   const [err, setErr] = useState("");
-  const label = (m: SitlModel) => (m.vehicle === "plane" ? t(m.label) : m.label);
+  const label = (m: SitlModel) => sitlLabel(m, t);
   const changed = used ? Object.keys(used).length : 0;
 
   const setKey: SetKey = (key, value) => {
@@ -119,7 +119,7 @@ export function SitlPhysics({
     <div className="sitl-phys">
       <select className="sitl-phys-model" value={model.id} disabled={disabled} aria-label={t("Physics")} onChange={(ev) => onModel(ev.target.value)}>
         {groups.map(([group, list]) => (
-          <optgroup key={group} label={vehicle === "plane" ? t(group) : group}>
+          <optgroup key={group} label={vehicle === "copter" ? group : t(group)}>
             {list.map((m) => (
               <option key={m.id} value={m.id}>
                 {label(m)}

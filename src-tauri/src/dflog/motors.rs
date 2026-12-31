@@ -49,6 +49,11 @@ pub fn motor_balance_bytes(
         }
     }, &mut incomplete);
 
+    // Rover's own mixer settings: its FRAME_CLASS is not a motor matrix, and its motors do not carry it.
+    if parms.contains_key("MOT_STR_THR_MIX") || parms.contains_key("MOT_SPD_SCA_BASE") {
+        return json!({ "ok": false, "error": "A rover wrote this log. Its motors do not hold it up, so there is no thrust balance to measure." });
+    }
+
     // Determine number of active motors and mapping
     let mut motor_channels = Vec::new();
     // RCOU holds outputs 1 to 14.
@@ -234,38 +239,12 @@ pub fn motor_balance_bytes(
 
     let is_balanced = issues.is_empty();
 
-    let chart_lines: Vec<Value> = motor_channels.iter().take(8).map(|(m_idx, ch)| {
-        json!({
-            "message": "RCOU",
-            "field": format!("C{}", ch),
-            "name": format!("Motor {}", m_idx)
-        })
-    }).collect();
-
-    let chart_start = if hover_end_us > hover_start_us + 10_000_000 {
-        hover_start_us + (hover_end_us - hover_start_us) / 2
-    } else {
-        hover_start_us
-    };
-    let chart_end = (chart_start + 6_000_000).min(hover_end_us);
-
-    let suggested_chart = json!({
-        "title": "Motor Output PWM Balance (Hover)",
-        "start_us": chart_start,
-        "end_us": chart_end,
-        "axes": [{
-            "label": "PWM (us)",
-            "lines": chart_lines
-        }]
-    });
-
     json!({
         "ok": true,
         "hover_interval": {
             "start_us": hover_start_us,
             "end_us": hover_end_us
         },
-        "suggested_chart": suggested_chart,
         "motors_count": num_motors,
         "flight_samples": total_samples,
         "overall_avg_pwm": (overall_mean * 10.0).round() / 10.0,
@@ -278,22 +257,15 @@ pub fn motor_balance_bytes(
             "status": if is_balanced { "balanced" } else { "imbalanced" }
         },
         "issues": issues,
-        "note": concat!(
-            "motors[].avg_pwm is the mean RCOU output of that motor over the samples used, and diff_pct is its difference from the mean of all motors. ",
-            "A motor that works harder than the others can come from the centre of gravity, a twisted arm, a weaker motor or propeller, or steady wind and forward flight. This result does not tell these apart. ",
-            "frame is the log's FRAME_CLASS and FRAME_TYPE (Q_FRAME_ on a QuadPlane) and the ArduPilot motor matrix they name. ",
-            "balance compares groups of motors by that matrix: which motors sit ahead of the centre or behind it, left or right of it, and spin clockwise or counter-clockwise. A motor on an axis line (the nose motor of a plus frame for roll) is in neither group of that axis. ",
-            "Positive cg_pitch_bias_pct is the front motors above the rear, positive cg_roll_bias_pct the left above the right, positive yaw_twist_pct the CW motors above the CCW, each the difference of the group means in % of the mean of all motors. ",
-            "A null value was not computed: the frame is not a motor matrix ArduPilot defines (frame.name null), the log records no FRAME_CLASS, or the frame has no motors on one side of that axis (no CW and CCW motors on a frame with no yaw torque). ",
-            "An entry of issues is a rule that fired: 6% for the front-rear or left-right pairs, 4.5% for CW against CCW, 12% for one motor against the mean. ",
-            "avg_rpm, avg_curr_a, and avg_temp_c are present only when the log has ESC telemetry for that motor. ",
-            "hover_interval is the span of the samples used.",
+        "note": note!(
+            "`motors`: avg_pwm is the mean RCOU output of that motor over the samples used, and diff_pct is its difference from the mean of all motors. avg_rpm, avg_curr_a, and avg_temp_c are there only when the log has ESC telemetry for that motor.",
+            "A motor that works harder than the others can come from the centre of gravity, a twisted arm, a weaker motor or propeller, or steady wind and forward flight. This result does not tell these apart.",
+            "A rule of issues fires at 6% for the front-rear or left-right pairs, 4.5% for CW against CCW, and 12% for one motor against the mean.",
+            "`frame`: the log's FRAME_CLASS and FRAME_TYPE (Q_FRAME_ on a QuadPlane) and the ArduPilot motor matrix they name.",
+            "`balance`: compares groups of motors by that matrix. Positive cg_pitch_bias_pct is the front motors above the rear, positive cg_roll_bias_pct the left above the right, positive yaw_twist_pct the CW motors above the CCW, each the difference of the group means in % of the mean of all motors. A motor on an axis line (the nose motor of a plus frame for roll) is in neither group of that axis.",
+            "`cg_pitch_bias_pct`, `cg_roll_bias_pct`, `yaw_twist_pct` null: not computed: the frame is not a motor matrix ArduPilot defines (frame.name null), the log records no FRAME_CLASS, or the frame has no motors on one side of that axis (no CW and CCW motors on a frame with no yaw torque).",
+            "`hover_interval`: the span of the samples used.",
         ),
-        "recommendation": if is_balanced {
-            "Motor thrust distribution is well balanced. Center of gravity and motor alignments are nominal."
-        } else {
-            "Address CG offset and motor twist issues noted above to prevent early motor saturation and reduce battery consumption."
-        }
     })
 }
 

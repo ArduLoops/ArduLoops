@@ -45,7 +45,7 @@ export const ukTools: Record<string, string> = {
   "Scripts on the vehicle": "Скрипти на борту",
   "Read a script": "Читання скрипта",
   "Restart scripts": "Перезапуск скриптів",
-  "Change the flight mode": "Зміна режиму польоту",
+  "Change the mode": "Зміна режиму",
   "Change parameters": "Зміна параметрів",
   "Setup progress": "Стан налаштування",
   "Draw a chart": "Побудова графіка",

@@ -14,6 +14,8 @@ import { hasProfile, profileChips, readProfile, type VehicleProfile } from "../l
 import type { Sample } from "../mav/types";
 import { usePicked, useVehicle } from "../mav/view";
 import { NOTE_TITLE_MAX, flightVersion, genericMark, joinNote, markShape, preArmState, splitNote, versionKnown, type MarkShape } from "../lib/vehicleHeader";
+import { OMNI_SEATS, omniTurn, type DriveKind, type RoverClass } from "../lib/roverDrive";
+import { VEHICLE_NAME, asVehicle, vehicleOf, type Vehicle } from "../lib/vehicle";
 
 export type Controller = {
   board_id: number;
@@ -56,7 +58,39 @@ function num(sample: Sample, key: string): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** The mark follows the frame: copter arms from motorFrames, plane from its surface layout. */
+/** A rover, a boat or a balance bot from above, nose up, with what moves it. */
+function RoverOutline({ cls, drive }: { cls: RoverClass; drive: DriveKind | null }) {
+  const wheel = (x: number, y: number, turn = 0, h = 18) => (
+    <rect key={`${x}/${y}`} x={x - 4} y={y - h / 2} width="8" height={h} rx="2.5" transform={turn ? `rotate(${turn} ${x} ${y})` : undefined} />
+  );
+  const seats = (drive && OMNI_SEATS[drive]) || null;
+  const omni = seats?.map((deg) => {
+    const a = (deg * Math.PI) / 180;
+    return wheel(48 + 25 * Math.sin(a), 36 - 25 * Math.cos(a), omniTurn(drive!, deg), 14);
+  });
+  if (cls === "boat") {
+    return (
+      <>
+        <path d="M48 3C61 16 65 30 65 42V60H31V42C31 30 35 16 48 3z" />
+        {omni ?? (drive === "skid"
+          ? <><rect x="33" y="58" width="8" height="10" rx="2" /><rect x="55" y="58" width="8" height="10" rx="2" /></>
+          : <rect x="45.5" y="58" width="5" height="11" rx="2" />)}
+        {drive === "sail" ? <><path d="M48 22C64 32 64 46 60 52C57 40 54 31 48 22z" /><circle cx="48" cy="22" r="2.5" /></> : null}
+      </>
+    );
+  }
+  if (cls === "balancebot") return <>{wheel(26, 36, 0, 26)}{wheel(70, 36, 0, 26)}<rect x="33" y="26" width="30" height="20" rx="4" /><polygon points="48,16 43,23 53,23" /></>;
+  if (omni) return <>{omni}<circle cx="48" cy="36" r="17" /><polygon points="48,26 43,33 53,33" /></>;
+  return (
+    <>
+      {drive === "skid" ? <>{wheel(29, 36, 0, 52)}{wheel(67, 36, 0, 52)}</> : <>{wheel(29, 20, 16)}{wheel(67, 20, 16)}{wheel(29, 54)}{wheel(67, 54)}</>}
+      <rect x="36" y="8" width="24" height="56" rx="5" />
+      <polygon points="48,14 43,22 53,22" />
+    </>
+  );
+}
+
+/** The mark follows the frame: copter arms from motorFrames, plane from its surface layout, rover from its drive. */
 export function VehicleMark({ shape }: { shape: MarkShape }) {
   const g = { fill: "currentColor", fillOpacity: 0.14, stroke: "currentColor", strokeWidth: 1.9, strokeLinejoin: "round" as const };
   if (shape.kind === "plane") {
@@ -81,6 +115,7 @@ export function VehicleMark({ shape }: { shape: MarkShape }) {
       </g></svg>
     );
   }
+  if (shape.kind === "rover") return <svg viewBox="0 0 96 72" aria-hidden="true"><g {...g}><RoverOutline cls={shape.cls} drive={shape.drive} /></g></svg>;
   if (shape.kind === "unknown") {
     return (
       <svg viewBox="0 0 96 72" aria-hidden="true"><g {...g}>
@@ -486,21 +521,21 @@ export function editVehicle(what: "profile" | "note") {
  * The vehicle as the user described it: the note's name and body and the profile facts, on the Frame step.
  * Editing opens the header's own forms, so there is one place that saves.
  */
-export function useVehicleFacts(): { linked: boolean; title: string; body: string; chips: string[]; profiled: boolean; canEdit: boolean } {
+export function useVehicleFacts(): { linked: boolean; title: string; body: string; chips: string[]; profiled: boolean; canEdit: boolean; vehicle: Vehicle } {
   const t = useT();
   const identity = usePicked((s) => `${s.ok ? 1 : 0}|${s.boot_uid ?? ""}`);
-  const vehicle = usePicked((s) => (s.frame === "plane" ? "plane" : "copter"));
+  const vehicle = usePicked((s) => vehicleOf(s.frame));
   const controller = useLinkedController<Controller>();
   const note = splitNote(controller?.comment);
   const profile = readProfile(controller?.profile);
   const chips = profile ? profileChips(profile, vehicle, t) : [];
   if (profile?.capacity_mah != null) chips.splice(Math.min(2, chips.length), 0, `${profile.capacity_mah} mAh`);
-  return { linked: !identity.startsWith("0"), title: note.title, body: note.body, chips, profiled: hasProfile(profile), canEdit: !!controller?.key };
+  return { linked: !identity.startsWith("0"), title: note.title, body: note.body, chips, profiled: hasProfile(profile), canEdit: !!controller?.key, vehicle };
 }
 
 export function VehicleCard() {
   const t = useT();
-  const { linked, title, body, chips, canEdit } = useVehicleFacts();
+  const { linked, title, body, chips, canEdit, vehicle } = useVehicleFacts();
   const block = useSaveBlock(canEdit);
   if (!linked) return null;
   const note = { title, body };
@@ -517,7 +552,7 @@ export function VehicleCard() {
       {chips.length ? (
         <div className="vb-chips">{chips.map((text) => <span key={text} className="vb-chip prof">{text}</span>)}</div>
       ) : (
-        <span className="ms-hint">{t("Props, cells, weight and how it flies: the assistant uses them for starting values.")}</span>
+        <span className="ms-hint">{t(vehicle === "rover" ? "Battery, weight, size and motors: the assistant reads them when it answers about this vehicle." : "Props, cells, weight and how it flies: the assistant uses them for starting values.")}</span>
       )}
       {block ? <span className="ms-hint">{block}</span> : null}
     </div>
@@ -565,7 +600,7 @@ export function ControllerBoard() {
   }, [controller]);
 
   const parts = structure.split("|");
-  const heartbeatFrame = parts[0] as "copter" | "plane" | "";
+  const heartbeatFrame = asVehicle(parts[0]);
   const servo = parts[4].split(",");
   const params: Record<string, number> = {};
   const setNum = (name: string, raw: string) => { if (raw !== "") params[name] = Number(raw); };
@@ -592,20 +627,20 @@ export function ControllerBoard() {
       </div>
     );
   }
-  const vehicle = (heartbeatFrame || view) as "copter" | "plane" | "";
+  const vehicle = heartbeatFrame || view;
   const shape = markShape(vehicle, params);
   const note = splitNote(controller?.comment);
   const canEdit = !!controller?.key;
   const version = flightVersion(controller?.flight_version);
-  const vehicleWord = vehicle === "plane" ? "Plane" : vehicle === "copter" ? "Copter" : "";
+  const vehicleWord = vehicle ? VEHICLE_NAME[vehicle] : "";
   const boardLine = [
     simulator ? "SITL" : controller?.board_name || (controller ? t("Board {id}", { id: controller.board_id }) : ""),
     [vehicleWord, version].filter(Boolean).join(" "),
   ].filter(Boolean).join(" · ");
   const frameName = shape.kind === "plane"
     ? (shape.quad ? "QuadPlane" : shape.layout === "wing" ? t("Flying wing") : shape.layout === "vtail" ? t("V-tail") : t("Conventional"))
-    : shape.kind === "copter" ? shape.title : "";
-  const frameSource = shape.kind === "plane" ? t("SERVOn_FUNCTION and Q_ENABLE") : "FRAME_CLASS · FRAME_TYPE";
+    : shape.kind === "rover" ? t(shape.title) : shape.kind === "copter" ? shape.title : "";
+  const frameSource = shape.kind === "plane" ? t("SERVOn_FUNCTION and Q_ENABLE") : shape.kind === "rover" ? "FRAME_CLASS · FRAME_TYPE · SERVOn_FUNCTION" : "FRAME_CLASS · FRAME_TYPE";
   const profile = readProfile(controller?.profile);
   const profiled = hasProfile(profile);
   const chips = profile ? profileChips(profile, vehicle, t) : [];
@@ -654,7 +689,7 @@ export function ControllerBoard() {
                 <button type="button" key={text} className="vb-chip prof" title={t("From your vehicle profile")} onClick={() => setProfileOpen(true)}>{text}</button>
               ))}
               {profiled ? null : (
-                <button type="button" className="vb-chip add" title={t("Props, cells, weight and how it flies")} onClick={() => setProfileOpen(true)}>
+                <button type="button" className="vb-chip add" title={t(vehicle === "rover" ? "Battery, weight, size and motors" : "Props, cells, weight and how it flies")} onClick={() => setProfileOpen(true)}>
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z" /></svg>
                   {t("Vehicle profile")}
                 </button>

@@ -1,7 +1,7 @@
 import { useId, type KeyboardEvent, type MouseEvent, type SVGProps } from "react";
 import { pidTerms, type NodeDef } from "../cascade";
 import { useT } from "../i18n/i18n";
-import { axisTar, axisView, remapGainKey, type Axis } from "../mav/axis";
+import { axisTar, axisView, remapGainKey, wrap180, type Axis } from "../mav/axis";
 import { useVehicle, useViewSample, viewBuffer } from "../mav/view";
 import type { Sample } from "../mav/types";
 import { sparkSeries } from "../plot";
@@ -148,6 +148,8 @@ function loopErr(node: NodeDef, s: Sample, axis: Axis): number | null {
     if (s.climb_des == null || s.climb == null) return null;
     return s.climb_des - s.climb;
   }
+  if (node.id === "hdg") return s.nav_hdg == null ? null : wrap180(s.nav_hdg - s.yaw);
+  if (node.id === "pos") return s.xtrack == null ? null : -s.xtrack;
   const v = axisView(s, axis === "d" && node.inner ? "roll" : axis);
   if (node.id === "atc_rat" || node.id === "rll_rate" || node.id === "ptch_rate") {
     return v.des != null ? v.des - v.rate : null;
@@ -160,9 +162,12 @@ function loopErr(node: NodeDef, s: Sample, axis: Axis): number | null {
   return null;
 }
 
+/** The axis whose PID_TUNING fields a rover's loop reports on: steering on yaw, balance on pitch. */
+const ROVER_PID: Record<string, Axis> = { str_rate: "yaw", speed: "spd", bal: "pitch" };
+
 export function termOf(letter: "P" | "I" | "D", node: NodeDef, s: Sample, axis: Axis, kp: number | null): number | null {
-  const v = axisView(s, axis === "d" && node.inner ? "roll" : axis);
-  if (node.id === "atc_rat" || node.id === "rll_rate" || node.id === "ptch_rate") {
+  const v = axisView(s, ROVER_PID[node.id] ?? (axis === "d" && node.inner ? "roll" : axis));
+  if (node.id === "atc_rat" || node.id === "rll_rate" || node.id === "ptch_rate" || ROVER_PID[node.id]) {
     return letter === "P" ? v.p : letter === "I" ? v.i : v.d;
   }
   // The angle loop runs sqrt_controller: straight P near the target, √ beyond.
@@ -193,7 +198,9 @@ export function termSum(node: NodeDef, s: Sample, axis: Axis, kp: number | null)
     any = true;
     u += v;
   }
-  return any ? u : null;
+  // Most of a rover's output is feed-forward, so its sum has it.
+  const ff = node.id === "str_rate" ? s.yaw_ff : node.id === "speed" ? s.spd_ff : null;
+  return any ? u + (ff ?? 0) : null;
 }
 
 export function fmtTerm(v: number | null, letter: "P" | "I" | "D" | "Σ"): string {

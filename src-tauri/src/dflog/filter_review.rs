@@ -131,11 +131,11 @@ pub fn filter_review_bytes(
     };
 
     let mut incomplete = false;
-    walk_only(bytes, &formats, &["PARM", "FTN1", "CTUN", "ESC", "FTNS"], |fmt, _, values| {
+    walk_only(bytes, &formats, &["PARM", "FTN1", "CTUN", "THR", "ESC", "FTNS"], |fmt, _, values| {
         // Parameters are written at the start of the log, before any interval.
         if fmt.name == "PARM" {
             if let (Some(name), Some(val)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
-                if name.starts_with("INS_HNTC") || name.starts_with("INS_GYRO_FILTER") || name == "RLL2SRV_TCONST" || name == "Q_ENABLE" {
+                if name.starts_with("INS_HNTC") || name.starts_with("INS_GYRO_FILTER") || name == "RLL2SRV_TCONST" || name == "Q_ENABLE" || name == "ATC_STR_RAT_P" {
                     parms.insert(name, val);
                 }
             }
@@ -155,8 +155,10 @@ pub fn filter_review_bytes(
                     ftn_freqs.push(freq);
                 }
             }
-        } else if fmt.name == "CTUN" {
-            if let Some(tho) = throttle_out(fmt, values) {
+        } else if fmt.name == "CTUN" || fmt.name == "THR" {
+            // A rover's throttle notch follows the size of the throttle, forward or reverse (AP_Vehicle::update_throttle_notch).
+            let tho = if fmt.name == "THR" { field_f64(fmt, values, "ThrOut").map(|v| v.abs() / 100.0) } else { throttle_out(fmt, values) };
+            if let Some(tho) = tho {
                 if tho > 0.05 && tho < 0.95 {
                     if first_tho_us == 0 {
                         first_tho_us = us;
@@ -225,7 +227,8 @@ pub fn filter_review_bytes(
         .filter_map(|(idx, val)| Some((idx as f64 * bin_hz, val.as_f64()?)))
         .collect();
 
-    // Calculate hover throttle if available
+    // The hover throttle if available; for a rover the usual throttle while it drives.
+    let rover = parms.contains_key("ATC_STR_RAT_P");
     let hover_tho = if throttles.is_empty() {
         0.30
     } else {
@@ -300,10 +303,18 @@ pub fn filter_review_bytes(
     let hover_ref = ((hover_tho * 100.0).round() / 100.0).max(0.1);
     // The motor line itself: by ESC RPM when that is there, else the peak of the spectrum.
     let line_hz = if motor_hz.is_empty() { detected_peak_hz } else { motor_hz.iter().sum::<f64>() / motor_hz.len() as f64 };
+    // The line a notch of this mode follows: the in-flight FFT and an RPM sensor follow the frequency they measured, and
+    // the FFT can sit on the second harmonic of the motors, where the propeller blades are louder than the turn.
+    let measured_hz = tracked_hz.filter(|_| cur.enable && cur.reference > 0.0);
+    let followed = |mode: u32| match mode {
+        3 => line_hz,
+        2 | 4 | 5 if cur.mode == mode => measured_hz.unwrap_or(detected_peak_hz),
+        _ => detected_peak_hz,
+    };
     // FREQ and BW of a notch half as wide as the line's frequency when it stands on the line. FREQ is also the lowest
     // frequency the notch goes to, so a notch that follows a measured frequency has it at half the line.
     let place = |plan: &mut NotchPlan| {
-        let line = if plan.mode == 3 { line_hz } else { detected_peak_hz };
+        let line = followed(plan.mode);
         plan.freq = if plan.mode > 1 { (line * 0.5).round() } else { line.round() };
         plan.bw = ((line * 0.5).max(20.0) * plan.freq / line).round();
     };
@@ -319,14 +330,14 @@ pub fn filter_review_bytes(
         let has_vtol = parms.get("Q_ENABLE").is_some_and(|v| *v != 0.0);
         let fixed_wing = parms.contains_key("RLL2SRV_TCONST") && !has_vtol;
         if !cur.enable {
-            moved.mode = if !motor_hz.is_empty() { 3 } else if fixed_wing { 0 } else { 1 };
+            moved.mode = if !motor_hz.is_empty() { 3 } else if fixed_wing || (rover && throttles.is_empty()) { 0 } else { 1 };
             moved.att = 40.0;
             moved.hmncs = 1;
             moved.opts = 0;
             place(&mut moved);
             moved.reference = if moved.mode == 1 { hover_ref } else { 1.0 };
             starts.push(moved);
-        } else if cur.mode > 1 && (cur.reference <= 0.0 || cur.freq > line_hz) {
+        } else if cur.mode > 1 && (cur.reference <= 0.0 || cur.freq > followed(cur.mode)) {
             // REF 0 holds a tracking notch at FREQ, and one with FREQ above the line cannot come down to it. REF 1
             // follows the measured frequency.
             if cur.reference <= 0.0 {
@@ -349,13 +360,21 @@ pub fn filter_review_bytes(
     let misplaced = cur.enable && harmonics.first().is_some_and(|line| line["notched"] == json!(false));
     let mut best: Option<(NotchPlan, f64, usize)> = None;
     for start in &starts {
-        let start_hz = if start.moved { notch_base(start, None, hover, detected_peak_hz, &motor_hz) } else { base_hz };
-        let extra: Vec<u32> = harmonics.iter()
-            .filter_map(|row| Some((row["n"].as_u64()? as u32, row["level_db"].as_f64()?)))
-            .filter(|(n, level)| *level >= HARMONIC_LOUD_DB && start.hmncs & (1 << (n - 1)) == 0)
-            .map(|(n, _)| 1 << (n - 1))
-            .take(4)
-            .collect();
+        let start_hz = if start.moved { notch_base(start, None, hover, followed(start.mode), &motor_hz) } else { base_hz };
+        // The harmonics count from where the notch sits: the fourth of the motor line is the second of a notch that
+        // follows its second.
+        let mut extra: Vec<u32> = Vec::new();
+        for row in &harmonics {
+            let (Some(n), Some(hz), Some(level)) = (row["n"].as_f64(), row["hz"].as_f64(), row["level_db"].as_f64()) else { continue };
+            let n = if (start_hz - detected_peak_hz).abs() <= detected_peak_hz * 0.25 { n } else { (hz / start_hz.max(1.0)).round() };
+            let on_line = (start_hz * n - hz).abs() <= hz * 0.25;
+            if level >= HARMONIC_LOUD_DB && (1.0..=16.0).contains(&n) && on_line {
+                let bit = 1u32 << (n as u32 - 1);
+                if start.hmncs & bit == 0 && !extra.contains(&bit) && extra.len() < 4 {
+                    extra.push(bit);
+                }
+            }
+        }
         let multi_options: &[bool] = if start.mode == 3 && motor_hz.len() >= 2 { &[false, true] } else { &[false] };
         for subset in 0..(1u32 << extra.len()) {
             let mask = extra.iter().enumerate().filter(|(i, _)| subset & (1 << i) != 0).fold(start.hmncs, |mask, (_, bit)| mask | bit);
@@ -384,7 +403,7 @@ pub fn filter_review_bytes(
         }
     }
     let rec = best.filter(|(_, delay, _)| *delay < cur_delay - MIN_DELAY_GAIN_MS).map_or_else(|| cur.clone(), |(plan, ..)| plan);
-    let rec_base = if rec.moved { notch_base(&rec, None, hover, detected_peak_hz, &motor_hz) } else { base_hz };
+    let rec_base = if rec.moved { notch_base(&rec, None, hover, followed(rec.mode), &motor_hz) } else { base_hz };
     let rec_centres = notch_centres(&rec, rec_base, &motor_hz, sample_hz);
     let rec_left = batches.after_notches(&rec, rec_base, &motor_hz);
     let cur_sim = FilterSimResult {
@@ -420,19 +439,6 @@ pub fn filter_review_bytes(
         "harmonic_attenuation_db": view["harmonic_attenuation_db"],
     }));
 
-    let chart_end = if last_tho_us > first_tho_us { (first_tho_us + 10_000_000).min(last_tho_us) } else { first_tho_us + 10_000_000 };
-    let suggested_chart = json!({
-        "title": "Throttle Profile for Notch Tracking",
-        "start_us": first_tho_us,
-        "end_us": chart_end,
-        "axes": [{
-            "label": "Throttle (0..1)",
-            "lines": [
-                { "message": "CTUN", "field": "ThO", "name": "Throttle Output" }
-            ]
-        }]
-    });
-
     let source = source_text(&scan.source, &views);
     json!({
         "ok": true,
@@ -441,13 +447,12 @@ pub fn filter_review_bytes(
             "start_us": first_tho_us,
             "end_us": last_tho_us
         },
-        "suggested_chart": suggested_chart,
         "sample_rate_hz": (sample_hz * 10.0).round() / 10.0,
         "primary_peak_hz": (detected_peak_hz * 10.0).round() / 10.0,
         "tracked_notch_hz": tracked_hz.map(|hz| (hz * 10.0).round() / 10.0),
         "motor_hz": motor_hz.iter().map(|hz| (hz * 10.0).round() / 10.0).collect::<Vec<_>>(),
         "motor_spread_hz": (spread_hz * 10.0).round() / 10.0,
-        "estimated_hover_throttle": (hover_tho * 100.0).round() / 100.0,
+        (if rover { "driving_throttle" } else { "estimated_hover_throttle" }): (!rover || !throttles.is_empty()).then(|| (hover_tho * 100.0).round() / 100.0),
         "harmonics": harmonics,
         "current_params": {
             "INS_HNTCH_ENABLE": cur.enable as u32,
@@ -478,16 +483,15 @@ pub fn filter_review_bytes(
         },
         "measured_post_filter": measured,
         "needs_update": needs_update,
-        "note": concat!(
-            "The spectrum and every value beside it are of the time in flight, inside start_us..end_us when they are given; a log without arming records is read whole. ",
-            "harmonics: each multiple of the motor line in the pre-filter spectrum, level_db against the fundamental, and notched when a harmonic of an enabled notch sits on it; a harmonic that is not notched reaches the controller through the gyro low-pass only. ",
-            "other_notches lists the enabled second to fourth notches (INS_HNTC2_ to INS_HNTC4_). They are in every simulation as they are on the vehicle; proposed_params changes the first notch only. ",
-            "motor_hz is each motor's median ESC RPM / 60; motor_spread_hz is the gap between the fastest and slowest. One notch at their average leaves the edges of the peak; Multi-Source (INS_HNTCH_OPTS bit 1) puts one notch on each motor and needs the ESC RPM source. ",
-            "proposed_params is the whole recommended setting, each value against current_params; needs_update is true when one of them differs. Of the settings that leave no more simulated noise after all filters than the current ones, it is the one with the least delay at 30 Hz: it may move the notch to the motor line, notch harmonics louder than -30 dB, turn on Multi-Source, and raise INS_GYRO_FILTER up to 120 Hz. A notch moved to a motor line that no notch stood on may leave up to 0.5 dB more. The current setting stays when no other takes off more than 0.2 ms. INS_HNTCH_FREQ is the lowest frequency a tracking notch goes to, so with ESC RPM it is proposed at half the motor line, with the bandwidth that keeps the notch half as wide as the line's frequency. Values equal to current_params mean the current setting already is that. ",
-            "attenuation_db is the noise above 20 Hz removed by all filters together, simulated batch by batch with the notch where it tracked at that moment, as WebTools FilterReview does; phase_delay_ms is their delay at 30 Hz, the lag the rate loop sees. ",
-            "measured_post_filter is the post-filter capture (batch or raw GYR), measured not simulated: attenuation of the motor line and of each harmonic between the raw and the filtered gyro. ",
-            "source says what the spectrum rests on: gyro batches, or raw GYR windows (how they were cut). ",
-            "A simulation uses one log; the next flight's spectrum is what confirms a change."
+        "note": note!(
+            "The spectrum and every value beside it are of the time in flight, inside start_us..end_us when they are given; a log without arming records is read whole.",
+            "`source`: what the spectrum rests on: gyro batches, or raw GYR windows (how they were cut).",
+            "`harmonics`: each multiple of the motor line in the pre-filter spectrum, level_db against the fundamental, and notched when a harmonic of an enabled notch sits on it; a harmonic that is not notched reaches the controller through the gyro low-pass only.",
+            "`other_notches`: the enabled second to fourth notches (INS_HNTC2_ to INS_HNTC4_). They are in every simulation as they are on the vehicle; proposed_params changes the first notch only.",
+            "`motor_hz`: each motor's median ESC RPM / 60; motor_spread_hz is the gap between the fastest and slowest. One notch at their average leaves the edges of the peak; Multi-Source (INS_HNTCH_OPTS bit 1) puts one notch on each motor and needs the ESC RPM source.",
+            "`proposed_params`: the whole recommended setting, each value against current_params; needs_update is true when one of them differs. Of the settings that leave no more simulated noise after all filters than the current ones, it is the one with the least delay at 30 Hz: it may move the notch to the motor line, notch harmonics louder than -30 dB, turn on Multi-Source, and raise INS_GYRO_FILTER up to 120 Hz. A notch moved to a motor line that no notch stood on may leave up to 0.5 dB more. The current setting stays when no other takes off more than 0.2 ms. INS_HNTCH_FREQ is the lowest frequency a tracking notch goes to, so with ESC RPM it is proposed at half the motor line, with the bandwidth that keeps the notch half as wide as the line's frequency.",
+            "`simulation`: attenuation_db is the noise above 20 Hz removed by all filters together, simulated batch by batch with the notch where it tracked at that moment, as WebTools FilterReview does; phase_delay_ms is their delay at 30 Hz, the lag the rate loop sees. A simulation uses one log; the next flight's spectrum is what confirms a change.",
+            "`measured_post_filter`: the post-filter capture (batch or raw GYR), measured not simulated: attenuation of the motor line and of each harmonic between the raw and the filtered gyro.",
         ),
     })
 }

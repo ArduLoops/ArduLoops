@@ -1,6 +1,7 @@
 import "./Craft.css";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n/i18n";
+import type { Vehicle } from "../lib/vehicle";
 import type { Axis } from "../mav/axis";
 import { createCraftView, type CraftShape, type CraftView, type CraftViewCam } from "./craft3d";
 
@@ -27,9 +28,9 @@ function msgTone(text: string): string {
 
 type PlaneCam = "rear" | "side" | "top";
 
-function viewCam(vehicle: "copter" | "plane", cam: PlaneCam, axis: Axis): CraftViewCam {
+function viewCam(vehicle: Vehicle, cam: PlaneCam, axis: Axis): CraftViewCam {
   if (vehicle === "plane") return cam;
-  if (axis === "pitch" || axis === "d") return "side";
+  if (axis === "pitch" || axis === "d" || axis === "spd") return "side";
   if (axis === "yaw") return "top";
   return "rear";
 }
@@ -107,8 +108,10 @@ export function Craft({
   tarRoll,
   tarPitch,
   tarYaw,
+  steer = 0,
   grounded,
   alt,
+  unit = "m",
   altLabel,
   altClass,
   axis,
@@ -128,16 +131,21 @@ export function Craft({
   tarRoll: number;
   tarPitch: number;
   tarYaw: number;
+  /** A rover's front wheels or rudder, degrees to the right. */
+  steer?: number;
   grounded: boolean;
+  /** The large number: height, or a rover's speed. */
   alt: number | null;
+  /** Its unit, an English source phrase. */
+  unit?: string;
   altLabel: ReactNode;
   altClass: string;
   axis: Axis;
   status: string;
   battery?: { volts: number | null; pct: number | null };
   imu?: CraftImu;
-  vehicle?: "copter" | "plane";
-  /** Frame or surface layout to draw; null draws a Quad X or a conventional plane. */
+  vehicle?: Vehicle;
+  /** Frame, surface layout or drive to draw; null draws a Quad X, a conventional plane or a rover with steered wheels. */
   shape?: CraftShape | null;
   /** The flight mode, shown in the corner in place of the ground state. */
   mode?: string;
@@ -192,11 +200,11 @@ export function Craft({
     craft.setAlive(alive);
     craft.setGrounded(alive && grounded);
     if (alive) {
-      craft.setPose({ roll, pitch, yaw }, { roll: tarRoll, pitch: tarPitch, yaw: tarYaw });
+      craft.setPose({ roll, pitch, yaw, steer }, { roll: tarRoll, pitch: tarPitch, yaw: tarYaw, steer });
     } else {
       craft.setPose({ roll: 0, pitch: 0, yaw: 0 }, { roll: 0, pitch: 0, yaw: 0 });
     }
-  }, [vehicle, shape, alive, grounded, roll, pitch, yaw, tarRoll, tarPitch, tarYaw]);
+  }, [vehicle, shape, alive, grounded, roll, pitch, yaw, tarRoll, tarPitch, tarYaw, steer]);
 
   useEffect(() => {
     const next = status.trim();
@@ -276,7 +284,7 @@ export function Craft({
       <div className="alt-read">
         <b>
           {alt == null || Number.isNaN(alt) ? "—" : alt.toFixed(1)}
-          <em>{t("m")}</em>
+          <em>{t(unit)}</em>
         </b>
         <span className={altClass}>{altLabel}</span>
       </div>

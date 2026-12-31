@@ -1,19 +1,19 @@
 """Records the DataFlash logs the log-tool tests read, by flying ArduPilot SITL with a known fault.
 
-Each scenario boots a fresh SITL (an X quad, or a plane, at ArduPilot's CMAC test field), sets the
+Each scenario boots a fresh SITL (an X quad, a plane or a rover, at ArduPilot's CMAC test field), sets the
 fault in its parameters, flies a short scripted flight over MAVLink, and keeps only the messages the
 tests read. The result goes to src-tauri/src/dflog/testdata/sitl/<scenario>.bin, small enough to
 commit.
 
     python scripts/sitl-test-logs.py [scenario ...] [--sitl DIR] [--ardupilot DIR] [--speedup N]
 
---sitl       folder with ArduCopter.exe and ArduPlane.exe (and their DLLs on Windows), default:
+--sitl       folder with ArduCopter.exe, ArduPlane.exe and ArduRover.exe (and their DLLs on Windows), default:
              the app's own SITL download in %LOCALAPPDATA%/ArduLoops/sitl, or the binaries on PATH.
 --ardupilot  an ArduPilot checkout, for its SITL default parameters, default: ../ardupilot next to
              this repository.
 
 Needs pymavlink. Scenarios: healthy, notch, notch_raw, vibration, ekf_lane, gps_loss, crash, magfit, motors,
-pid, plane_pid, plane_flight, sysid.
+pid, plane_pid, plane_flight, sysid, rover.
 """
 
 import argparse
@@ -42,6 +42,7 @@ VEHICLES = {
     "copter": {"exe": "ArduCopter", "model": "x", "defaults": "Tools/autotest/default_params/copter.parm",
                "params": {"FRAME_CLASS": 1, "FRAME_TYPE": 1}},
     "plane": {"exe": "ArduPlane", "model": "plane", "defaults": "Tools/autotest/models/plane.parm", "params": {}},
+    "rover": {"exe": "ArduRover", "model": "rover", "defaults": "Tools/autotest/default_params/rover.parm", "params": {}},
 }
 
 # Realistic noise for every flight: a little sensor noise and a light, gusty wind.
@@ -204,6 +205,15 @@ SCENARIOS = {
         "params": {"LOG_FILE_RATEMAX": 10},
         "keep": {"ATT", "ATIS", "PIDR", "PIDP", "AETR", "STAT", "VIBE"},
         "flight": "plane_doublets",
+    },
+    # A steered rover: a stretch in Manual, then steering and speed steps in Acro, then RTL, with the
+    # loops at the main loop rate. The speed loop has a cruise pair that does not match the vehicle.
+    "rover": {
+        "vehicle": "rover",
+        "params": {"LOG_BITMASK": 65535, "CRUISE_SPEED": 5, "CRUISE_THROTTLE": 60},
+        "keep": AUDIT_KEEP | {"PIDS", "PIDA", "THR", "STER", "NTUN", "ATT"},
+        "flight": "rover_steps",
+        "speedup": 2,
     },
 }
 
@@ -449,6 +459,38 @@ def plane_doublets(s: Sim):
     s.wait(5)
 
 
+def rover_steps(s: Sim):
+    s.until(lambda m: m.get_type() == "GPS_RAW_INT" and m.fix_type >= 3, 120, "GPS fix")
+    s.rc()
+    s.mode("MANUAL")
+    for _ in range(60):
+        s.m.mav.command_long_send(s.m.target_system, s.m.target_component, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)
+        s.wait(1)
+        if s.m.motors_armed():
+            break
+    else:
+        raise RuntimeError("did not arm")
+    s.rc(throttle=1600)
+    s.wait(5)
+    s.mode("ACRO")
+    rnd = random.Random(5)
+    for _ in range(10):
+        size = rnd.choice((60, 90, 120))
+        for sign in (1, -1):
+            s.rc(throttle=1600, roll=1500 + sign * size)
+            s.wait(rnd.choice((1.0, 1.5, 2.0)))
+        s.rc(throttle=1600)
+        s.wait(1.5)
+    for throttle in (1700, 1560, 1750, 1600, 1500, 1700, 1500):
+        s.rc(throttle=throttle)
+        s.wait(5)
+    s.rc()
+    s.mode("RTL")
+    s.wait(20)
+    s.mode("HOLD")
+    s.wait(4)
+
+
 def system_id(s: Sim):
     s.takeoff(5)
     s.mode("STABILIZE")
@@ -473,7 +515,7 @@ def system_id(s: Sim):
     s.land()
 
 
-FLIGHTS = {f.__name__: f for f in (hover_throttle, hover_brief, lane_switch, gps_loss, turns, hover, doublets, motor_out, plane_doublets, system_id)}
+FLIGHTS = {f.__name__: f for f in (hover_throttle, hover_brief, lane_switch, gps_loss, turns, hover, doublets, motor_out, plane_doublets, rover_steps, system_id)}
 
 
 SIZES = {"b": 1, "B": 1, "M": 1, "h": 2, "H": 2, "c": 2, "C": 2, "g": 2, "i": 4, "I": 4, "f": 4, "e": 4,

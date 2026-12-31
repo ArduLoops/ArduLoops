@@ -192,7 +192,7 @@ export const ai = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  pidReview: (body: { file: string; axis?: "roll" | "pitch" | "yaw"; start_us?: number; end_us?: number }) =>
+  pidReview: (body: { file: string; axis?: "roll" | "pitch" | "yaw" | "steering" | "speed"; start_us?: number; end_us?: number }) =>
     json<Record<string, unknown>>("/logs/pid_review", {
       method: "POST",
       body: JSON.stringify(body),

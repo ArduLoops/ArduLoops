@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build ArduPilot SITL (arducopter and arduplane) for one platform and pack it as <out dir>/sitl-<platform>.tar.gz.
+# Build ArduPilot SITL (arducopter, arduplane and ardurover) for one platform and pack it as <out dir>/sitl-<platform>.tar.gz.
 # The ArduPilot release is `commit` in src-tauri/sitl/sitl.json, the same for every platform.
 # .github/workflows/sitl.yml runs this for all of them when a tag `sitl-*` is pushed; scripts/fetch-sitl.mjs
 # brings the result into the app.
@@ -97,7 +97,9 @@ case "$PLATFORM" in
     export CFLAGS="-D__bswap_16=__builtin_bswap16 -D__bswap_32=__builtin_bswap32 -D__bswap_64=__builtin_bswap64"
     export CXXFLAGS="$CFLAGS"
     # libc++ inside the binary: it then needs only the system libc, libm and libdl.
-    export LDFLAGS="-static-libstdc++ $SHIM"
+    # Phones with 16 KB memory pages do not start a program whose segments are aligned to 4 KB, which is
+    # what this NDK does by default (NDK r28 and later align to 16 KB).
+    export LDFLAGS="-static-libstdc++ -Wl,-z,max-page-size=16384 $SHIM"
     HOW="for Android $API and later with NDK $NDK_VERSION"
     ;;
   wasm)
@@ -121,13 +123,13 @@ esac
 
 cd "$SRC"
 python3 ./waf configure --board "$BOARD" --no-submodule-update ${CONFIGURE[@]+"${CONFIGURE[@]}"}
-python3 ./waf -j"$JOBS" copter plane
+python3 ./waf -j"$JOBS" copter plane rover
 
 PACK="$WORK/pack"
 rm -rf "$PACK"
 mkdir -p "$PACK"
 FILES=()
-for v in arducopter arduplane; do
+for v in arducopter arduplane ardurover; do
   built="build/$BOARD/bin/$v"
   case "$PLATFORM" in
     linux-x64) strip -o "$PACK/$v" "$built" && FILES+=("$v") ;;
@@ -149,11 +151,15 @@ for file in "${FILES[@]}"; do
   chmod 755 "$PACK/$file"
   # The program says which commit it is; a stale build would say another one.
   grep -a -q "${SHA:0:8}" "$PACK/$file" || { echo "$file is not from ${SHA:0:8}" >&2; exit 1; }
+  if [ "$PLATFORM" = android-arm64 ]; then
+    align="$("$BIN/llvm-readelf" -lW "$PACK/$file" | awk '$1 == "LOAD" { print $NF }' | sort -u)"
+    [ "$align" = 0x4000 ] || { echo "$file: segments are aligned to $align, not to 16 KB (0x4000)" >&2; exit 1; }
+  fi
 done
 
 cp COPYING.txt "$PACK/COPYING.txt"
 {
-  echo "arducopter and arduplane are ArduPilot SITL, built $HOW"
+  echo "arducopter, arduplane and ardurover are ArduPilot SITL, built $HOW"
   echo "from https://github.com/ArduPilot/ardupilot/tree/$SHA (board $BOARD)."
   [ -z "$ADDED" ] || echo "$ADDED"
   echo "ArduPilot is licensed under the GPLv3 in COPYING.txt."

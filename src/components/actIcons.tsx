@@ -13,6 +13,7 @@ export type ActGroup =
   | "clock"
   | "distance"
   | "heading"
+  | "reverse"
   | "loop"
   | "land"
   | "script"
@@ -54,6 +55,7 @@ const GROUP: Record<string, ActGroup> = {
   altitude_wait: "clock",
   distance: "distance",
   yaw: "heading",
+  set_reverse: "reverse",
   jump: "loop",
   jump_tag: "loop",
   do_jump_tag: "loop",
@@ -116,6 +118,7 @@ export const ACT_ICON: Record<ActGroup, ReactElement> = {
       <path d="M8 3.8 9.6 9H6.4z" />
     </>
   ),
+  reverse: <path d="M5 13V4M2.5 6.5 5 4l2.5 2.5M11 3v9M8.5 9.5 11 12l2.5-2.5" />,
   loop: (
     <>
       <path d="M13 8.5a5 5 0 1 1-1.6-4.2" />

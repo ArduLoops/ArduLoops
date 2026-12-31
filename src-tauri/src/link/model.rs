@@ -196,12 +196,23 @@ pub struct Sample {
     pub yaw_p: Option<f64>,
     pub yaw_i: Option<f64>,
     pub yaw_d: Option<f64>,
+    /// PID_TUNING.FF on the yaw axis: most of a rover's steering output is this feed-forward.
+    pub yaw_ff: Option<f64>,
+    /// A rover's speed controller (PID_TUNING on the ACCZ axis), m/s along the nose; reverse is below zero.
+    /// `spd_ff` includes the base throttle from CRUISE_THROTTLE and CRUISE_SPEED.
+    pub spd_des: Option<f64>,
+    pub spd: Option<f64>,
+    pub spd_p: Option<f64>,
+    pub spd_i: Option<f64>,
+    pub spd_d: Option<f64>,
+    pub spd_ff: Option<f64>,
     pub gain_p: Option<f64>,
     pub gain_i: Option<f64>,
     pub gain_d: Option<f64>,
     pub input_tc: Option<f64>,
     pub acc_max: Option<f64>,
     pub rate_max: Option<f64>,
+    /// Pilot sticks as an angle demand, degrees; on a rover, percent: `cmd` steers and `yaw_cmd` is the lateral stick.
     pub cmd: f64,
     pub pitch_cmd: f64,
     pub yaw_cmd: f64,
@@ -250,6 +261,12 @@ pub struct Sample {
     /// NAV_CONTROLLER_OUTPUT distance to the active waypoint, metres.
     #[serde(default)]
     pub wp_dist: Option<f64>,
+    /// NAV_CONTROLLER_OUTPUT of a rover in an autopilot mode: metres off the line between waypoints, and the
+    /// heading it steers to, degrees.
+    #[serde(default)]
+    pub xtrack: Option<f64>,
+    #[serde(default)]
+    pub nav_hdg: Option<f64>,
     pub thr_out: Option<f64>,
     /// Rangefinder distance, metres. DISTANCE_SENSOR is centimetres on the wire.
     pub rng_m: Option<f64>,
@@ -275,7 +292,8 @@ pub struct Sample {
     /// until they arrive, and on firmware that does not send them.
     pub modes: Vec<ModeRow>,
     /// Off the ground by the vehicle's own account (HEARTBEAT.system_status): STANDBY is landed, ACTIVE
-    /// is flying. A failsafe replaces both states, so the last known answer stays; `None` before any.
+    /// is flying. A failsafe replaces both states, so the last known answer stays; `None` before any, and on a
+    /// rover, which reports STANDBY for HOLD and ACTIVE for every other mode.
     pub flying: Option<bool>,
     /// Folder under logs/ that downloads from this board go into: the boot uid, or system-{id} without one.
     pub log_dir: String,
@@ -346,7 +364,7 @@ pub struct Sample {
     /// "native" or "wasm" for the SITL this app started.
     #[serde(default)]
     pub sitl_engine: String,
-    /// SITL physics model (`-M`): "plane", or a copter frame such as "x" or "hexa".
+    /// SITL physics model (`-M`): "plane", a copter frame such as "x" or "hexa", or a rover such as "rover-skid".
     #[serde(default)]
     pub sitl_model: String,
     /// The `-M` value of this run: model, options, and `:model.json` when a model file went with it.
@@ -402,6 +420,13 @@ impl Sample {
             yaw_p: None,
             yaw_i: None,
             yaw_d: None,
+            yaw_ff: None,
+            spd_des: None,
+            spd: None,
+            spd_p: None,
+            spd_i: None,
+            spd_d: None,
+            spd_ff: None,
             gain_p: None,
             gain_i: None,
             gain_d: None,
@@ -436,6 +461,8 @@ impl Sample {
             home_alt_m: None,
             wp_seq: None,
             wp_dist: None,
+            xtrack: None,
+            nav_hdg: None,
             thr_out: None,
             rng_m: None,
             rng_v: None,
@@ -586,6 +613,25 @@ pub enum Cmd {
     Tune { p: f64, i: f64, d: f64 },
     #[serde(rename = "mode")]
     Mode { mode: String },
+    /// A command with a place, as COMMAND_INT. ArduPilot does not take a DO_REPOSITION as COMMAND_LONG, and the f32
+    /// degrees there are metres off. `frame`: 0 for an altitude above sea level, else above home.
+    #[serde(rename = "command_int")]
+    CommandInt {
+        command: u16,
+        frame: u8,
+        #[serde(default)]
+        param1: f32,
+        #[serde(default)]
+        param2: f32,
+        #[serde(default)]
+        param3: f32,
+        #[serde(default)]
+        param4: f32,
+        lat: f64,
+        lon: f64,
+        #[serde(default)]
+        alt: f32,
+    },
     #[serde(rename = "command_long")]
     CommandLong {
         command: u16,
@@ -799,8 +845,11 @@ struct LinkState {
     rc_in_roll: i32,
     rc_in_pitch: i32,
     rc_in_yaw: i32,
+    /// 0 until the receiver sends one: then the stick is at rest.
     rc_in_thr: i32,
     angle_max: f64,
+    /// Until when a motor test started here may keep the vehicle armed.
+    motor_test_until: Option<Instant>,
     have_att_target: bool,
     /// NAV_CONTROLLER_OUTPUT.alt_error as it came; `alt_below_target` gives it one sign.
     alt_error: Option<f64>,
@@ -830,6 +879,8 @@ struct LinkState {
     /// The board booted again on a link that stayed open (radio, UDP): it forgot the message
     /// intervals this app set, so the session sends them again.
     new_boot: bool,
+    /// The same system id is another vehicle type now: a simulator or a board with other firmware behind an open link.
+    other_vehicle: bool,
     /// When the one PARAM_REQUEST_LIST of the by-list fallback went out.
     params_list_at: Option<Instant>,
     /// Repeats of PARAM_REQUEST_LIST after a stream that left many gaps.
@@ -872,8 +923,9 @@ impl LinkState {
             rc_in_roll: 1500,
             rc_in_pitch: 1500,
             rc_in_yaw: 1500,
-            rc_in_thr: 1500,
+            rc_in_thr: 0,
             angle_max: 30.0,
+            motor_test_until: None,
             have_att_target: false,
             alt_error: None,
             flight_sw: None,
@@ -892,6 +944,7 @@ impl LinkState {
             params_heard_at: Instant::now(),
             boot_ms: 0,
             new_boot: false,
+            other_vehicle: false,
             params_list_at: None,
             params_list_tries: 0,
             params_file_retry_at: None,

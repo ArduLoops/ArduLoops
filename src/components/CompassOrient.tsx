@@ -5,7 +5,7 @@ import { getLatest, subscribe } from "../mav/store";
 import type { WizardClose } from "../wizards/close";
 import { currentMatrix, fitMount, mean, namedMatrix, orientLabel, toEuler, vlen, type MountFit, type V3 } from "./compass-orient";
 import { Icon } from "./MotorSetup";
-import { BoardTop, NorthDial, SensorWizard } from "./SensorWizard";
+import { BoardTop, NorthDial, SensorWizard, craftOf } from "./SensorWizard";
 
 const SECTORS = 12;
 const LEVEL = 12;
@@ -386,7 +386,7 @@ export const CompassOrient = forwardRef<OrientHandle, { autoOpen?: boolean; from
   });
 
   if (compass == null || phase === "off") return null;
-  const craft = sample.frame === "plane" ? "plane" : "copter";
+  const craft = craftOf(sample);
   const stored = customAngles(params, orient);
   const shown = fit ?? stored;
   const angles = shown ? t("Roll {roll}° · pitch {pitch}° · yaw {yaw}°", {

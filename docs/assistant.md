@@ -2,9 +2,9 @@
 
 The pane on the right answers questions about the vehicle you have linked. It can read the parameters, the status text, a DataFlash log, the Lua files, and the ArduPilot docs. When an answer quotes a number, that number came back from a tool. It does not send you to Mission Planner or another ground station to finish the job.
 
-A parameter's description, range and units come from ArduPilot's published metadata. That metadata has no defaults, so the default the assistant quotes is the value a fresh SITL holds; `node scripts/gen-param-defaults.mjs` rebuilds that table through the dev bridge. The ArduPilot source is searched by text at a pinned stable tag, so the assistant reads the lines around a match instead of whole files.
+A parameter's description, range and units come from ArduPilot's published metadata. That metadata has no defaults, so the default the assistant quotes is the value a fresh SITL holds; `node scripts/gen-param-defaults.mjs` rebuilds that table through the dev bridge. A parameter that the vehicle leaves out of its list because its group is off comes with the parameter that turns the group on (`CUST_ROT_ENABLE` for `CUST_ROT1_YAW`, `BATT2_MONITOR` for `BATT2_CAPACITY`). That is worked out from ArduPilot's own parameter tables: from the source of the vehicle's release when it is on this computer, else from a table shipped with the app, which `node scripts/gen-param-groups.mjs ../ardupilot` rebuilds. The ArduPilot source is searched by text at a pinned stable tag, so the assistant reads the lines around a match instead of whole files.
 
-Motor numbering, sides, spin and mixer factors of the built-in multicopter frames come from a table generated from `AP_MotorsMatrix.cpp` at the same tag (`node scripts/gen-motor-layouts.mjs`). Given real arm lengths or positions, the assistant computes what each command adds on the other axes, the thrust each motor carries at hover, and factors that keep the axes apart, with the Lua lines for a scripted matrix.
+Motor numbering, sides, spin and mixer factors of the built-in multicopter frames come from a table generated from `AP_MotorsMatrix.cpp` at the newest stable Copter tag (`node scripts/gen-motor-layouts.mjs`, which takes another tag as its argument). Given real arm lengths or positions, the assistant computes what each command adds on the other axes, the thrust each motor carries at hover, and factors that keep the axes apart, with the Lua lines for a scripted matrix.
 
 A new chat opens on starter topics for this airframe. Nothing is sent until you pick one or type your own.
 
@@ -38,7 +38,7 @@ It can draw the live link as well. The chart uses MAVLink fields that have alrea
 
 It reads the wiki and a line range from a pinned release. It can look up a board in the official build catalog, queue a custom image, and see the images already downloaded here. A USB flash waits until you confirm it. It can also move a board from Betaflight or iNav to ArduPilot, with its settings: [Firmware](firmware.md).
 
-It can open a setup wizard and wait while you walk the steps: accelerometer, compass, radio, flight modes, battery, or failsafe. A copter also has motors. A plane also has servos and airspeed. The button only opens the window.
+It can open a setup wizard and wait while you walk the steps: accelerometer, compass, radio, flight modes, battery, or failsafe. A copter and a rover also have the frame and the motors. A plane also has servos and airspeed. The button only opens the window.
 
 It lists the Lua files on the board and reads one. Writing, deleting, or reloading a script waits on a card, the same way a parameter does. A line you quote in the editor can be asked about on its own.
 
@@ -82,7 +82,7 @@ The rangefinder was already chosen: `RNGFND1_TYPE` 49, address 54, maximum 2.4 m
 
 Open **Options → AI assistant**.
 
-**Sign in with Google** uses an ArduLoops Cloud account. The row shows how many requests are left today. **ArduLoops Cloud** opens the account page. A document the assistant saves comes back as a link on that turn.
+**Sign in with Google** uses an ArduLoops Cloud account. The row shows how many requests are left today. **ArduLoops Cloud** opens the account page. A document the assistant saves comes back as a link on that turn. With a Cloud account the assistant can also search the web for what a maker states about a board or a sensor: a small model searches, the answer comes back with links, and the search is charged to the account like the rest of the turn. A chat on your own API key does not have the search; it opens a page by its address.
 
 **Use my own key** is the other path. The providers are Gemini, OpenAI, Anthropic, and xAI. **Check** stores the key after the provider answers. **Remove** clears it. **Disabled** turns the model off.
 

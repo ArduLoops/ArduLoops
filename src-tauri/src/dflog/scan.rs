@@ -2,11 +2,8 @@
 // used for changes against the previous log. Cached in .facts.json (scan) and
 // .params/{hash}.json, both rebuilt from the file when it changes.
 
-/// One writer at a time for .facts.json: the list and the scan both rewrite it.
-static FACTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Bump when the scan's shape or rules change, so cached scans are read again.
-const SCAN_VERSION: u64 = 7;
+const SCAN_VERSION: u64 = 9;
 
 /// LogErrorSubsystem in libraries/AP_Logger/AP_Logger.h.
 fn err_subsystem(code: u64) -> &'static str {
@@ -99,7 +96,8 @@ fn flight_time(bytes: &[u8], formats: &BTreeMap<u8, Fmt>) -> Option<Vec<(u64, u6
     let mut stat: Vec<(u64, bool)> = Vec::new();
     let mut incomplete = false;
     let mut copter = false;
-    walk_only(bytes, formats, &["ARM", "ATT", "EV", "MSG", "STAT"], |fmt, _, values| {
+    let mut parms: BTreeMap<String, f64> = BTreeMap::new();
+    walk_only(bytes, formats, &["ARM", "ATT", "EV", "MSG", "PARM", "STAT"], |fmt, _, values| {
         let Some(us) = time_us(fmt, values) else { return };
         first_us.get_or_insert(us);
         last_us = Some(us);
@@ -118,6 +116,11 @@ fn flight_time(bytes: &[u8], formats: &BTreeMap<u8, Fmt>) -> Option<Vec<(u64, u6
                 _ => {}
             },
             "MSG" => copter |= field_str(fmt, values, "Message").is_some_and(|msg| msg.starts_with("ArduCopter")),
+            "PARM" => {
+                if let (Some(name), Some(value)) = (field_str(fmt, values, "Name"), field_f64(fmt, values, "Value")) {
+                    parms.entry(name).or_insert(value);
+                }
+            }
             "STAT" => {
                 if let (Some(flying), Some(armed)) = (field_u64(fmt, values, "isFlying"), field_u64(fmt, values, "Armed")) {
                     let up = flying > 0 && armed > 0;
@@ -129,7 +132,10 @@ fn flight_time(bytes: &[u8], formats: &BTreeMap<u8, Fmt>) -> Option<Vec<(u64, u6
             _ => {}
         }
     }, &mut incomplete);
-    let arm_events = if from_arm.is_empty() { from_ev } else { from_arm };
+    let mut arm_events = if from_arm.is_empty() { from_ev } else { from_arm };
+    if arm_events.is_empty() && needs_no_arming(&parms) {
+        arm_events.extend(first_us.map(|us| (us, true)));
+    }
     if arm_events.is_empty() && auto_armed_us.is_none() {
         return None;
     }
@@ -158,6 +164,15 @@ fn scan_bytes(bytes: &[u8]) -> (Value, BTreeMap<String, f64>) {
     let mut params: BTreeMap<String, f64> = BTreeMap::new();
     let mut last_us = None;
     let mut incomplete = false;
+    let rover = summary.firmware.contains("ArduRover");
+    let mut mode_number: Option<u64> = None;
+    let mut raise = |kind: &'static str, first_s: f64, text: String| {
+        let entry = flags.entry(kind).or_insert(FlagTally { count: 0, first_s, texts: Vec::new() });
+        entry.count += 1;
+        if !entry.texts.contains(&text) && entry.texts.len() < 6 {
+            entry.texts.push(text);
+        }
+    };
     // The score knows the attitude loops of ArduCopter and ArduPlane.
     let scored = |firmware: &str| firmware.is_empty() || firmware.contains("ArduCopter") || firmware.contains("ArduPlane");
     let mut meter = scored(&summary.firmware).then(FlightMeter::default);
@@ -200,13 +215,21 @@ fn scan_bytes(bytes: &[u8]) -> (Value, BTreeMap<String, f64>) {
                 if code == 0 {
                     return;
                 }
-                let kind = err_kind(subsystem);
-                let when = at(us);
-                let entry = flags.entry(kind).or_insert(FlagTally { count: 0, first_s: when, texts: Vec::new() });
-                entry.count += 1;
-                let text = format!("{} ({code})", err_subsystem(subsystem));
-                if !entry.texts.contains(&text) && entry.texts.len() < 6 {
-                    entry.texts.push(text);
+                if rover && matches!(subsystem, 16 | 17) && rover_drives_without_position(mode_number) {
+                    return;
+                }
+                raise(err_kind(subsystem), at(us), format!("{} ({code})", err_subsystem(subsystem)));
+            }
+            // Rover writes no ERR for a lost radio, a lost ground station or a low battery.
+            "MSG" if rover => match field_str(fmt, values, "Message").as_deref() {
+                Some("Radio Failsafe") => raise("fs", at(us), err_subsystem(5).into()),
+                Some("GCS Failsafe") => raise("fs", at(us), err_subsystem(8).into()),
+                _ => {}
+            },
+            "MODE" if rover => {
+                mode_number = field_u64(fmt, values, "ModeNum").or_else(|| field_u64(fmt, values, "Mode"));
+                if field_u64(fmt, values, "Rsn") == Some(4) {
+                    raise("batt", at(us), err_subsystem(6).into());
                 }
             }
             "VIBE" => {
@@ -235,6 +258,9 @@ fn scan_bytes(bytes: &[u8]) -> (Value, BTreeMap<String, f64>) {
         flags.insert("clip", FlagTally { count: 0, first_s: 0.0, texts: vec![format!("Vibration clipping rose by {}", clip_rise.round())] });
     }
 
+    if arm_events.is_empty() && needs_no_arming(&params) {
+        arm_events.extend(first_us.map(|us| (us, true)));
+    }
     let armed_spans = armed_intervals(&arm_events, auto_armed_us, first_us, last_us);
     let armed_us: u64 = armed_spans.iter().map(|(start, end)| end.saturating_sub(*start)).sum();
     // A flight is an armed interval with a takeoff in it: arming and disarming on the ground is not one. The land
@@ -355,16 +381,8 @@ pub fn scan_log(id: &str) -> Value {
     let hash = hex_prefix(&digest.finalize());
     let _ = fs::create_dir_all(params_dir());
     let _ = fs::write(params_dir().join(format!("{hash}.json")), serde_json::to_vec(&params).unwrap_or_default());
-    let meta = fs::metadata(&path).ok();
-    let mtime = meta
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    {
-        let _guard = FACTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut facts = read_facts();
+    let (_, mtime) = file_stamp(&path);
+    change_facts(|facts| {
         let entry = facts.entry(id.to_string()).or_insert_with(|| json!({}));
         if let Some(obj) = entry.as_object_mut() {
             obj.insert("bytes".into(), json!(bytes.len()));
@@ -372,8 +390,7 @@ pub fn scan_log(id: &str) -> Value {
             obj.insert("hash".into(), json!(hash));
             obj.insert("scan".into(), scan.clone());
         }
-        let _ = fs::write(facts_path(), Value::Object(facts).to_string());
-    }
+    });
     queue_findings(id);
     json!({ "ok": true, "id": id, "hash": hash, "scan": scan })
 }
@@ -400,6 +417,17 @@ fn made_changes(before: &BTreeMap<String, f64>, after: &BTreeMap<String, f64>) -
     let mut rows = param_changes(before, after);
     rows.retain(|row| !(copter && row["name"] == "MOT_THST_HOVER" || quadplane && row["name"] == "Q_M_THST_HOVER"));
     rows
+}
+
+/// When a log was flown, as YYYYMMDDHHMMSS: its first GPS time, the time in the name the app gave it, or when it was
+/// stored here. A log from the SD card keeps its own name, so only one downloaded from the vehicle has a time in it.
+fn flown_at(row: &Value) -> String {
+    [&row["scan"]["start_utc"], &row["flight_utc"], &row["flight_stamp"], &row["saved_at"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(|text| text.chars().filter(char::is_ascii_digit).take(14).collect::<String>())
+        .find(|digits| digits.len() == 14)
+        .unwrap_or_default()
 }
 
 /// The logs of one board (row indexes, oldest first) that hold a flight, each flight once, as (log, first copy).
@@ -463,6 +491,13 @@ fn boot_written(name: &str) -> bool {
         || matches!(name, "GND_ABS_PRESS" | "GND_TEMP" | "SYS_NUM_RESETS")
 }
 
+/// `boot_written`, and what a board stores of its sensors: their device ids and the accelerometer calibration.
+fn device_written(name: &str) -> bool {
+    boot_written(name)
+        || (["INS_", "COMPASS_", "BARO", "GND_"].iter().any(|group| name.starts_with(group)) && (name.ends_with("_ID") || name.ends_with("DEVID")))
+        || (name.starts_with("INS_ACC") && (name.contains("OFFS_") || name.contains("SCAL_")))
+}
+
 fn firmware_version(firmware: &str) -> String {
     firmware.split_whitespace().nth(1).unwrap_or(firmware).trim_start_matches('V').to_string()
 }
@@ -470,10 +505,7 @@ fn firmware_version(firmware: &str) -> String {
 /// The stored logs for the Logs tab: list_logs rows plus scan, score, hash, star, note,
 /// and changes against the previous log from the same board.
 pub fn local_logs() -> Value {
-    let listed = {
-        let _guard = FACTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        list_logs()
-    };
+    let listed = list_logs();
     let facts = read_facts();
     let notes = crate::db::log_notes().unwrap_or_default();
     let mut rows: Vec<Value> = listed["logs"].as_array().cloned().unwrap_or_default();
@@ -508,31 +540,23 @@ pub fn local_logs() -> Value {
     }
     if hashed {
         // Remember hashes worked out from file bytes, so the next list does not read the files again.
-        let _guard = FACTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut fresh = read_facts();
-        for row in &rows {
-            if let (Some(id), Some(hash)) = (row["id"].as_str(), row["hash"].as_str()) {
-                if let Some(obj) = fresh.get_mut(id).and_then(Value::as_object_mut) {
-                    obj.entry("hash").or_insert(json!(hash));
+        change_facts(|fresh| {
+            for row in &rows {
+                if let (Some(id), Some(hash)) = (row["id"].as_str(), row["hash"].as_str()) {
+                    if let Some(obj) = fresh.get_mut(id).and_then(Value::as_object_mut) {
+                        obj.entry("hash").or_insert(json!(hash));
+                    }
+                }
+                if let (Some(id), Some(head)) = (row["id"].as_str(), row["head_hash"].as_str()) {
+                    if let Some(obj) = fresh.get_mut(id).and_then(Value::as_object_mut) {
+                        obj.entry("head_hash").or_insert(json!(head));
+                    }
                 }
             }
-            if let (Some(id), Some(head)) = (row["id"].as_str(), row["head_hash"].as_str()) {
-                if let Some(obj) = fresh.get_mut(id).and_then(Value::as_object_mut) {
-                    obj.entry("head_hash").or_insert(json!(head));
-                }
-            }
-        }
-        let _ = fs::write(facts_path(), Value::Object(fresh).to_string());
+        });
     }
 
     // Changes: each scanned log against the scanned log before it from the same board.
-    // Order by the flight stamp in the name, then the time it was saved.
-    let order_key = |row: &Value| -> (String, String, String) {
-        let stamp = row["flight_stamp"].as_str().unwrap_or("").to_string();
-        let flight = row["flight_utc"].as_str().unwrap_or("").to_string();
-        let saved = row["saved_at"].as_str().unwrap_or("").to_string();
-        (stamp, flight, saved)
-    };
     let mut by_vehicle: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         if row["scan"].is_object() {
@@ -544,7 +568,7 @@ pub fn local_logs() -> Value {
     let mut changes: Vec<(usize, &str, Value)> = Vec::new();
     let mut flights: Vec<(usize, Value)> = Vec::new();
     for (vehicle, mut list) in by_vehicle {
-        list.sort_by_key(|i| order_key(&rows[*i]));
+        list.sort_by_key(|i| (flown_at(&rows[*i]), rows[*i]["saved_at"].as_str().unwrap_or("").to_string()));
         let flown = flown_logs(&rows, &list);
         flights.extend(flown.iter().enumerate().map(|(n, (i, first))| (*i, json!({ "n": n + 1, "stamp": rows[*first]["flight_stamp"], "saved_at": rows[*first]["saved_at"] }))));
         // Imported logs can be of different boards.
@@ -576,17 +600,90 @@ pub fn local_logs() -> Value {
     json!({ "logs": rows })
 }
 
+/// Scans one stored log, unless its scan is there already: an import of a file the app has returns the stored one.
+pub fn scan_unread_log(id: &str) {
+    let Ok(path) = resolve(id) else { return };
+    let (bytes, mtime) = file_stamp(&path);
+    if !read_facts().get(id).is_some_and(|fact| has_scan_of(fact, bytes, mtime)) {
+        scan_log(id);
+    }
+}
+
+/// Whether a fact has the present kind of scan, made of the file as it is now.
+fn has_scan_of(fact: &Value, bytes: u64, mtime: u64) -> bool {
+    fact["scan"]["version"].as_u64() == Some(SCAN_VERSION) && fact["bytes"].as_u64() == Some(bytes) && fact["mtime"].as_u64() == Some(mtime)
+}
+
+/// The size of a file and when it was last written, in seconds: what its facts are kept for.
+fn file_stamp(path: &std::path::Path) -> (u64, u64) {
+    let meta = fs::metadata(path).ok();
+    let mtime = meta.as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (meta.map(|m| m.len()).unwrap_or(0), mtime)
+}
+
+/// True while the stored logs without a scan are being read.
+static CATCHING_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reads the stored logs that have no scan yet, newest first, beside the caller, and waits for it at most `budget`. An
+/// imported log is scanned right after the import, so this is for the logs an older app left unread: there can be a
+/// hundred, and the list then says less about the oldest until the next time it is asked for.
+fn scan_unread(budget: std::time::Duration) {
+    use std::sync::atomic::Ordering;
+    let started = std::time::Instant::now();
+    if !CATCHING_UP.swap(true, Ordering::SeqCst) {
+        let unread: Vec<String> = local_logs()["logs"].as_array().into_iter().flatten()
+            .filter(|row| !row["scan"].is_object())
+            .filter_map(|row| row["id"].as_str().map(str::to_string))
+            .collect();
+        let read_all = move || {
+            for id in &unread {
+                // A log no tool can read does not keep the others from being read.
+                let _ = std::panic::catch_unwind(|| scan_unread_log(id));
+            }
+            CATCHING_UP.store(false, Ordering::SeqCst);
+        };
+        if std::thread::Builder::new().name("log-catch-up".into()).spawn(read_all).is_err() {
+            CATCHING_UP.store(false, Ordering::SeqCst);
+        }
+    }
+    while CATCHING_UP.load(Ordering::SeqCst) && started.elapsed() < budget {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// The rows of `list_logs_with_cloud` with what the Logs table knows about each local flight:
-/// `armed_s`, `params_changed` against the log before it from the same board, and the user's `note`.
+/// `armed_s`, `params_changed` against the log before it from the same board, `flight_before` (the log of the
+/// flight before it from the same board), and the user's `note`.
 pub fn list_logs_for_assistant() -> Value {
-    let mut listed = list_logs_with_cloud();
-    let local = local_logs();
+    scan_unread(std::time::Duration::from_secs(3));
+    add_flight_facts(list_logs_with_cloud(), &local_logs())
+}
+
+fn add_flight_facts(mut listed: Value, local: &Value) -> Value {
     let facts: BTreeMap<&str, &Value> = local["logs"].as_array().into_iter().flatten().filter_map(|row| Some((row["id"].as_str()?, row))).collect();
+    // A log the app has not read yet may be a flight between the two.
+    let unread: Vec<(&Value, String)> = facts.values().filter(|row| !row["scan"].is_object()).map(|row| (&row["vehicle"], flown_at(row))).collect();
+    let flight_before = |fact: &Value| {
+        let since = fact["flight_changes"]["since"].as_str()?;
+        let (from, to) = (flown_at(facts.get(since)?), flown_at(fact));
+        let gap = unread.iter().any(|(vehicle, at)| **vehicle == fact["vehicle"] && *at >= from && *at <= to);
+        (!gap).then(|| since.to_string())
+    };
     for row in listed["logs"].as_array_mut().into_iter().flatten() {
         let Some(fact) = row["id"].as_str().and_then(|id| facts.get(id)) else { continue };
         let Some(obj) = row.as_object_mut() else { continue };
         obj.insert("armed_s".into(), fact["scan"]["armed_s"].clone());
         obj.insert("params_changed".into(), fact["changes"]["count"].clone());
+        obj.insert("flight_before".into(), json!(flight_before(fact)));
+        // The list looks for the time in the start of the file only; the scan read all of it.
+        if obj.get("flight_utc").is_none_or(Value::is_null) {
+            let start = &fact["scan"]["start_utc"];
+            obj.insert("flight_utc".into(), if start.as_str().is_some_and(|text| !text.is_empty()) { start.clone() } else { Value::Null });
+        }
         obj.insert("note".into(), fact["note"].as_str().filter(|note| !note.is_empty()).map_or(Value::Null, |note| json!(note)));
     }
     listed
@@ -610,12 +707,11 @@ pub fn delete_logs(ids: &[String]) -> Value {
         }
     }
     if !removed.is_empty() {
-        let _guard = FACTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut facts = read_facts();
-        for id in &removed {
-            facts.remove(id);
-        }
-        let _ = fs::write(facts_path(), Value::Object(facts).to_string());
+        change_facts(|facts| {
+            for id in &removed {
+                facts.remove(id);
+            }
+        });
     }
     json!({ "ok": failed.is_empty(), "removed": removed, "failed": failed })
 }
@@ -695,7 +791,7 @@ pub fn list_logs_with_cloud() -> Value {
             rows.extend(extra);
         }
         if let Some(note) = listed["note"].as_str() {
-            listed["note"] = json!(format!("{note} A row whose id starts with cloud: is only in the account's cloud storage; the first tool that reads it downloads it to this computer, which takes a moment."));
+            listed["note"] = json!(crate::outline::add_line(note, "A row whose id starts with cloud: is only in the account's cloud storage; the first tool that reads it downloads it to this computer, which takes a moment."));
         }
     }
     listed

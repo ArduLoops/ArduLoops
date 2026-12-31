@@ -2,7 +2,7 @@
 
 Live traces only. Gains (`ATC_RAT_RLL_P`, `RLL_RATE_FF`, …) stay on the sliders. If the wiki and this stand disagree, the wiki wins.
 
-Sources on the wire today: `ATTITUDE`, `ATTITUDE_TARGET` (copter), `NAV_CONTROLLER_OUTPUT` (plane angle + alt error), `PID_TUNING` (desired/achieved rate), `GLOBAL_POSITION_INT` (AGL, climb), `VFR_HUD` (airspeed, heading, throttle), RC stick.
+Sources on the wire today: `ATTITUDE`, `ATTITUDE_TARGET` (copter), `NAV_CONTROLLER_OUTPUT` (plane angle + alt error, rover bearing + cross-track), `PID_TUNING` (desired/achieved rate), `GLOBAL_POSITION_INT` (AGL, climb), `VFR_HUD` (airspeed, heading, throttle), RC stick.
 
 Not on this sample (do not invent): NE position/velocity, vertical accel demand, lateral accel `ay`, servo PWM (`AETR.*`), TECS demanded airspeed.
 
@@ -54,6 +54,28 @@ Wiki: [Tuning Quickstart](https://ardupilot.org/plane/docs/tuning-quickstart.htm
 | Nose | Same loop as ground steer. | heading | heading | — |
 
 Airspeed is a readout on inner-loop panes (the plant scaler), not a third trace on the rate plot.
+
+---
+
+## Rover
+
+Wiki: [Tuning Process](https://ardupilot.org/rover/docs/rover-tuning-process.html) · speed first, then turn rate, pivot turns, navigation. A drive in ACRO shows the inner loops: MANUAL does not use them.
+
+| Card | Wiki watch | Live fields | Panes | Gap |
+| --- | --- | --- | --- | --- |
+| Pilot sticks | Steering and throttle. The middle of the throttle is stop. | RC steering, RC throttle | sticks | — |
+| Route | Corners cut or overshot, weaving on a straight. | `NAV_CONTROLLER_OUTPUT.xtrack_error`; speed | cross-track · speed | speed |
+| Position | `PSC_POS_P`: leave until the inner loops are done. | `xtrack_error` | cross-track | — |
+| Velocity | `PSC_VEL_P` up until it holds the line in a corner. | `xtrack_error`. No N/E velocity on the sample. | cross-track | — |
+| Heading | Bearing to the point vs the nose. The bearing is sent only while the autopilot drives. | `nav_bearing` vs `ATTITUDE.yaw` | heading | bearing ↔ nose |
+| Turn by speed | `ATC_TURN_MAX_G`: less turn rate at more speed. | `PID_TUNING` steering | turn rate | desired ↔ achieved |
+| Turn rate | FF first, P and I after it. | `PID_TUNING` steering | turn rate | desired ↔ achieved |
+| Speed | `CRUISE_THROTTLE` and `CRUISE_SPEED` belong together; then P and I. | `PID_TUNING` throttle; RC throttle vs `VFR_HUD.throttle` | speed · throttle | desired ↔ achieved |
+| Balance (balance bot) | Lean asked vs lean held. | `PID_TUNING` pitch vs `ATTITUDE.pitch` | lean | desired ↔ actual |
+| Motors and steering | Throttle out, dead zone (`MOT_THR_MIN`). **Servo PWM is on the card, not on the plot.** | RC throttle vs `VFR_HUD.throttle`; turn rate | throttle · turn rate | — |
+| Sail (sailboat) | Heel at `SAIL_HEEL_MAX`. | `ATTITUDE.roll` | heel | — |
+
+`PID_TUNING` comes for the loops set in `GCS_PID_MASK`.
 
 ---
 

@@ -1,8 +1,10 @@
+import { outputFunctions, planOutputs, type OutputUse, type Plan } from "./outputPlan";
+
 /** Plane surface layouts as ArduPlane output functions (SRV_Channel.h). */
 export type Layout = "conventional" | "wing" | "vtail";
 export type LayoutKind = Layout | "other";
 
-export type Surface = { key: string; title: string; fn: number };
+export type Surface = OutputUse;
 
 const THROTTLE: Surface = { key: "throttle", title: "Throttle", fn: 70 };
 
@@ -36,19 +38,10 @@ const OTHER_FNS = new Set([24, 25, 73, 74]);
 /** ArduPlane's default outputs: SERVO1 aileron, 2 elevator, 3 throttle, 4 rudder. */
 const DEFAULT_OUT: Record<number, number> = { 4: 1, 19: 2, 70: 3, 21: 4, 77: 1, 78: 2, 79: 2, 80: 4 };
 
-export const OUTPUTS = 16;
-
-function functions(params: Record<string, number>): (number | null)[] {
-  return Array.from({ length: OUTPUTS }, (_, i) => {
-    const v = params[`SERVO${i + 1}_FUNCTION`];
-    return typeof v === "number" && Number.isFinite(v) ? Math.round(v) : null;
-  });
-}
-
 /** The layout the outputs describe now; null when the parameters are missing or no surface is on an output. */
 export function classifyLayout(params: Record<string, number> | undefined): LayoutKind | null {
   if (!params) return null;
-  const fns = new Set(functions(params).filter((f): f is number => f != null));
+  const fns = new Set(outputFunctions(params).filter((f): f is number => f != null));
   if (!fns.size) return null;
   const has = (...list: number[]) => list.some((f) => fns.has(f));
   if (has(...OTHER_FNS)) return "other";
@@ -67,54 +60,7 @@ export function surfacesFor(kind: LayoutKind | null): Surface[] {
   return LAYOUT_SURFACES[kind && kind !== "other" ? kind : "conventional"];
 }
 
-export type PlanRow = Surface & { out: number | null; from: number | null; changed: boolean };
-export type Plan = { rows: PlanRow[]; writes: [string, number][]; cleared: number[]; missing: Surface[] };
-
-/**
- * Output changes for a layout. Functions already on an output stay; the other surfaces of the old layout
- * give their outputs to the new ones in output order; what is still missing takes ArduPlane's default
- * output when it is free, else the first free one. Old surface outputs left over are set to 0.
- */
+/** Output changes for a layout. Throttle stays where it is, and never takes an output a surface leaves. */
 export function outputPlan(params: Record<string, number>, layout: Layout): Plan {
-  const now = functions(params);
-  const want = LAYOUT_SURFACES[layout];
-  const next = [...now];
-  const placed = new Map<number, number>();
-  for (const s of want) {
-    const at = now.indexOf(s.fn);
-    if (at >= 0) placed.set(s.fn, at + 1);
-  }
-  const spare = now
-    .map((f, i) => ({ f, out: i + 1 }))
-    .filter(({ f }) => f != null && SURFACE_FNS.has(f) && !want.some((s) => s.fn === f))
-    .map(({ out }) => out);
-  for (const s of want) {
-    if (placed.has(s.fn) || s.fn === THROTTLE.fn) continue;
-    const out = spare.shift();
-    if (out == null) continue;
-    placed.set(s.fn, out);
-    next[out - 1] = s.fn;
-  }
-  const free = (out: number) => next[out - 1] === 0 && ![...placed.values()].includes(out);
-  for (const s of want) {
-    if (placed.has(s.fn)) continue;
-    const pref = DEFAULT_OUT[s.fn];
-    let out = pref && free(pref) ? pref : null;
-    for (let o = 1; out == null && o <= OUTPUTS; o += 1) if (free(o)) out = o;
-    if (out == null) continue;
-    placed.set(s.fn, out);
-    next[out - 1] = s.fn;
-  }
-  for (const out of spare) next[out - 1] = 0;
-
-  const writes: [string, number][] = [];
-  next.forEach((f, i) => {
-    if (f != null && f !== now[i]) writes.push([`SERVO${i + 1}_FUNCTION`, f]);
-  });
-  const rows = want.map((s) => {
-    const out = placed.get(s.fn) ?? null;
-    const from = out != null ? now[out - 1] : null;
-    return { ...s, out, from, changed: out != null && from !== s.fn };
-  });
-  return { rows, writes, cleared: spare, missing: want.filter((s) => !placed.has(s.fn)) };
+  return planOutputs(params, LAYOUT_SURFACES[layout], SURFACE_FNS, DEFAULT_OUT, new Set([THROTTLE.fn]));
 }

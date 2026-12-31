@@ -4,7 +4,7 @@
 
 ## Flights
 
-The graph shows the score of the last 5 to 10 flights in three zones: good, fair and poor. Copters and planes have a score. The app shows it as a face, a word and the height of the point, not as a number. The higher the point, the better the flight. The top edge is a flight with no disturbance at all, thus no real vehicle gets there. Use the height only to compare flights of the same vehicle. The graph and the feed mark the best flight of the board. When that flight is older than the flights on the graph, a dashed line shows its level and date.
+The graph shows the score of the last 5 to 10 flights in three zones: good, fair and poor. Copters and planes have a score, and a rover has none: on a rover this view is called **Drives**. The app shows it as a face, a word and the height of the point, not as a number. The higher the point, the better the flight. The top edge is a flight with no disturbance at all, thus no real vehicle gets there. Use the height only to compare flights of the same vehicle. The graph and the feed mark the best flight of the board. When that flight is older than the flights on the graph, a dashed line shows its level and date.
 
 The score has four parts. Click a part above the graph to see its history:
 

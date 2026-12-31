@@ -39,6 +39,7 @@ import { subscribe } from "../mav/store";
 import { useVehicle, viewSample } from "../mav/view";
 import { isSitl } from "../mav/sim";
 import type { Sample } from "../mav/types";
+import type { Vehicle } from "../lib/vehicle";
 
 const LuaSource = lazy(() => import("./LuaSource").then((mod) => ({ default: mod.LuaSource })));
 
@@ -128,7 +129,7 @@ function sameFlow(a?: Sample["log_download"], b?: Sample["log_download"]): boole
   return a.id === b.id && a.size === b.size && a.received === b.received && a.complete === b.complete && a.path === b.path && a.error === b.error;
 }
 
-function linkFace(vehicle: "copter" | "plane"): LinkFace {
+function linkFace(vehicle: Vehicle): LinkFace {
   const sample = viewSample(vehicle);
   const frame = sample.frame || "";
   const mode = sample.mode || "";
@@ -247,7 +248,7 @@ function proposalTitle(tr: typeof import("../i18n/i18n").t, p: Proposal): string
     return tr("Write {name}", { name: p.param });
   }
   if (p.kind === "wizard") return payloadTitle(p) || wizardTitle(tr, p.param);
-  if (p.kind === "mode") return `${tr("Flight mode")} ${p.param}`;
+  if (p.kind === "mode") return tr("Mode {n}", { n: p.param });
   if (p.kind === "arm") return tr("Arm");
   if (p.kind === "disarm") return tr("Disarm");
   if (p.kind === "reboot") return tr("Reboot");
@@ -684,6 +685,7 @@ function ProposalCard({
   onOpenWizard: (id: string, wizard: string) => void;
   wizardOpenId: string;
 }) {
+  const rover = useLinkFace().frame === "rover";
   const shown = uniqueChanges(items);
   const pending = uniqueChanges(items.filter((item) => item.status === "pending"));
   const waiting = items.filter((item) => item.status === "waiting");
@@ -734,7 +736,7 @@ function ProposalCard({
   } else if (shown.length > 1 || shown[0].reason.trim() || changeLine(t, shown[0]) !== title) {
     body = <ActionRows t={t} items={shown} title={title} />;
   }
-  if (asks && kind === "arm") body = <>{body}<p className="proposal-warn">{t("The motors can start. Keep everyone clear of the propellers.")}</p></>;
+  if (asks && kind === "arm") body = <>{body}<p className="proposal-warn">{t(rover ? "The motors can start and the vehicle can drive off. Keep everyone clear of it." : "The motors can start. Keep everyone clear of the propellers.")}</p></>;
 
   let actions: ReactNode = null;
   if (asks && kind === "wizard") {
@@ -1647,8 +1649,8 @@ export function Assistant({
               <h2 id="bench-title">{t("Safe mode")}</h2>
               <button type="button" className="modal-x" onClick={closeBench} aria-label={t("Close")} title={t("Close")}>×</button>
             </div>
-            <p>{t("While safe mode is on, the assistant starts changes on the connected vehicle without asking first: any parameter, flight mode, arming, reboot, connect, disconnect, on-board log erase, and firmware flash. Reboot, connect, and disconnect still show a wait you can reject. While safe mode is off, each change waits for your approval before it starts. Reading the vehicle does not need this mode. This is not a flight test.")}</p>
-            <label><input type="checkbox" checked={checks.propellers} onChange={(ev) => setChecks({ ...checks, propellers: ev.target.checked })} /> {t("The propellers are off every motor")}</label>
+            <p>{t("While safe mode is on, the assistant starts changes on the connected vehicle without asking first: any parameter, mode, arming, reboot, connect, disconnect, on-board log erase, and firmware flash. Reboot, connect, and disconnect still show a wait you can reject. While safe mode is off, each change waits for your approval before it starts. Reading the vehicle does not need this mode. This is not a flight or drive test.")}</p>
+            <label><input type="checkbox" checked={checks.propellers} onChange={(ev) => setChecks({ ...checks, propellers: ev.target.checked })} /> {t(vehicle.frame === "rover" ? "The wheels are off the ground, or the propellers are clear" : "The propellers are off every motor")}</label>
             <label><input type="checkbox" checked={checks.power} onChange={(ev) => setChecks({ ...checks, power: ev.target.checked })} /> {t("I checked the power myself. No voltage on screen does not mean the ESCs are off.")}</label>
             <label><input type="checkbox" checked={checks.workspace} onChange={(ev) => setChecks({ ...checks, workspace: ev.target.checked })} /> {t("The vehicle is fixed, and hands, leads, and tools are clear of the motors")}</label>
             <label><input type="checkbox" checked={checks.control} onChange={(ev) => setChecks({ ...checks, control: ev.target.checked })} /> {t("I allow every change to this vehicle without a separate card for this session")}</label>

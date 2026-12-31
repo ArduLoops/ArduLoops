@@ -2,14 +2,15 @@ import "./SitlRecent.css";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/i18n";
 import { useSitlLaunch, type SitlLaunchInfo } from "../lib/sitlLaunch";
-import { PLANE_OPTIONS, sitlModel, type ModelFile } from "../lib/sitlModels";
+import { PLANE_OPTIONS, sitlLabel, sitlModel, type ModelFile } from "../lib/sitlModels";
+import { asVehicle, type Vehicle } from "../lib/vehicle";
 
 /**
  * The last SITL launches, so a previous simulation starts again in one click: vehicle, physics model, plane options,
  * model file, engine, home and speedup. Wipe is not kept: a relaunch never erases the parameters.
  */
 export type SitlLaunchSetup = {
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   /** Unset: the app's default build. */
   engine?: "native" | "wasm";
   model: string;
@@ -49,7 +50,7 @@ function load(): Entry[] {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || "[]");
     cache = Array.isArray(raw)
-      ? raw.filter((e): e is Entry => e && (e.vehicle === "copter" || e.vehicle === "plane") && typeof e.model === "string" && typeof e.home === "string")
+      ? raw.filter((e): e is Entry => e && asVehicle(e.vehicle) !== "" && typeof e.model === "string" && typeof e.home === "string")
       : [];
   } catch {
     cache = [];
@@ -153,7 +154,7 @@ export function SitlRecent({
   onPick,
 }: {
   /** The vehicle picked in the rail; only its launches are listed. */
-  vehicle: "copter" | "plane";
+  vehicle: Vehicle;
   /** The rail's settings now; the matching row is marked. */
   current: SitlLaunchSetup;
   defaultHome: string;
@@ -181,7 +182,7 @@ export function SitlRecent({
       <ul>
         {shown.map((e) => {
           const model = sitlModel(e.vehicle, e.model);
-          const name = model ? (e.vehicle === "plane" ? t(model.label) : model.label) : e.model;
+          const name = model ? sitlLabel(model, t) : e.model;
           const opts = e.options.map((o) => t(PLANE_OPTIONS.find((p) => p.suffix === o)?.label ?? o));
           const file = e.file ? (typeof e.file.mass === "number" ? t("own file · {kg} kg", { kg: e.file.mass }) : t("own file")) : "";
           // Only what differs from a plain start goes on the row; everything is in the tooltip.

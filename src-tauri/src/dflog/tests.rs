@@ -228,6 +228,37 @@ mod tests {
     }
 
     #[test]
+    fn gyro_batch_fundamental_is_a_clear_line_far_under_its_harmonic() {
+        // Two-blade propellers on a large copter: the second harmonic is 25 dB above the line of the turn (forum topic
+        // 108668, where the notch belonged on 54 Hz and not on the 110 Hz peak).
+        let out = gyro_batch_fft_bytes(&gyro_batch_log(&[(55.0, 0.112), (110.0, 2.0)]));
+        assert!((out["peak_hz"].as_f64().unwrap() - 55.0).abs() < 3.0, "{out}");
+        // A line that is not at half of the loud one is a line of its own.
+        let out = gyro_batch_fft_bytes(&gyro_batch_log(&[(75.0, 0.112), (110.0, 2.0)]));
+        assert!((out["peak_hz"].as_f64().unwrap() - 110.0).abs() < 3.0, "{out}");
+        // The skirt of the loud line itself, with nothing at half of it.
+        let out = gyro_batch_fft_bytes(&gyro_batch_log(&[(110.0, 2.0)]));
+        assert!((out["peak_hz"].as_f64().unwrap() - 110.0).abs() < 3.0, "{out}");
+    }
+
+    #[test]
+    fn a_slope_under_the_peak_is_not_a_line() {
+        // 1/f noise under a peak: every bin is within 12 dB of a weak peak, and none of them stands out.
+        let mut envelope: Vec<f64> = (0..200).map(|i| 10.0 / (i as f64 + 1.0)).collect();
+        envelope[90] = 0.3;
+        assert_eq!(line_under(&envelope, 90, 2, 10), None);
+        assert_eq!(line_under(&envelope, 90, 3, 10), None);
+        // A line at a third, 20 dB under the peak and clear of the noise around it.
+        envelope.iter_mut().for_each(|v| *v = 0.01);
+        envelope[90] = 1.0;
+        envelope[30] = 0.1;
+        assert_eq!(line_under(&envelope, 90, 3, 10), Some(30));
+        // 40 dB under it is noise of the sampling, not the motors.
+        envelope[30] = 0.0099;
+        assert_eq!(line_under(&envelope, 90, 3, 10), None);
+    }
+
+    #[test]
     fn gyro_batch_peak_ignores_aircraft_motion() {
         let mut buf = Vec::new();
         push_fmt(&mut buf, 248, "ISBH", "QHBBHHQf", "TimeUS,N,type,instance,mul,smp_cnt,SampleUS,smp_rate");
@@ -996,7 +1027,6 @@ mod tests {
         let params = out["params"].as_array().unwrap();
         assert_eq!(params[0]["value"], json!(0.25));
         assert_eq!(params[0]["first"], json!(0.5));
-        assert_eq!(params[0]["changed"], json!(true));
         assert!(params[0]["default"].is_null(), "this log wrote no default: {out}");
         assert_eq!(params[1]["known"], json!(false));
         assert_eq!(parm_bytes(&buf, &[], true)["ok"], json!(false), "no default to compare with");
@@ -1024,7 +1054,7 @@ mod tests {
         };
         let out = parm_bytes(&buf, &["atc_*".into()], false);
         assert_eq!(names(&out), ["ATC_ANG_RLL_P", "ATC_INPUT_TC", "ATC_RATE_R_MAX"], "{out}");
-        assert_eq!(out["params"][0]["off_default"], json!(false), "{out}");
+        assert!(out["params"][0]["off_default"].is_null(), "{out}");
         assert_eq!(out["params"][1]["off_default"], json!(true), "{out}");
         assert!((out["params"][1]["default"].as_f64().unwrap() - 0.15).abs() < 1e-6, "{out}");
         let out = parm_bytes(&buf, &["ATC_*".into()], true);
@@ -1104,14 +1134,13 @@ mod tests {
         assert!(pid["desired_unit"].is_null(), "{pid}");
         assert!((pid["error_rms"].as_f64().unwrap() - 0.0).abs() < 1e-9);
         let note = rate["note"].as_str().unwrap();
-        assert!(note.contains("`spread` = std(`actual`) / std(`desired`).\n"), "{note}");
-        assert!(note.contains("It is not a percent.\n"), "{note}");
-        assert!(note.contains("The sentence is that the columns line up at this shift.\n"), "{note}");
+        assert!(note.contains("`spread`: std(`actual`) / std(`desired`), not a percent"), "{note}");
+        assert!(note.contains("`lag_s`: the columns line up at this shift"), "{note}");
         assert!(note.contains("It is not evidence that D is high, and it is not a reason to change D.\n"), "{note}");
-        assert!(note.contains("A modest `corr` beside a small `error_rms` is a hold.\n"), "{note}");
+        assert!(note.contains("A modest `corr` beside a small `error_rms` is a hold"), "{note}");
         assert!(note.contains("not a frequency, not an overshoot, not damping, and not a gain."), "{note}");
-        assert!(note.contains("`beyond` = |`actual`| - |`desired`|, where that is positive."), "{note}");
-        assert!(note.contains("No samples on a side leaves `mean` and `p95` null."), "{note}");
+        assert!(note.contains("`beyond` is where actual is the larger"), "{note}");
+        assert!(note.contains("null on a side with no samples"), "{note}");
         assert!(note.contains("It does not say why actual varied more, and it does not name a parameter."), "{note}");
         assert!(!note.contains("percent past the command"), "{note}");
         assert!(!note.contains("varied more than the command"), "{note}");
@@ -1318,6 +1347,155 @@ mod tests {
         assert!((ofs_z + true_ofs[2]).abs() < 1.0, "ofs_z: {ofs_z}");
     }
 
+    /// A log of a vehicle that flies with a full calibration: offsets, scale, iron matrix and, when `mot_on`,
+    /// the compensation by battery current. The motors add a field that follows the current.
+    fn calibrated_compass_log(mot_on: bool) -> Vec<u8> {
+        const OFS: [f64; 3] = [70.0, -300.0, -120.0];
+        const SCALE: f64 = 1.1;
+        const DIA: [f64; 3] = [0.95, 1.04, 1.01];
+        const ODI: [f64; 3] = [0.03, -0.02, 0.04];
+        const MOT: [f64; 3] = [-1.0, -3.0, 12.0];
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        push_fmt(&mut buf, 150, "AHR2", "Qfff", "TimeUS,Roll,Pitch,Yaw");
+        push_fmt(&mut buf, 160, "MAG", "QBfffffffff", "TimeUS,I,MagX,MagY,MagZ,OfsX,OfsY,OfsZ,MOX,MOY,MOZ");
+        push_fmt(&mut buf, 170, "BAT", "QBff", "TimeUS,Inst,Volt,Curr");
+        let mut parms = vec![("AHRS_ORIGIN_LAT", 50.45), ("AHRS_ORIGIN_LON", 30.52), ("COMPASS_SCALE", SCALE), ("COMPASS_ORIENT", 0.0), ("COMPASS_MOTCT", if mot_on { 2.0 } else { 0.0 })];
+        for (i, axis) in ["X", "Y", "Z"].iter().enumerate() {
+            for (stem, value) in [("OFS", OFS[i]), ("DIA", DIA[i]), ("ODI", ODI[i]), ("MOT", if mot_on { MOT[i] } else { 0.0 })] {
+                parms.push((Box::leak(format!("COMPASS_{stem}_{axis}").into_boxed_str()), value));
+            }
+        }
+        for (name, value) in parms {
+            buf.extend_from_slice(&[HEAD1, HEAD2, 140]);
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            let mut name_b = [0u8; 16];
+            name_b[..name.len()].copy_from_slice(name.as_bytes());
+            buf.extend_from_slice(&name_b);
+            buf.extend_from_slice(&(value as f32).to_le_bytes());
+        }
+        let field = expected_earth_field(50.45, 30.52).unwrap();
+        let floats = |buf: &mut Vec<u8>, values: &[f64]| values.iter().for_each(|v| buf.extend_from_slice(&(*v as f32).to_le_bytes()));
+        for i in 0..720u64 {
+            let (us, k) = ((i + 1) * 100_000, i as f64);
+            let (roll, pitch, yaw) = ((k * 0.2).sin() * 25.0, (k * 0.3).cos() * 25.0, k * 5.0 % 360.0);
+            let amps = 15.0 + 8.0 * (k * 0.071).sin();
+            buf.extend_from_slice(&[HEAD1, HEAD2, 150]);
+            buf.extend_from_slice(&us.to_le_bytes());
+            floats(&mut buf, &[roll, pitch, yaw]);
+            buf.extend_from_slice(&[HEAD1, HEAD2, 170]);
+            buf.extend_from_slice(&us.to_le_bytes());
+            buf.push(0);
+            floats(&mut buf, &[24.0, amps]);
+            let q = quaternion_from_euler(roll.to_radians(), pitch.to_radians(), yaw.to_radians());
+            let earth = quaternion_rotate([q[0], -q[1], -q[2], -q[3]], field);
+            // With the compensation the logged field is the true one. Without it the field of the motors stays in.
+            let mot = if mot_on { MOT.map(|v| v * amps) } else { [0.0; 3] };
+            let left = if mot_on { [0.0; 3] } else { MOT.map(|v| -v * amps) };
+            buf.extend_from_slice(&[HEAD1, HEAD2, 160]);
+            buf.extend_from_slice(&us.to_le_bytes());
+            buf.push(0);
+            floats(&mut buf, &[earth[0] + left[0], earth[1] + left[1], earth[2] + left[2], OFS[0], OFS[1], OFS[2], mot[0], mot[1], mot[2]]);
+        }
+        buf
+    }
+
+    #[test]
+    fn a_log_the_app_has_is_found_by_its_hash() {
+        let root = std::env::temp_dir().join(format!("arduloops-stored-hash-{}", std::process::id()));
+        fs::create_dir_all(root.join("boot1")).unwrap();
+        // The facts stand beside the vehicle folders, and are read before them.
+        fs::write(root.join(".facts.json"), "{}").unwrap();
+        fs::write(root.join("boot1").join("0123456789abcdef_00000045.bin"), "x").unwrap();
+        let (known, unknown) = (stored_hash_under(&root, "0123456789abcdef"), stored_hash_under(&root, "fedcba9876543210"));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(known.as_deref(), Some("boot1/0123456789abcdef_00000045.bin"));
+        assert_eq!(unknown, None);
+    }
+
+    #[test]
+    fn a_scan_counts_for_the_file_it_was_made_of() {
+        let fact = json!({ "bytes": 10, "mtime": 5, "scan": { "version": SCAN_VERSION } });
+        assert!(has_scan_of(&fact, 10, 5));
+        assert!(!has_scan_of(&fact, 10, 6), "the file was written again");
+        assert!(!has_scan_of(&json!({ "bytes": 10, "mtime": 5 }), 10, 5));
+    }
+
+    #[test]
+    fn a_list_does_not_take_back_a_scan_stored_beside_it() {
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let mut stored = map(json!({
+            "a/same.bin": { "bytes": 10, "mtime": 5, "hash": "h", "scan": { "v": 9 } },
+            "a/changed.bin": { "bytes": 10, "mtime": 5, "scan": { "v": 9 } },
+        }));
+        // The list began before the scans were stored, so it read all three files itself.
+        add_facts(&mut stored, map(json!({
+            "a/same.bin": { "bytes": 10, "mtime": 5, "board": "X" },
+            "a/changed.bin": { "bytes": 12, "mtime": 6, "board": "X" },
+            "a/new.bin": { "bytes": 1, "mtime": 1, "board": "X" },
+        })));
+        assert_eq!(stored["a/same.bin"]["scan"]["v"], json!(9));
+        assert!(stored["a/changed.bin"]["scan"].is_null() && stored["a/changed.bin"]["bytes"] == json!(12));
+        assert_eq!(stored["a/new.bin"]["board"], json!("X"));
+    }
+
+    /// The calibration in use is taken back in the firmware's order, so a vehicle that is calibrated well gets its own numbers.
+    #[test]
+    fn magfit_returns_the_calibration_a_vehicle_flies_with() {
+        let near = |p: &Value, name: &str, want: f64, tol: f64| {
+            let got = p[name].as_f64().unwrap_or_else(|| panic!("{name} is missing in {p}"));
+            assert!((got - want).abs() < tol, "{name}: {got}, not {want}");
+        };
+        for mot_on in [true, false] {
+            let out = magfit_bytes(&calibrated_compass_log(mot_on), 1, "iron", "current", true, None, None, None, None);
+            assert_eq!(out["ok"], json!(true), "{out}");
+            assert!(out["fit_error_mgauss"].as_f64().unwrap() < 1.0, "{out}");
+            let (p, before) = (&out["params"], out["orig_error_mgauss"].as_f64().unwrap());
+            assert!(if mot_on { before < 1.0 } else { before > 100.0 }, "{before}");
+            // The mean of the diagonals goes to the scale, so only the products are fixed.
+            let scale = p["COMPASS_SCALE"].as_f64().unwrap();
+            for (axis, ofs, dia, mot) in [("X", 70.0, 0.95, -1.0), ("Y", -300.0, 1.04, -3.0), ("Z", -120.0, 1.01, 12.0)] {
+                near(p, &format!("COMPASS_OFS_{axis}"), ofs, 1.5);
+                near(p, &format!("COMPASS_MOT_{axis}"), mot, 0.05);
+                assert!((p[format!("COMPASS_DIA_{axis}")].as_f64().unwrap() * scale - dia * 1.1).abs() < 0.01, "{p}");
+            }
+            assert_eq!(p["COMPASS_MOTCT"], json!(2));
+        }
+        // A fit without the compensation comes with the switch that turns the present one off.
+        let out = magfit_bytes(&calibrated_compass_log(true), 1, "iron", "none", true, None, None, None, None);
+        assert_eq!(out["params"]["COMPASS_MOTCT"], json!(0));
+        let out = magfit_bytes(&calibrated_compass_log(false), 1, "iron", "throttle", true, None, None, None, None);
+        assert_eq!(out["ok"], json!(false), "no throttle record, no throttle compensation: {out}");
+        assert!(out["error"].as_str().unwrap().contains("none or current"), "{out}");
+        // Offsets alone were fitted without the iron matrix and the scale in use, so they come with those at none.
+        let out = magfit_bytes(&calibrated_compass_log(true), 1, "offsets", "current", true, None, None, None, None);
+        assert_eq!((&out["params"]["COMPASS_DIA_X"], &out["params"]["COMPASS_ODI_X"], &out["params"]["COMPASS_SCALE"]), (&json!(1.0), &json!(0.0), &json!(1.0)), "{out}");
+    }
+
+    #[test]
+    fn a_compass_field_that_follows_the_motors_is_a_finding() {
+        let rows = |mot_on: bool| -> Vec<Value> {
+            findings_document(&calibrated_compass_log(mot_on))["findings"].as_array().unwrap().iter().filter(|f| f["tool"] == json!("log_magfit")).cloned().collect()
+        };
+        let found = rows(false);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].to_string().contains("follows the motor current"), "{found:?}");
+        // The vehicle compensates for it already, so nothing is left to say.
+        assert!(rows(true).is_empty(), "{:?}", rows(true));
+    }
+
+    #[test]
+    fn magfit_shows_every_fit_the_log_can_settle() {
+        let out = magfit_bytes(&calibrated_compass_log(false), 1, "iron", "none", true, None, None, None, None);
+        let fits = out["fits"].as_array().unwrap();
+        let kinds: Vec<(&str, &str)> = fits.iter().map(|f| (f["fit_type"].as_str().unwrap(), f["motor_comp"].as_str().unwrap())).collect();
+        // The log has a current and no throttle.
+        assert_eq!(kinds, [("offsets", "none"), ("offsets", "current"), ("scale", "none"), ("scale", "current"), ("iron", "none"), ("iron", "current")]);
+        assert_eq!(fits[4]["error_mgauss"], out["fit_error_mgauss"]);
+        assert!(fits[4]["error_mgauss"].as_f64().unwrap() > 20.0, "the field of the motors stays in: {out}");
+        assert!(fits[5]["error_mgauss"].as_f64().unwrap() < 1.0 && fits[5]["within_limits"] == json!(true), "{out}");
+    }
+
     #[test]
     fn magfit_fails_without_coords_and_succeeds_with_override() {
         let mut buf = Vec::new();
@@ -1383,6 +1561,12 @@ mod tests {
             "notch" | "notch_off" => filter_review_bytes(&bytes, None, None),
             "magfit" => magfit_bytes(&bytes, 1, "iron", "none", true, None, None, None, None),
             "pid" | "plane_pid" | "sysid" => json!(["roll", "pitch", "yaw"].map(|a| pid_review_bytes(&bytes, Some(a), None, None))),
+            "rover" => json!({
+                "audit": audit_bytes(&bytes),
+                "pid": (["steering", "speed"].map(|a| pid_review_bytes(&bytes, Some(a), None, None))),
+                "filter": filter_review_bytes(&bytes, None, None),
+                "motors": motor_balance_bytes(&bytes, None, None),
+            }),
             "healthy" => json!({
                 "audit": audit_bytes(&bytes),
                 "filter": filter_review_bytes(&bytes, None, None),
@@ -1813,6 +1997,43 @@ mod tests {
     }
 
     #[test]
+    fn sitl_a_rovers_log_is_read_as_a_rovers() {
+        // A drive in MANUAL, ACRO, RTL and HOLD, armed before the EKF had a position.
+        let bytes = sitl_log("rover");
+        assert_eq!(log_identity_bytes(&bytes).unwrap().vehicle, "rover");
+        let audit = audit_bytes(&bytes);
+        assert_eq!(audit["health"]["status"], json!("PASS"), "{audit}");
+        assert_eq!(issue_ids(&audit), ids(&[("info", "audit.ekf_unneeded"), ("warning", "audit.battery_fs_off")]));
+        let modes: Vec<&str> = audit["modes"].as_array().unwrap().iter().map(|m| m["mode"].as_str().unwrap()).collect();
+        assert_eq!(modes, ["MANUAL", "ACRO", "RTL", "HOLD"]);
+        assert_eq!(audit["hardware"]["servo_motors"], json!([]), "{}", audit["hardware"]);
+        assert_eq!(scan_bytes(&bytes).0["flags"], json!([]));
+
+        // PIDS and PIDA go on in MANUAL and HOLD with their last values: that time is not the loop's.
+        let steering = pid_review_bytes(&bytes, Some("steering"), None, None);
+        assert_eq!((&steering["ok"], &steering["controller"], &steering["unit"]), (&json!(true), &json!("rover"), &json!("deg/s")), "{steering}");
+        assert!(steering["idle_s"].as_f64().unwrap() > 15.0, "{steering}");
+        assert!(steering["not_measured"].is_null(), "{steering}");
+        assert!((1.0..15.0).contains(&steering["metrics"]["bandwidth_hz"].as_f64().unwrap()), "{}", steering["metrics"]);
+        assert!(steering["current_params"]["ATC_STR_RAT_FF"].is_number(), "{steering}");
+        // The stand's feed-forward is the simulator's: near what the turns measure, so nothing is proposed.
+        assert_eq!(steering["feed_forward"]["far"], json!(false), "{}", steering["feed_forward"]);
+        assert_eq!(steering["proposed_params"], json!({}), "{steering}");
+        // One speed was held almost to the end: there is no commanded motion to measure the loop by.
+        let speed = pid_review_bytes(&bytes, Some("speed"), None, None);
+        assert_eq!((&speed["ok"], &speed["unit"], &speed["unmeasured"]), (&json!(true), &json!("m/s"), &json!("moves")), "{speed}");
+        // CRUISE_THROTTLE 60 at CRUISE_SPEED 5 asks for more throttle than the drive took. The I term held the speed.
+        assert!(speed["feed_forward"]["far"] == json!(true) && speed["diagnosis"].to_string().contains("It took 25% of throttle to hold 3.6 m/s"), "{speed}");
+        let found = findings_document(&bytes);
+        let found = found["findings"].as_array().unwrap().iter().find(|f| f["kind"] == "pid_feed_forward").expect("the speed's feed-forward");
+        assert_eq!((&found["severity"], &found["values"]["axis"]), (&json!("info"), &json!("speed")), "{found}");
+        assert!(pid_review_bytes(&bytes, Some("roll"), None, None)["error"].is_string());
+
+        assert!(motor_balance_bytes(&bytes, None, None)["error"].as_str().unwrap().contains("rover"));
+        assert!(filter_review_bytes(&bytes, None, None)["error"].as_str().unwrap().contains("No gyro vibration data"));
+    }
+
+    #[test]
     fn filter_review_simulates_notch_attenuation_and_phase_delay() {
         let (gain_center, _) = notch_response(150.0, 50.0, 1000.0, 150.0);
         assert!(gain_center < 0.05, "Notch center gain should be deep null, was {gain_center}");
@@ -1931,6 +2152,209 @@ mod tests {
         assert!((60.0..=80.0).contains(&pm), "{m}");
         let gm = m["gain_margin_db"].as_f64().unwrap();
         assert!((9.0..=17.0).contains(&gm), "{m}");
+    }
+
+    /// `log` with a parameter only Rover has, so it reads as a rover's.
+    fn of_a_rover(mut log: Vec<u8>, params: &[(&str, f32)]) -> Vec<u8> {
+        push_fmt(&mut log, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        for (name, value) in [("ATC_STR_RAT_P", 0.2f32)].iter().chain(params) {
+            log.extend_from_slice(&[HEAD1, HEAD2, 140]);
+            log.extend_from_slice(&0u64.to_le_bytes());
+            let mut bytes = [0u8; 16];
+            bytes[..name.len()].copy_from_slice(name.as_bytes());
+            log.extend_from_slice(&bytes);
+            log.extend_from_slice(&value.to_le_bytes());
+        }
+        log
+    }
+
+    #[test]
+    fn pid_review_reads_the_two_loops_of_a_rover() {
+        let buf = of_a_rover(loop_log("PIDS", "TimeUS,Tar,Act", 50.0, 120.0, second_order(50.0, 2.5, 0.7)), &[("ATC_STR_RAT_FF", 0.2)]);
+        let out = pid_review_bytes(&buf, None, None, None);
+        assert_eq!(out["ok"], json!(true), "{out}");
+        assert_eq!((&out["axis"], &out["controller"], &out["source"], &out["unit"]), (&json!("steering"), &json!("rover"), &json!("PIDS"), &json!("deg/s")));
+        let step = &out["step_response"];
+        assert!((step["steady_state"].as_f64().unwrap() - 1.0).abs() < 0.1, "{step}");
+        // The gains are the ones of this loop, and none are proposed: a feed-forward does most of its work.
+        assert!(out["current_params"].get("ATC_STR_RAT_P").is_some(), "{out}");
+        assert_eq!(out["proposed_params"], json!({}));
+        assert!(out["margins_unavailable"].as_str().unwrap().contains("feed-forward") || out["margins_unavailable"].as_str().unwrap().contains("FF"), "{out}");
+        // Another vehicle's loop is refused by name, both ways.
+        let no = pid_review_bytes(&buf, Some("roll"), None, None);
+        assert!(no["ok"] == json!(false) && no["error"].as_str().unwrap().contains("steering, speed"), "{no}");
+        let copter = loop_log("RATE", "TimeUS,RDes,R", 400.0, 60.0, second_order(400.0, 8.0, 0.4));
+        assert!(pid_review_bytes(&copter, Some("steering"), None, None)["error"].as_str().unwrap().contains("roll, pitch, yaw"));
+
+        let buf = of_a_rover(loop_log("PIDA", "TimeUS,Tar,Act", 50.0, 240.0, second_order(50.0, 1.0, 0.8)), &[("ATC_SPEED_P", 0.2)]);
+        let out = pid_review_bytes(&buf, Some("speed"), None, None);
+        assert_eq!((&out["ok"], &out["source"], &out["unit"]), (&json!(true), &json!("PIDA"), &json!("m/s")), "{out}");
+        assert!(out["current_params"].get("ATC_SPEED_P").is_some(), "{out}");
+        assert!(!out["diagnosis"].to_string().contains("deg/s"), "{out}");
+    }
+
+    /// A rover's loop with its terms, 60 s of held turns to both sides or of two speeds. `need` is the output the
+    /// vehicle takes per unit it moves, and `ff` what the loop gives for it.
+    fn drive_log(message: &str, held: [f64; 2], need: f64, ff: f64) -> Vec<u8> {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 129, message, "Qffffff", "TimeUS,Tar,Act,P,I,D,FF");
+        let (mut act, mut integral) = (0.0f64, 0.0f64);
+        for k in 0..3000usize {
+            let tar = held[(k / 150) % 2];
+            let (p, feed) = (0.1 * (tar - act), ff * tar);
+            integral += 0.1 * (tar - act) / 50.0;
+            buf.extend_from_slice(&[HEAD1, HEAD2, 129]);
+            buf.extend_from_slice(&(1_000_000 + k as u64 * 20_000).to_le_bytes());
+            for value in [tar, act, p, integral, 0.0, feed] {
+                buf.extend_from_slice(&(value as f32).to_le_bytes());
+            }
+            act += ((p + integral + feed) / need - act) * 0.1;
+        }
+        buf
+    }
+
+    #[test]
+    fn a_rovers_feed_forward_is_measured_from_its_turns_and_its_speed() {
+        // The steering needs 0.7 per rad/s and the parameter gives 0.2.
+        let log = of_a_rover(drive_log("PIDS", [0.6, -0.6], 0.7, 0.2), &[("ATC_STR_RAT_FF", 0.2), ("ATC_STR_RAT_I", 0.1)]);
+        let out = pid_review_bytes(&log, Some("steering"), None, None);
+        let ff = &out["feed_forward"];
+        assert!((ff["measured"].as_f64().unwrap() - 0.7).abs() < 0.05, "{ff}");
+        assert_eq!((&ff["in_use"], &ff["far"]), (&json!(0.2), &json!(true)), "{ff}");
+        assert!(ff["actual_mean"].as_f64().unwrap() < 0.8 * ff["target_mean"].as_f64().unwrap(), "{ff}");
+        let set = &out["proposed_params"];
+        assert!((set["ATC_STR_RAT_FF"].as_f64().unwrap() - 0.63).abs() < 0.05, "{set}");
+        assert_eq!(set["ATC_STR_RAT_P"], set["ATC_STR_RAT_I"], "{set}");
+        let said = out["diagnosis"].to_string();
+        assert!(said.contains("ATC_STR_RAT_FF is 0.20") && said.contains("rover-quicktune") && !said.contains("Held turns"), "{said}");
+        let found = findings_document(&log);
+        assert!(found["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "pid_feed_forward" && f["values"]["changes"].as_array().unwrap().len() == 3), "{}", found["findings"]);
+
+        let steering = responses(&found["calls"], &found["results"]);
+        let steering = steering.iter().find(|r| r["axis"] == "steering").unwrap();
+        assert!(steering["pace"] == "short" && steering["zone"] == "bad" && steering["reach_pct"].as_f64().unwrap() < 80.0, "{steering}");
+
+        // 10 % of throttle per m/s, and CRUISE_THROTTLE 30 at CRUISE_SPEED 3 says the same: nothing to set.
+        let cruise = |throttle: f32| of_a_rover(drive_log("PIDA", [3.0, 4.0], 0.1, throttle as f64 / 300.0), &[("CRUISE_SPEED", 3.0), ("CRUISE_THROTTLE", throttle)]);
+        let out = pid_review_bytes(&cruise(30.0), Some("speed"), None, None);
+        let ff = &out["feed_forward"];
+        assert!((ff["measured"].as_f64().unwrap() - 0.1).abs() < 0.01 && ff["far"] == json!(false), "{ff}");
+        assert_eq!(out["proposed_params"], json!({}), "{out}");
+        let out = pid_review_bytes(&cruise(90.0), Some("speed"), None, None);
+        assert_eq!(out["feed_forward"]["far"], json!(true), "{}", out["feed_forward"]);
+        assert!(out["proposed_params"]["CRUISE_THROTTLE"].as_f64().unwrap() < 50.0 && out["current_params"]["CRUISE_THROTTLE"] == json!(90.0), "{out}");
+
+        // Ten seconds of turning are not in a log cut to eight.
+        let short = pid_review_bytes(&log, Some("steering"), Some(1_000_000), Some(9_000_000));
+        assert!(short["feed_forward"]["seconds"].as_f64().unwrap() < 10.0 && short["feed_forward"]["measured"].is_null(), "{short}");
+    }
+
+    /// A log with a rover's steering loop where `act` answers the output: 60 s of turns to both sides.
+    fn turn_log(act: impl Fn(usize, f64) -> f64) -> Vec<u8> {
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 129, "PIDS", "Qffffff", "TimeUS,Tar,Act,P,I,D,FF");
+        for k in 0..3000usize {
+            let put = if (k / 150) % 2 == 0 { 0.4 } else { -0.4 };
+            // The value moves on every record: a loop that repeats its last one does not run.
+            let act = act(k, put) * (1.0 + (k % 7) as f64 * 1e-3);
+            buf.extend_from_slice(&[HEAD1, HEAD2, 129]);
+            buf.extend_from_slice(&(1_000_000 + k as u64 * 20_000).to_le_bytes());
+            for value in [put * 2.0, act, 0.0, 0.0, 0.0, put] {
+                buf.extend_from_slice(&(value as f32).to_le_bytes());
+            }
+        }
+        of_a_rover(buf, &[("ATC_STR_RAT_FF", 0.5)])
+    }
+
+    #[test]
+    fn a_rover_that_turns_against_its_steering_gets_no_gains() {
+        // Every other third of a second it turns the other way, as a steering servo output does on a rover that pivots.
+        let log = turn_log(|k, put| if (k / 17) % 2 == 0 { -put * 2.0 } else { put * 4.0 });
+        let out = pid_review_bytes(&log, None, None, None);
+        let ff = &out["feed_forward"];
+        assert!(ff["against"] == json!(true) && ff["against_pct"].as_f64().unwrap() > 40.0 && ff["measured"].is_null(), "{ff}");
+        assert_eq!(out["proposed_params"], json!({}), "{out}");
+        let said = out["diagnosis"].to_string();
+        assert!(said.contains("against its own steering output") && !said.contains("Held turns"), "{said}");
+        let found = findings_document(&log);
+        let found = found["findings"].as_array().unwrap().iter().find(|f| f["kind"] == "steering_against").expect("the turn against the steering").clone();
+        assert_eq!(found["severity"], json!("warning"), "{found}");
+
+        // Always the other way: the two sides are swapped.
+        let said = pid_review_bytes(&turn_log(|_, put| -put * 2.0), None, None, None)["diagnosis"].to_string();
+        assert!(said.contains("the left and the right output are swapped"), "{said}");
+
+        // The lag at each change of side is not a fault: a tenth of the time here.
+        let ff = pid_review_bytes(&turn_log(|k, put| if k % 150 < 15 { -put * 2.0 } else { put * 2.0 }), None, None, None)["feed_forward"].clone();
+        assert!(ff["against"].is_null() && (ff["against_pct"].as_f64().unwrap() - 10.0).abs() < 1.5 && ff["measured"].is_number(), "{ff}");
+    }
+
+    #[test]
+    fn a_rover_at_its_steering_limit_is_named() {
+        // Full steering gives 1 rad/s, and twice that is asked: the turns are cut off, so no feed-forward is measured.
+        let mut buf = Vec::new();
+        push_fmt(&mut buf, 129, "PIDS", "Qffffff", "TimeUS,Tar,Act,P,I,D,FF");
+        for k in 0..3000usize {
+            let side = if (k / 150) % 2 == 0 { 1.0 } else { -1.0 };
+            let act = side * (1.0 - (-((k % 150) as f64) / 10.0).exp()) + (k % 7) as f64 * 1e-3;
+            buf.extend_from_slice(&[HEAD1, HEAD2, 129]);
+            buf.extend_from_slice(&(1_000_000 + k as u64 * 20_000).to_le_bytes());
+            for value in [side * 2.0, act, 0.0, 0.0, 0.0, side * 2.2] {
+                buf.extend_from_slice(&(value as f32).to_le_bytes());
+            }
+        }
+        let log = of_a_rover(buf, &[("ATC_STR_RAT_FF", 1.1), ("ATC_STR_RAT_MAX", 120.0)]);
+        let out = pid_review_bytes(&log, None, None, None);
+        let limit = &out["feed_forward"]["at_limit"];
+        assert!((limit["reached"].as_f64().unwrap() - 57.0).abs() <= 1.0 && limit["target_mean"].as_f64().unwrap() > 110.0, "{}", out["feed_forward"]);
+        assert_eq!(out["proposed_params"], json!({ "ATC_STR_RAT_MAX": limit["reached"] }), "{out}");
+        let said = out["diagnosis"].to_string();
+        assert!(said.contains("ATC_STR_RAT_MAX is 120") && said.contains("ATC_STR_RAT_MAX 120 → 5") && !said.contains("Held turns") && !said.contains("ATC_STR_RAT_P"), "{said}");
+        let found = findings_document(&log);
+        assert!(found["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "drive_limit" && f["severity"] == "info"), "{}", found["findings"]);
+    }
+
+    #[test]
+    fn a_rover_with_no_steering_gains_gets_the_ratio_of_quicktune() {
+        let pids = |params: &[(&str, f32)]| {
+            let mut buf = Vec::new();
+            push_fmt(&mut buf, 129, "PIDS", "Qffffff", "TimeUS,Tar,Act,P,I,D,FF");
+            for k in 0..1500usize {
+                let side = if (k / 150) % 2 == 0 { 1.0 } else { -1.0 };
+                buf.extend_from_slice(&[HEAD1, HEAD2, 129]);
+                buf.extend_from_slice(&(1_000_000 + k as u64 * 20_000).to_le_bytes());
+                for value in [side * 0.5, side * 0.5 + (k % 7) as f64 * 1e-3, 0.0, 0.0, 0.0, side * 0.5] {
+                    buf.extend_from_slice(&(value as f32).to_le_bytes());
+                }
+            }
+            pid_review_bytes(&of_a_rover(buf, params), None, None, None)
+        };
+        // The feed-forward fits, so nothing but the two zeros is proposed for a change.
+        let out = pids(&[("ATC_STR_RAT_FF", 1.0), ("ATC_STR_RAT_MAX", 60.0), ("ATC_STR_RAT_P", 0.0), ("ATC_STR_RAT_I", 0.0)]);
+        assert_eq!(out["proposed_params"], json!({ "ATC_STR_RAT_P": 0.5, "ATC_STR_RAT_I": 0.5 }), "{out}");
+        assert!(out["diagnosis"].to_string().contains("no turn rate error is corrected"), "{}", out["diagnosis"]);
+        let out = pids(&[("ATC_STR_RAT_FF", 1.0), ("ATC_STR_RAT_MAX", 60.0), ("ATC_STR_RAT_P", 0.0), ("ATC_STR_RAT_I", 0.2)]);
+        assert_eq!(out["proposed_params"], json!({}), "{out}");
+    }
+
+    /// A plane writes PIDS for its nosewheel and a copter PIDA for its vertical acceleration: neither is a rover.
+    #[test]
+    fn a_nosewheel_does_not_make_a_plane_a_rover() {
+        let mut log = loop_log("PIDS", "TimeUS,Tar,Act", 50.0, 20.0, second_order(50.0, 2.5, 0.7));
+        push_fmt(&mut log, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        assert!(pid_review_bytes(&log, Some("steering"), None, None)["error"].as_str().unwrap().contains("No rover"));
+    }
+
+    #[test]
+    fn a_rovers_wheels_are_not_the_motors_of_a_multirotor() {
+        let omni = [("FRAME_CLASS", 1.0), ("FRAME_TYPE", 1.0), ("MOT_STR_THR_MIX", 0.5), ("SERVO1_FUNCTION", 33.0), ("SERVO2_FUNCTION", 34.0), ("SERVO3_FUNCTION", 35.0)];
+        let log = of_a_rover(loop_log("PIDS", "TimeUS,Tar,Act", 50.0, 5.0, second_order(50.0, 2.5, 0.7)), &omni);
+        let out = motor_balance_bytes(&log, None, None);
+        assert!(out["ok"] == json!(false) && out["error"].as_str().unwrap().contains("rover"), "{out}");
+        let parms: BTreeMap<String, f64> = [("SERVO1_FUNCTION", 33.0)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        assert_eq!(motor_outputs(&parms), Some(vec![1]));
+        let rover: BTreeMap<String, f64> = [("SERVO1_FUNCTION", 33.0), ("ATC_STR_RAT_P", 0.2)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        assert_eq!(motor_outputs(&rover), Some(vec![]));
     }
 
     #[test]
@@ -2183,6 +2607,16 @@ mod tests {
         // No gain change is proposed for a fixed-wing loop, and no open-loop margin is claimed.
         assert_eq!(out["proposed_params"], json!({}));
         assert!(out["metrics"]["phase_margin_deg"].is_null());
+
+        // ArduPlane 4.0 has the same loop with its gains in RLL2SRV_. It is not a copter.
+        let mut old = loop_log("PIDR", "TimeUS,Tar,Act", 50.0, 240.0, second_order(50.0, 2.0, 0.5));
+        push_fmt(&mut old, 140, "PARM", "QNf", "TimeUS,Name,Value");
+        pid_parm(&mut old, "RLL2SRV_TCONST", 0.5);
+        pid_parm(&mut old, "RLL2SRV_P", 1.0);
+        let out = pid_review_bytes(&old, Some("roll"), None, None);
+        assert_eq!((&out["ok"], &out["controller"]), (&json!(true), &json!("fixed wing")), "{out}");
+        assert_eq!(out["current_params"]["RLL2SRV_P"], json!(1.0), "{out}");
+        assert_eq!(out["proposed_params"], json!({}), "{out}");
 
         // A quadplane holds both. Its VTOL loop is in PIQR, with the Q_A_RAT_ gains.
         let mut quad = loop_log("PIQR", "TimeUS,Tar,Act", 400.0, 60.0, second_order(400.0, 8.0, 0.4));
@@ -2479,6 +2913,28 @@ mod tests {
     }
 
     #[test]
+    fn a_rover_that_needs_no_arming_is_armed_from_the_start() {
+        let of = |require: f32| {
+            let mut buf = Vec::new();
+            push_fmt(&mut buf, 10, "ARM", "QBI", "TimeUS,ArmState,ArmChecks");
+            push_fmt(&mut buf, 13, "MSG", "QZ", "TimeUS,Message");
+            let mut buf = of_a_rover(buf, &[("ARMING_REQUIRE", require)]);
+            push_qz(&mut buf, 13, 1_000_000, "ArduRover V4.6.2 (113108bd)");
+            push_qz(&mut buf, 13, 61_000_000, "Throttle armed");
+            buf
+        };
+        let (scan, _) = scan_bytes(&of(0.0));
+        assert!(scan["flights"] == json!(1) && scan["armed_s"].as_f64().unwrap() >= 60.0, "{scan}");
+        let flight = audit_bytes(&of(0.0))["flight"].clone();
+        assert!(flight["armed_detected"] == json!(true) && flight["phases"] == json!("armed") && flight["armed_duration_s"].as_f64().unwrap() >= 60.0, "{flight}");
+        let (scan, _) = scan_bytes(&of(1.0));
+        assert_eq!((&scan["flights"], &scan["armed_s"]), (&json!(0), &json!(0.0)), "{scan}");
+        assert_eq!(audit_bytes(&of(1.0))["flight"]["armed_detected"], json!(false));
+        let bot = audit_bytes(&of_a_rover(of(1.0), &[("FRAME_CLASS", 3.0)]));
+        assert_eq!(bot["hardware"]["frame"], json!("Balance bot (FRAME_CLASS 3)"), "{}", bot["hardware"]);
+    }
+
+    #[test]
     fn values_the_firmware_writes_at_boot_are_not_changes() {
         let set = |p: f64, boot: f64| -> BTreeMap<String, f64> {
             [("ATC_RAT_RLL_P", p), ("BARO1_GND_PRESS", 101287.0 + boot), ("STAT_BOOTCNT", boot), ("INS_GYROFFS_X", 0.001 * boot), ("INS_GYR2OFFS_Z", 0.002 * boot), ("INS4_GYROFFS_Y", 0.003 * boot)]
@@ -2674,6 +3130,7 @@ mod tests {
                 'Q' => buf.extend_from_slice(&(*v as u64).to_le_bytes()),
                 'B' => buf.push(*v as u8),
                 'b' => buf.push(*v as i8 as u8),
+                'h' => buf.extend_from_slice(&(*v as i16).to_le_bytes()),
                 'H' => buf.extend_from_slice(&(*v as u16).to_le_bytes()),
                 'I' => buf.extend_from_slice(&(*v as u32).to_le_bytes()),
                 'f' => buf.extend_from_slice(&(*v as f32).to_le_bytes()),
@@ -3152,6 +3609,56 @@ mod tests {
     }
 
     #[test]
+    fn a_rover_reports_its_failsafes_in_texts_and_mode_changes() {
+        let log = |rows: Vec<(u64, Vec<u8>)>| {
+            let (mut head, phases) = short_flight(&[("ATC_STR_RAT_P", 0.2)]);
+            push_fmt(&mut head, 29, "MODE", "QBBB", "TimeUS,Mode,ModeNum,Rsn");
+            assemble(head, phases, [vec![msg_at(100, "ArduRover V4.7.3 (d9c5097c)")], rows].concat())
+        };
+        let mode = |us: u64, mode: f64, reason: f64| row_at(us, 29, "QBBB", &[us as f64, mode, mode, reason]);
+        let flags = |log: &[u8]| -> Vec<(String, String)> {
+            scan_bytes(log).0["flags"].as_array().unwrap().iter().map(|f| (f["kind"].as_str().unwrap().to_string(), f["text"].as_str().unwrap().to_string())).collect()
+        };
+        // The radio and the ground station share one reason of the mode change (25), and there is no ERR.
+        let radio = log(vec![msg_at(5_000_000, "Radio Failsafe"), mode(5_000_010, 4.0, 25.0), msg_at(7_000_000, "Radio Failsafe Cleared")]);
+        assert_eq!(issue_messages(&audit_bytes(&radio)), ["The radio failsafe triggered 1 time(s) in flight, first at TimeUS 5000000: the RC signal was lost."]);
+        assert_eq!(flags(&radio), ids(&[("fs", "Radio failsafe")]));
+        let station = log(vec![msg_at(5_000_000, "GCS Failsafe"), mode(5_000_010, 11.0, 25.0)]);
+        assert_eq!(issue_ids(&audit_bytes(&station)), ids(&[("warning", "audit.fs_gcs")]));
+        assert_eq!(flags(&station), ids(&[("fs", "GCS failsafe")]));
+        let battery = log(vec![mode(5_000_000, 4.0, 4.0)]);
+        assert_eq!(issue_ids(&audit_bytes(&battery)), ids(&[("warning", "audit.fs_battery")]));
+        assert_eq!(flags(&battery), ids(&[("batt", "Battery failsafe")]));
+
+        // Without a position MANUAL goes on, and AUTO ends in FS_EKF_ACTION.
+        let ekf = |number: f64| log(vec![mode(3_000_000, number, 2.0), err_at(5_000_000, 16, 2), err_at(5_000_001, 17, 1), err_at(6_000_000, 16, 0), err_at(6_000_001, 17, 0)]);
+        for number in [0.0, 1.0, 3.0, 4.0] {
+            let res = audit_bytes(&ekf(number));
+            assert_eq!(issue_ids(&res), ids(&[("info", "audit.ekf_unneeded")]), "mode {number}: {res}");
+            assert_eq!(res["health"]["categories"]["ekf"]["status"], json!("PASS"), "{res}");
+            assert!(flags(&ekf(number)).is_empty());
+        }
+        assert_eq!(issue_ids(&audit_bytes(&ekf(10.0))), ids(&[("critical", "audit.ekf_failsafe")]));
+        assert_eq!(flags(&ekf(10.0)).len(), 2);
+    }
+
+    #[test]
+    fn a_rovers_loop_is_read_only_while_it_runs() {
+        let row = |i: u64, value: f64| (i * 20_000, value, value * 0.9);
+        let moving: Vec<_> = (0..50).map(|i| row(i, 1.0 + i as f64 * 0.01)).collect();
+        let standing: Vec<_> = (50..150).map(|i| row(i, 1.49)).collect();
+        let again: Vec<_> = (150..200).map(|i| row(i, i as f64 * 0.01)).collect();
+        let (live, idle_s) = pid_live_records([moving.clone(), standing, again.clone()].concat());
+        // The last value of the loop stays; its repeats do not.
+        assert_eq!(live.len(), 100);
+        assert_eq!(live.last(), again.last());
+        assert!((idle_s - 2.0).abs() < 0.03, "{idle_s}");
+        // A target held still is not a loop that stopped: the measured value moves.
+        let held: Vec<_> = (0..100u64).map(|i| (i * 20_000, 1.0, 1.0 + (i % 7) as f64 * 1e-3)).collect();
+        assert_eq!(pid_live_records(held.clone()), (held, 0.0));
+    }
+
+    #[test]
     fn audit_says_why_the_vehicle_did_not_arm() {
         let of = |texts: &[(u64, &str)]| {
             let mut head = Vec::new();
@@ -3339,6 +3846,27 @@ mod tests {
         assert_eq!(mode(&[]), json!(1.0));
         assert_eq!(mode(&[("RLL2SRV_TCONST", 0.5)]), json!(0.0));
         assert_eq!(mode(&[("RLL2SRV_TCONST", 0.5), ("Q_ENABLE", 1.0)]), json!(1.0));
+        // A rover without its throttle in the log leaves nothing to set the reference from.
+        assert_eq!(mode(&[("ATC_STR_RAT_P", 0.2)]), json!(0.0));
+    }
+
+    #[test]
+    fn filter_review_reads_a_rovers_throttle() {
+        let air = [(4_000_000, 100.0, 5.0), (5_000_000, 100.0, 5.0), (6_000_000, 100.0, 5.0)];
+        let (mut head, phases) = short_flight(&[("ATC_STR_RAT_P", 0.2), ("INS_HNTCH_ENABLE", 0.0), ("INS_GYRO_FILTER", 20.0)]);
+        push_fmt(&mut head, 248, "ISBH", "QHBBHHQf", "TimeUS,N,type,instance,mul,smp_cnt,SampleUS,smp_rate");
+        push_fmt(&mut head, 249, "ISBD", "QHHaaa", "TimeUS,N,seqno,x,y,z");
+        push_fmt(&mut head, 27, "THR", "Qhffff", "TimeUS,ThrIn,ThrOut,DesSpeed,Speed,AccX");
+        let mut rows = batches_at(&air);
+        // Reverse counts as much as forward.
+        rows.extend((0..80u64).map(|i| {
+            let us = 2_000_000 + i * 100_000;
+            row_at(us, 27, "Qhffff", &[us as f64, 500.0, if i % 2 == 0 { 55.0 } else { -55.0 }, 2.0, 2.0, 0.0])
+        }));
+        let res = filter_review_bytes(&assemble(head, phases, rows), None, None);
+        assert_eq!((&res["ok"], &res["driving_throttle"], &res["estimated_hover_throttle"]), (&json!(true), &json!(0.55), &Value::Null), "{res}");
+        let proposed = &res["proposed_params"];
+        assert_eq!((&proposed["INS_HNTCH_MODE"], &proposed["INS_HNTCH_REF"]), (&json!(1.0), &json!(0.55)), "{proposed}");
     }
 
     #[test]

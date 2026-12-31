@@ -46,7 +46,7 @@ fn skill_load_schema() -> Value {
 const MISSION_COMMON_KINDS: &[&str] = &[
     "waypoint", "spline", "loiter", "loiter_turns", "loiter_time", "rtl", "land", "takeoff",
     "delay", "distance", "yaw", "jump", "speed", "servo", "relay", "roi", "land_start", "cam_dist",
-    "digicam_control", "gimbal_pitchyaw",
+    "digicam_control", "gimbal_pitchyaw", "set_reverse",
 ];
 
 /// `mission_edit`'s `kind`: every command of `crate::mission_catalog`.
@@ -63,6 +63,7 @@ fn mission_kinds_into(tools: &mut Value) {
         Some("copter") => " Copter only.",
         Some("plane") => " Plane only.",
         Some("rover") => " Rover only.",
+        _ if !c.runs_on("rover") => " Not Rover.",
         _ => "",
     };
     let mut text = String::from(doc!(
@@ -107,13 +108,13 @@ fn tool_schema_static() -> Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    // Step ids are defined in ArduLoops `src/components/HardwareSetup.tsx` (COPTER, PLANE). Keep both lists the same.
+                    // Step ids are defined in ArduLoops `src/components/HardwareSetup.tsx` (COPTER, PLANE, ROVER). Keep both lists the same.
                     "section": {
                         "type": "string",
                         "enum": ["overview", "hardware", "frame", "motors", "airframe", "servos", "level", "compass", "airspeed", "battery", "radio", "modes", "osd", "failsafe"],
                         "description": doc!(
-                            "`overview`, `hardware` (the sensor list), or one step. Copter and plane: `level` (accelerometer), `compass`, `battery`, `radio`, `modes`, `osd`, `failsafe`.",
-                            "Copter only: `frame`, `motors` (motors and outputs). Plane only: `airframe` (airframe type), `airspeed`, `servos` (outputs).",
+                            "`overview`, `hardware` (the sensor list), or one step. Every vehicle: `level` (accelerometer), `compass`, `battery`, `radio`, `modes`, `osd`, `failsafe`.",
+                            "Copter and rover: `frame` (on a rover the vehicle and its drive), `motors` (motors and outputs). Plane only: `airframe` (airframe type), `airspeed`, `servos` (outputs).",
                             "A step this vehicle does not have returns the ids it does have.",
                         ),
                     }
@@ -181,7 +182,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "list_logs",
             "description": doc!(
-                "Downloaded DataFlash .bin files on this computer, newest first, with how long each flight was armed and how many parameters changed before it.",
+                "Downloaded DataFlash .bin files on this computer, newest first, with how long each flight was armed, how many parameters changed before it, and which log holds the flight before it of the same vehicle.",
                 "An `id` from here is the `file` for the local log tools.",
             ),
             "parameters": { "type": "object", "properties": {
@@ -347,7 +348,7 @@ fn tool_schema_static() -> Value {
             "name": "log_magfit",
             "description": doc!(
                 "Fits compass calibration parameters to one local log by least squares against the World Magnetic Model, as ArduPilot WebTools MAGFit does.",
-                "Returns `orig_error_mgauss`, `fit_error_mgauss`, `reduction_pct`, `coverage_pct`, `orientation` (logged, best_fit, matches), and `params` (offsets, diagonals, off-diagonals, scale, motor compensation, and orientation).",
+                "Returns `orig_error_mgauss`, `fit_error_mgauss`, `reduction_pct`, `coverage_pct`, `orientation` (logged, best_fit, matches), and `params` (offsets, diagonals, off-diagonals, scale, motor compensation, and orientation). `fits` has the error of every `fit_type` with every `motor_comp` on the same samples.",
                 "`compass` is the compass index: 1 (default), 2, or 3.",
                 "`fit_type` is `offsets`, `scale`, or `iron` (default).",
                 "`motor_comp` is `none` (default), `throttle`, or `current`.",
@@ -448,20 +449,20 @@ fn tool_schema_static() -> Value {
         {
             "name": "log_pid_review",
             "description": doc!(
-                "Measures how one rate loop followed its target in a DataFlash log, as ArduPilot WebTools PIDReview does.",
+                "Measures how one rate loop, or a rover's speed loop, followed its target in a DataFlash log, as ArduPilot WebTools PIDReview does.",
                 "Estimates the closed-loop response from the whole interval and returns it as a step response, with rise time, overshoot, and settling time, and as a frequency response, with bandwidth and coherence.",
                 "Returns phase margin, gain margin, and the sensitivity peak when the log supports them, the rate gains in the log, and gains calculated from the measured response with the overshoot they should give.",
                 "Names a steady oscillation of the tracking error, with its frequency and interval.",
-                "It reads the copter loops, the quadplane VTOL loops, or the fixed-wing loops, whichever the log holds more of in the interval, and names that in `controller`.",
+                "It reads the copter loops, the quadplane VTOL loops, or the fixed-wing loops, whichever the log holds more of in the interval, and names that in `controller`. A rover's log has two other loops, `steering` (turn rate) and `speed`. For them `feed_forward` is what ArduPilot's rover-quicktune applet would measure and set from the same drive.",
                 "A value the log does not support is null.",
-                "`axis` is `roll` (default), `pitch`, or `yaw`.",
-                "`start_us` and `end_us` bound the analyzed flight interval.",
+                "`axis` is `roll` (default), `pitch`, or `yaw`; in a rover's log `steering` (default) or `speed`.",
+                "`start_us` and `end_us` bound the analyzed interval.",
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "file": { "type": "string", "description": "An id from `list_logs`, or `local.id` from `vehicle_logs`." },
-                    "axis": { "type": "string", "enum": ["roll", "pitch", "yaw"], "description": "Rate axis to review: `roll` (default), `pitch`, or `yaw`." },
+                    "axis": { "type": "string", "enum": ["roll", "pitch", "yaw", "steering", "speed"], "description": "Loop to review: `roll` (default), `pitch`, or `yaw`; in a rover's log `steering` (default) or `speed`." },
                     "start_us": { "type": "number", "description": "TimeUS lower bound, in microseconds. Omit it for no lower bound." },
                     "end_us": { "type": "number", "description": "TimeUS upper bound, in microseconds. Omit it for no upper bound." }
                 },
@@ -642,10 +643,10 @@ fn tool_schema_static() -> Value {
         {
             "name": "show_pid_response",
             "description": doc!(
-                "Draw the measured response of the rate loops under the reply.",
-                "`kind: step` is the response to a unit step of the rate target against milliseconds, estimated from the whole interval.",
+                "Draw the measured response of the rate loops, or of a rover's steering and speed loops, under the reply.",
+                "`kind: step` is the response to a unit step of the target against milliseconds, estimated from the whole interval.",
                 "`kind: bode` is the closed-loop gain in dB and phase in degrees against Hz.",
-                "`axis` is `all` (default), `roll`, `pitch`, or `yaw`.",
+                "`axis` is `all` (default), `roll`, `pitch`, or `yaw`; in a rover's log `all`, `steering`, or `speed`.",
                 "The step chart shades the standard error of each curve and the band of 0.9 to 1.1 around the target; the Bode chart shades −3 to +3 dB.",
                 "The legend of each axis carries its overshoot and rise time, or its resonance and bandwidth.",
                 "`start_us` and `end_us` bound the interval the estimate uses.",
@@ -657,7 +658,7 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "file": { "type": "string", "description": "An id from `list_logs`, or `local.id` from `vehicle_logs`. Omit it for the log already selected." },
                     "kind": { "type": "string", "enum": ["step", "bode"], "description": "`step` (default) or `bode`." },
-                    "axis": { "type": "string", "enum": ["all", "roll", "pitch", "yaw"], "description": "Rate axis to draw. Defaults to `all`." },
+                    "axis": { "type": "string", "enum": ["all", "roll", "pitch", "yaw", "steering", "speed"], "description": "Loop to draw. `steering` and `speed` are a rover's. Defaults to `all`." },
                     "start_us": { "type": "number", "description": "TimeUS lower bound, in microseconds. Omit it for no lower bound." },
                     "end_us": { "type": "number", "description": "TimeUS upper bound, in microseconds. Omit it for no upper bound." },
                     "title": { "type": "string", "description": "The heading shown on the chart. Omit it for the default." },
@@ -946,7 +947,7 @@ fn tool_schema_static() -> Value {
             "name": "board_catalog",
             "description": doc!(
                 "The flight controllers ArduPilot supports.",
-                "`list` gives a short row per board: processor, flash, gyros, barometers, outputs, serial ports, OSD, and the newest stable, beta and dev version for copter and plane. It filters by the words of `query`, `mcu`, `sensor`, `vehicle`, `min_uarts` and `min_outputs`.",
+                "`list` gives a short row per board: processor, flash, gyros, barometers, outputs, serial ports, OSD, and the newest stable, beta and dev version for copter, plane and rover. It filters by the words of `query`, `mcu`, `sensor`, `vehicle`, `min_uarts` and `min_outputs`.",
                 "`detail` reads one board at one `version`: pins, serial order, sensors with their rotation, outputs that read RPM over DShot, features the board leaves out, and the versions that have an image.",
                 "No device is touched.",
             ),
@@ -957,13 +958,13 @@ fn tool_schema_static() -> Value {
                     "query": { "type": "string", "description": "For `list`: words of the board's name, maker or processor, such as `speedybee f405`." },
                     "mcu": { "type": "string", "description": "For `list`: part of the processor name, such as `H743`." },
                     "sensor": { "type": "string", "description": "For `list`: a gyro or barometer, such as `ICM42688`." },
-                    "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "For `list`: only boards with an image for it. For `detail`: whose versions to read. Defaults to `copter`." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "For `list`: only boards with an image for it. For `detail`: whose versions to read. Defaults to `copter`." },
                     "min_uarts": { "type": "integer", "description": "For `list`: at least this many serial ports besides USB." },
                     "min_outputs": { "type": "integer", "description": "For `list`: at least this many motor and servo outputs." },
                     "limit": { "type": "integer", "description": "For `list`: rows to return, 1 to 100. Defaults to 12." },
                     "offset": { "type": "integer", "description": "For `list`: rows to skip." },
                     "board": { "type": "string", "description": "For `detail`: the `board` of a `list` row." },
-                    "version": { "type": "string", "description": "For `detail`: `stable`, `beta`, `dev`, a release such as `4.6.3`, or a source branch such as `Copter-4.7`. Defaults to `stable`." }
+                    "version": { "type": "string", "description": "For `detail`: `stable`, `beta`, `dev`, a release such as `4.6.3`, or a source branch such as `Copter-4.7`. A series such as `4.7` is its newest release. Defaults to `stable`." }
                 },
                 "required": ["action"]
             }
@@ -987,7 +988,7 @@ fn tool_schema_static() -> Value {
                     "read_id": { "type": "string", "description": "From `read` or `import`. Required for `compare`, `settings` and `hwdef_draft`." },
                     "board": { "type": "string", "description": "For `compare` and `settings`: an ArduPilot board name. `settings` needs it to name the serial ports." },
                     "version": { "type": "string", "description": "For `compare` with `board`: as in `board_catalog`." },
-                    "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "Defaults to `copter`." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "Defaults to `copter`." },
                     "cells": { "type": "integer", "description": "For `settings`: battery cells in series, for the voltage limits." },
                     "prop_in": { "type": "number", "description": "For `settings`: propeller diameter in inches, for the gyro filter and the gains that go with it." },
                     "limit": { "type": "integer", "description": "For `compare` without `board`: candidates to return, 1 to 10. Defaults to 4." }
@@ -1012,7 +1013,7 @@ fn tool_schema_static() -> Value {
         {
             "name": "profile_widget",
             "description": doc!(
-                "Show the vehicle profile form as a card: props and blades, battery cells, chemistry, per-cell voltages and capacity, ready-to-fly weight, span (plane wingspan or copter frame size), motors, and how it flies.",
+                "Show the vehicle profile form as a card: props and blades, battery cells, chemistry, per-cell voltages and capacity, ready-to-fly weight, span (plane wingspan, copter frame size, or the length of a rover or a boat), motors, and how it flies.",
                 "Pass `controller_key` from `vehicle_state` and `profile` with the facts the user already gave in this chat; the card fills the rest from the board.",
                 "This always stops the turn.",
                 "Nothing is stored until the user saves the card. The user can edit every field, and the note, before it is stored.",
@@ -1032,7 +1033,7 @@ fn tool_schema_static() -> Value {
                             "chemistry": { "type": "string", "enum": ["lipo", "lihv", "liion"], "description": "Battery chemistry: LiPo, high-voltage LiPo, or Li-ion." },
                             "cell_v_max": { "type": "number", "description": "Full voltage per cell, only when the user gave one." },
                             "cell_v_min": { "type": "number", "description": "Empty voltage per cell, only when the user gave one." },
-                            "span_mm": { "type": "number", "description": "Plane: wingspan in mm. Copter: frame size, motor to motor across the diagonal, in mm." },
+                            "span_mm": { "type": "number", "description": "Plane: wingspan in mm. Copter: frame size, motor to motor across the diagonal, in mm. Rover and boat: length in mm." },
                             "plane_type": { "type": "string", "enum": ["trainer", "sport", "glider", "fpv_wing", "vtol"], "description": "Plane only: what kind of plane." },
                             "capacity_mah": { "type": "number", "description": "Battery capacity in mAh." },
                             "weight_g": { "type": "number", "description": "Ready-to-fly weight with the battery, in grams." },
@@ -1111,7 +1112,7 @@ fn tool_schema_static() -> Value {
                     "artifact_id": { "type": "string", "description": "An image id from `firmware_library`. With `prepare_dfu`: a custom build to use in place of the official image." },
                     "read_id": { "type": "string", "description": "For `prepare_dfu`: the board as `board_migration` read it. Without it nothing checks that the image fits, and the plan says so." },
                     "board": { "type": "string", "description": "For `prepare_dfu`: the ArduPilot board name. Required except with `restore_plan_id`." },
-                    "vehicle": { "type": "string", "enum": ["copter", "plane"], "description": "For `prepare_dfu`. Defaults to `copter`." },
+                    "vehicle": { "type": "string", "enum": ["copter", "plane", "rover"], "description": "For `prepare_dfu`. Defaults to `copter`." },
                     "version": { "type": "string", "description": "For `prepare_dfu`: `stable`, `beta`, `dev`, or a release such as `4.6.3`. Defaults to `stable`." },
                     "image_path": { "type": "string", "description": "For `prepare_dfu`: a `_with_bl.hex` file on this computer that the user built and named." },
                     "restore_plan_id": { "type": "string", "description": "For `prepare_dfu`: the `restore_plan_id` of a copy in `saved_firmware` of `board_migration` `devices`, to put that firmware back." },
@@ -1219,12 +1220,12 @@ fn tool_schema_static() -> Value {
         {
             "name": "set_mode",
             "description": doc!(
-                "Set the flight mode by name.",
+                "Set the flight or driving mode by name.",
                 "It can wait for the user's card; then this turn stops and the mode does not change until the user approves it.",
             ),
             "parameters": {
                 "type": "object",
-                "properties": { "mode": { "type": "string", "description": "A flight-mode name the vehicle uses, such as `LOITER` or `ALT_HOLD`." } },
+                "properties": { "mode": { "type": "string", "description": "A mode name the vehicle uses, such as `LOITER` or `ALT_HOLD`, or `HOLD` or `STEERING` on a rover." } },
                 "required": ["mode"]
             }
         },
@@ -1266,7 +1267,8 @@ fn tool_schema_static() -> Value {
             "description": doc!(
                 "Arm the vehicle.",
                 "Verifies actual arming with the autopilot when it runs.",
-                "NOTE: On ArduPilot Copter, arming on the ground requires zero throttle. Call `rc_stick(preset: \"zero_throttle\")` before `arm` to prevent PreArm throttle rejection.",
+                "NOTE: On ArduPilot Copter, arming on the ground requires zero throttle. Call `rc_stick(preset: \"zero_throttle\")` before `arm` to prevent PreArm throttle rejection. On a rover the throttle is at rest in the middle of its travel, and the same preset puts it there.",
+                "A rover arms only in a mode that allows it; RTL, SMART_RTL and INITIALISING answer `Mode not armable`.",
                 "Returns `armed: true` when confirmed by the autopilot, or `armed: false` with `status_text` containing pre-arm failure reasons.",
                 "It can wait for the user's card; then the turn stops until the user decides.",
             ),
@@ -1285,9 +1287,11 @@ fn tool_schema_static() -> Value {
         {
             "name": "mav_command",
             "description": doc!(
-                "Sends one or more MAVLink commands (COMMAND_LONG) to the connected vehicle.",
+                "Sends one or more MAVLink commands to the connected vehicle.",
                 "Pass an array of one or more commands in `commands`.",
-                "Supported commands: `NAV_TAKEOFF` (takeoff with `alt_m`), `NAV_LAND`, `NAV_RETURN_TO_LAUNCH`, `DO_REPOSITION`, `DO_SET_SERVO` (`servo`, `pwm`), `DO_CHANGE_SPEED` (`speed_mps`), `DO_VTOL_TRANSITION`, or numeric command IDs.",
+                "Supported commands: `NAV_TAKEOFF` (takeoff with `alt_m`), `NAV_LAND`, `NAV_RETURN_TO_LAUNCH`, `DO_REPOSITION`, `DO_SET_SERVO` (`servo`, `pwm`), `DO_CHANGE_SPEED` (`speed_mps`), `DO_VTOL_TRANSITION`, `DO_SET_REVERSE` (`on`; Rover), `DO_SET_HOME` (`lat`, `lon`, `alt_m` above sea level, or `param1` 1 for the place where the vehicle is), or numeric command IDs.",
+                "`DO_REPOSITION` (`lat`, `lon`, `alt_m` in metres above home) switches to GUIDED and goes to the place. Rover has no takeoff and no landing: its `DO_REPOSITION` drives there on the ground without `alt_m`, at `speed_mps` when given. Rover takes `DO_CHANGE_SPEED` while a mode drives it to a place, along a route or around a circle, and answers `FAILED` when it stands with nowhere to go.",
+                "`ack` is the vehicle's answer. `applied` is a command it accepted, not one it finished: a drive or a climb goes on after it. `failed` is one it refused, such as `DENIED` or `UNSUPPORTED`, and the commands after it are not sent. `sent` with a null `ack` is one it did not answer in 2 seconds.",
                 "Timing: Commands in `commands` execute immediately in sequence without pauses.",
                 "If time is needed between actions (such as climbing to altitude after takeoff or settling), use the `wait` tool between commands.",
                 "It can wait for the user's card; then the turn stops until the user approves it.",
@@ -1304,11 +1308,11 @@ fn tool_schema_static() -> Value {
                             "properties": {
                                 "command": {
                                     "type": "string",
-                                    "description": "MAVLink command name or numeric ID (e.g. `NAV_TAKEOFF`, `NAV_LAND`, `NAV_RETURN_TO_LAUNCH`, `DO_REPOSITION`, `DO_SET_SERVO`, `DO_CHANGE_SPEED`, `DO_VTOL_TRANSITION`)."
+                                    "description": "MAVLink command name or numeric ID (e.g. `NAV_TAKEOFF`, `NAV_LAND`, `NAV_RETURN_TO_LAUNCH`, `DO_REPOSITION`, `DO_SET_SERVO`, `DO_CHANGE_SPEED`, `DO_VTOL_TRANSITION`, `DO_SET_REVERSE`, `DO_SET_HOME`)."
                                 },
                                 "params": {
                                     "type": "object",
-                                    "description": "Parameters for the command: `alt_m` (for takeoff/reposition), `speed_mps` (for speed/reposition), `servo` & `pwm` (for DO_SET_SERVO), `lat` & `lon` (for reposition), or raw `param1`..`param7`."
+                                    "description": "Parameters for the command: `alt_m` (for takeoff/reposition), `speed_mps` (for speed, and for a rover's reposition), `servo` & `pwm` (for DO_SET_SERVO), `lat` & `lon` (for reposition/home), `on` (for DO_SET_REVERSE), or raw `param1`..`param7`."
                                 },
                                 "reason": {
                                     "type": "string",
@@ -1360,7 +1364,8 @@ fn tool_schema_static() -> Value {
                 "In Copter modes where altitude is controlled by pilot throttle (such as LOITER, ALT_HOLD, and POSHOLD), neutral throttle (1500 PWM) holds altitude. Throttle below 1500 commands descent, and above 1500 commands climb.",
                 "Use `preset: \"neutral\"` or `throttle: 1500` to maintain altitude in LOITER/ALT_HOLD.",
                 "Use `preset: \"zero_throttle\"` or `throttle: 1000` to command zero throttle on the ground.",
-                "Use `preset: \"release\"` to clear stick override and return control to physical RC. While the override holds, RC_CHANNELS reports these values, not the receiver. On a disarmed vehicle the bridge releases it by itself after 10 seconds without a new stick command; in flight it holds until released.",
+                "On a rover or a boat `roll` is the steering, above 1500 to the right, and `throttle` drives forward above the middle and backwards below it: the middle, `RC3_TRIM` (1500 unless calibrated otherwise), is stop, and 1000 is full reverse. `neutral` and `zero_throttle` both stop it. `yaw` moves an omni drive sideways, and `pitch` is not used.",
+                "Use `preset: \"release\"` to clear stick override and return control to physical RC. While the override holds, RC_CHANNELS reports these values, not the receiver. On a disarmed vehicle the bridge releases it by itself after 10 seconds without a new stick command; on an armed one it holds until released.",
                 "It can wait for the user's card; then the turn stops until the user approves it.",
                 "A stick change that runs is recorded as an applied card.",
             ),
@@ -1370,15 +1375,15 @@ fn tool_schema_static() -> Value {
                     "preset": {
                         "type": "string",
                         "enum": ["neutral", "zero_throttle", "release"],
-                        "description": "Convenient stick preset: `neutral` (all sticks at 1500 to hold altitude), `zero_throttle` (throttle 1000, others 1500), or `release` (clear override)."
+                        "description": "Convenient stick preset: `neutral` (all sticks at 1500, a rover's throttle at its trim: a copter holds altitude, a rover stops), `zero_throttle` (throttle 1000, others 1500; on a rover the throttle's middle), or `release` (clear override)."
                     },
                     "throttle": {
                         "type": "number",
-                        "description": "Throttle PWM (1000 to 2000). 1500 is neutral/hold altitude, 1000 is zero/down, 2000 is full climb."
+                        "description": "Throttle PWM (1000 to 2000). Copter: 1500 is neutral/hold altitude, 1000 is zero/down, 2000 is full climb. Rover: the channel's trim, 1500 unless calibrated otherwise, is stop, 1000 is full reverse, 2000 is full ahead."
                     },
                     "roll": {
                         "type": "number",
-                        "description": "Roll PWM (1000 to 2000). 1500 is centered neutral."
+                        "description": "Roll PWM (1000 to 2000). 1500 is centered neutral. On a rover this is the steering."
                     },
                     "pitch": {
                         "type": "number",
@@ -1420,16 +1425,17 @@ fn tool_schema_static() -> Value {
             "name": "wizard_widget",
             "description": doc!(
                 "Show a button that opens one setup wizard.",
-                "Each name is for a copter, a plane, or both. The call fails when the heartbeat is missing or is the other vehicle.",
-                "Copter and plane: `accel` (six-face accelerometer: the gyros, then the six resting faces in ArduPilot's order, each taken once the vehicle rests in it; ArduPilot needs a reboot after it), `board_orientation` (finds `AHRS_ORIENTATION` from two still poses, level then nose down; when it differs, the user's Save & reboot writes it and reboots the board, and level must be set again after), `compass` (offsets and diagonals of every compass at once, with each one's fitness against `COMPASS_CAL_FIT`; ArduPilot needs a reboot after it), `compass_orient` (the mount angle of the first external compass from a nose-north pose and a level full turn, then a nose-north heading check; a named `COMPASS_ORIENT` is written at once, the exact angles are a custom rotation written with a reboot; an internal compass follows `AHRS_ORIENTATION`), `radio_ends` (`RCn_MIN`, `RCn_TRIM`, `RCn_MAX` from one sweep of every stick and switch and a still centre; the throttle's trim is its low end), `radio_directions` (one stick at a time, judged by which way the raw channel moves against ArduPilot's expectation: roll right, throttle up and yaw right raise it, pitch forward lowers it; the reversed ones are written as `RCn_REVERSED`), `modes` (finds the mode switch channel by the channel that moves, then the six positions; the list follows the heartbeat and says which modes need GPS or flow), `battery_sensor` (what measures the battery; a change is written as `BATT_MONITOR` with Save & reboot, since ArduPilot reads it at boot), `battery_voltage` (`BATT_VOLT_MULT` from one meter reading of the pack against the board's steady reading; analog sensors only), `battery_current` (`BATT_AMP_PERVLT` from the mAh the board counted for a flight and the mAh a balance charger put back; under 3% apart it changes nothing), `failsafe` (radio-loss and low-battery actions; the parameters follow the heartbeat), `arming_checks` (one checkbox per ArduPilot arming check with its state now; writes `ARMING_SKIPCHK`, or `ARMING_CHECK` on older firmware), `failsafe_test` (the user switches the transmitter off; it passes when the receiver stops sending or sends throttle below the failsafe value, then the signal returns; it writes nothing), `osd` (the four OSD screens on their character grid: the user drags elements, turns them on or off, copies one screen to another, and writes the changes; it needs `OSD_TYPE` above 0).",
+                "Each name is for the vehicles named with it. The call fails when the heartbeat is missing or is another vehicle.",
+                "Copter, plane and rover: `accel` (six-face accelerometer: the gyros, then the six resting faces in ArduPilot's order, each taken once the vehicle rests in it; ArduPilot needs a reboot after it), `board_orientation` (finds `AHRS_ORIENTATION` from two still poses, level then nose down; when it differs, the user's Save & reboot writes it and reboots the board, and level must be set again after), `compass` (offsets and diagonals of every compass at once, with each one's fitness against `COMPASS_CAL_FIT`; ArduPilot needs a reboot after it), `compass_orient` (the mount angle of the first external compass from a nose-north pose and a level full turn, then a nose-north heading check; a named `COMPASS_ORIENT` is written at once, the exact angles are a custom rotation written with a reboot; an internal compass follows `AHRS_ORIENTATION`), `radio_ends` (`RCn_MIN`, `RCn_TRIM`, `RCn_MAX` from one sweep of every stick and switch and a still centre; the throttle's trim is its low end, and on a rover its middle), `radio_directions` (one stick at a time, judged by which way the raw channel moves against ArduPilot's expectation: roll right, throttle up and yaw right raise it, pitch forward lowers it; the reversed ones are written as `RCn_REVERSED`), `modes` (finds the mode switch channel by the channel that moves, then the six positions; the list follows the heartbeat and says which modes need a position; on a rover the parameters are `MODE_CH` and `MODE1` to `MODE6`), `battery_sensor` (what measures the battery; a change is written as `BATT_MONITOR` with Save & reboot, since ArduPilot reads it at boot), `battery_voltage` (`BATT_VOLT_MULT` from one meter reading of the pack against the board's steady reading; analog sensors only), `battery_current` (`BATT_AMP_PERVLT` from the mAh the board counted for a flight and the mAh a balance charger put back; under 3% apart it changes nothing), `failsafe` (radio-loss and low-battery actions, on a rover with the ground station loss and the crash check; the parameters follow the heartbeat), `arming_checks` (one checkbox per ArduPilot arming check with its state now; writes `ARMING_SKIPCHK`, or `ARMING_CHECK` on older firmware), `failsafe_test` (the user switches the transmitter off; it passes when the receiver stops sending or sends throttle below the failsafe value, then the signal returns; it writes nothing), `osd` (the four OSD screens on their character grid: the user drags elements, turns them on or off, copies one screen to another, and writes the changes; it needs `OSD_TYPE` above 0).",
                 "Copter only: `compass_mot` (motor interference: props reversed, vehicle taped down, the throttle stick runs the motors while ArduPilot fits `COMPASS_MOT_*` from current), `motors` (which output drives which motor, spin direction, and idle; any matrix frame or Tri), `frame` (`FRAME_CLASS` and `FRAME_TYPE` picked from drawings; a change is written with Save & reboot, then the motors step is needed again).",
-                "For `motors`, `steps` limits the run to some of `order`, `direction`, and `idle`, and `motors` limits order and direction to those motor numbers. Without them the whole setup runs. The window always starts with a safety check, ends with a summary, and adds `order` when a listed motor has no output.",
+                "Rover: `frame` (rover, boat or balance bot, then how it steers: a steering servo, the two sides apart, an omni layout, or a sail; it writes `FRAME_CLASS`, `FRAME_TYPE`, `SAIL_ENABLE` and the output functions, with Save & reboot when a value takes effect at boot), `motors` (each motor runs forward for two seconds and the steering turns right, one at a time; the user says whether the direction was right, and a wrong one flips `SERVOn_REVERSED`; ArduPilot arms the vehicle for each of these tests, so the arming checks must pass). `compass_mot` is not on Rover.",
+                "For a copter's `motors`, `steps` limits the run to some of `order`, `direction`, and `idle`, and `motors` limits order and direction to those motor numbers. Without them the whole setup runs. The window always starts with a safety check, ends with a summary, and adds `order` when a listed motor has no output.",
                 "Plane only: `servos` (four surfaces, reverse, and free outputs), `airspeed` (no sensor, or leave the sensor that is already set), `airframe` (the surface layout picked from drawings, then QuadPlane on or off; the output functions follow the layout and are written with Write, a QuadPlane change with Save & reboot; each surface's direction is then checked on the Outputs step).",
                 "The radio wizards do not change the receiver port, `RCMAP_*`, the flight-mode switch, aux functions, or the failsafe. `modes` and the battery wizards do not change the failsafe or the thresholds.",
                 "Pass `title` and `description` in the user's language. The card shows the title, then why this run is needed.",
                 "The turn stops until the user finishes that wizard or cancels the card. This does not start the wizard.",
                 "The button only opens the window. The user presses every step inside it, including any step that spins a motor.",
-                "`completed` means they reached the end. `result.measures` holds the values that screen can read, such as offsets, fitness, idle, compensation, or the six flight modes. For `accel` it holds the new `INS_ACCOFFS_*` and `INS_ACCSCAL_*` and whether the board rebooted. For `compass` it lists each compass with ok or failed and its fitness. For `compass_orient` it holds `current` and `nearest` (`COMPASS_ORIENT` values with names), `nearest_deg`, the measured roll, pitch and yaw, and `custom` when the exact angles were saved (the board then rebooted). For `battery_sensor`, `frame` and `airframe` it holds the values (for `airframe` the `layout` and `Q_ENABLE`) and `written` and `rebooted`, which are 1 when the user saved. For `osd` it holds `written`, the number of values the board confirmed. For `compass_mot` it holds `COMPASS_MOT_*`, `COMPASS_MOTCT` and the highest interference in percent. For `board_orientation` it holds `current` and `detected` (`AHRS_ORIENTATION` values with names) and the fit error of each pose in degrees; `detected` is null when no named orientation fits within about 18°, and `closest` is then the nearest; `written` and `rebooted` are 1 when the user saved it. For `motors` it lists the steps that ran, the outputs (`output:motor`), each direction answer, motors still waiting for a wire swap, and whether the board rebooted.",
+                "`completed` means they reached the end. `result.measures` holds the values that screen can read, such as offsets, fitness, idle, compensation, or the six modes of the switch. For `accel` it holds the new `INS_ACCOFFS_*` and `INS_ACCSCAL_*` and whether the board rebooted. For `compass` it lists each compass with ok or failed and its fitness. For `compass_orient` it holds `current` and `nearest` (`COMPASS_ORIENT` values with names), `nearest_deg`, the measured roll, pitch and yaw, and `custom` when the exact angles were saved (the board then rebooted). For `battery_sensor`, `frame` and `airframe` it holds the values (for `airframe` the `layout` and `Q_ENABLE`) and `written` and `rebooted`, which are 1 when the user saved. For `osd` it holds `written`, the number of values the board confirmed. For `compass_mot` it holds `COMPASS_MOT_*`, `COMPASS_MOTCT` and the highest interference in percent. For `board_orientation` it holds `current` and `detected` (`AHRS_ORIENTATION` values with names) and the fit error of each pose in degrees; `detected` is null when no named orientation fits within about 18°, and `closest` is then the nearest; `written` and `rebooted` are 1 when the user saved it. For `motors` it lists the steps that ran, the outputs (`output:motor`), each direction answer, motors still waiting for a wire swap, and whether the board rebooted. On a rover `frame` holds `vehicle_class`, `drive` and `FRAME_CLASS`, and `motors` holds `drive` and, for each part, its output and `ok`, `reversed` or `not tested`.",
                 "`cancelled` means they closed the window or rejected the card before the end. Measures may still show the current values.",
                 "`failed` means the procedure ended in failure, the heartbeat is the wrong vehicle, or this frame has no motor wizard.",
             ),
@@ -1438,8 +1444,8 @@ fn tool_schema_static() -> Value {
                 "properties": {
                     "wizard": {
                         "type": "string",
-                        "enum": ["accel", "board_orientation", "compass", "compass_orient", "compass_mot", "motors", "radio_ends", "radio_directions", "modes", "failsafe_test", "frame", "arming_checks", "battery_sensor", "battery_voltage", "battery_current", "failsafe", "servos", "airspeed", "flow_check", "osd"],
-                        "description": "Which wizard window to open. Copter and plane: `accel`, `board_orientation`, `compass`, `compass_orient`, `radio_ends`, `radio_directions`, `modes`, `failsafe_test`, `battery_sensor`, `battery_voltage`, `battery_current`, `failsafe`, `arming_checks`, `flow_check`, `osd`. Copter only: `compass_mot`, `motors`, `frame`. Plane only: `servos`, `airspeed`."
+                        "enum": ["accel", "board_orientation", "compass", "compass_orient", "compass_mot", "motors", "radio_ends", "radio_directions", "modes", "failsafe_test", "frame", "arming_checks", "battery_sensor", "battery_voltage", "battery_current", "failsafe", "servos", "airspeed", "airframe", "flow_check", "osd"],
+                        "description": "Which wizard window to open. Copter, plane and rover: `accel`, `board_orientation`, `compass`, `compass_orient`, `radio_ends`, `radio_directions`, `modes`, `failsafe_test`, `battery_sensor`, `battery_voltage`, `battery_current`, `failsafe`, `arming_checks`, `flow_check`, `osd`. Copter and rover: `motors`, `frame`. Copter only: `compass_mot`. Plane only: `servos`, `airspeed`, `airframe`."
                     },
                     "title": {
                         "type": "string",
@@ -1452,12 +1458,12 @@ fn tool_schema_static() -> Value {
                     "steps": {
                         "type": "array",
                         "items": { "type": "string", "enum": ["order", "direction", "idle"] },
-                        "description": "`motors` only. The steps to run. Omit for the whole setup."
+                        "description": "`motors` on a copter only. The steps to run. Omit for the whole setup."
                     },
                     "motors": {
                         "type": "array",
                         "items": { "type": "integer", "minimum": 1, "maximum": 12 },
-                        "description": "`motors` only. Motor numbers for the order and direction steps. Omit for every motor."
+                        "description": "`motors` on a copter only. Motor numbers for the order and direction steps. Omit for every motor."
                     }
                 },
                 "required": ["wizard", "title", "description"]
@@ -1635,9 +1641,9 @@ fn tool_schema_static() -> Value {
                 "After an upload the `mission` tab loads the board's mission into its editor.",
                 "`op` `splines` turns plain waypoints into `MAV_CMD_NAV_SPLINE_WAYPOINT`, keeping place, altitude and hold time. ArduCopter only: ArduPlane and Rover do not fly spline waypoints. `seqs` limits it to those items; omit it for every waypoint. Takeoff, loiters, landings and actions stay as they are.",
                 "`op` `move_to_home` moves the whole mission so its start, the first place it flies to, lands on the vehicle's home now. Every place keeps its distance and bearing from the start, so the shape stays the same. A takeoff with a place is put at home. Altitudes stay as they are. A mission with an altitude above sea level is refused: at another place it would not keep its height above the ground. It needs a home position. `change` on the result says which item is the start, from where to where, and how far everything moved.",
-                "`op` `replace` uploads `items` as the whole new mission. It builds a mission from nothing or makes any other edit; to change a mission, read it first and keep what was not asked to change. Item 0 is home: `waypoint`. The tool writes the vehicle's home there when it has one. ArduPilot keeps its own home and does not take it from the upload.",
+                "`op` `replace` uploads `items` as the whole new mission. It builds a mission from nothing or makes any other edit; to change a mission, read it first and keep what was not asked to change. Item 0 is home: `waypoint`. The tool writes the vehicle's home there when it has one. ArduPilot keeps its own home and does not take it from the upload. A rover's mission has no takeoff and no landing, and its altitudes are not used.",
                 "Navigation items fly in order. An action or condition after a navigation item runs once that item is reached, while the vehicle flies to the next one. A condition holds only the actions after it, until the next navigation item. A navigation item without a place, such as `nav_delay`, holds the mission until it ends. `jump` goes back to an item by its number in this list.",
-                "`kind` lists every command ArduPilot stores in a mission, with the fields it keeps. Other fields upload as 0. A value outside its range is refused with the item and the field. A command only one vehicle type runs is refused on the others. At most 400 items.",
+                "`kind` lists every command ArduPilot stores in a mission, with the fields it keeps. Other fields upload as 0. A value outside its range is refused with the item and the field. A command this vehicle type does not run is refused. At most 400 items.",
                 "A board mission with a command ArduPilot does not store in a mission is refused rather than changed.",
                 "The vehicle must be linked and disarmed.",
             ),

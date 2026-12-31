@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::link::{mode_number, GuidedOrder, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
+use crate::link::{mode_number, sendable, GuidedOrder, remember_brief, Cmd, FileJob, LogBrief, MissionItem, OnboardLog, Sample, ScriptJob};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HTTP_ADDR: &str = "127.0.0.1:8767";
@@ -242,7 +242,8 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
         // `count` > 1: ArduPilot spins that many motors in turn, `seconds` each, starting at `seq`.
         let count = query.get("count").and_then(|s| s.parse::<u8>().ok()).unwrap_or(1).clamp(1, 12);
         let mut socket = reader.into_inner();
-        if !(1..=12).contains(&seq) || (!stop && (!(1.0..=25.0).contains(&percent) || !(1.0..=3.0).contains(&seconds))) {
+        let fits = stop || latest.lock().is_ok_and(|s| crate::link::motor_test_fits(&s, seq, percent, seconds));
+        if !fits {
             return reply(&mut socket, 400, "application/json", br#"{"message":"Motor test rejected. Check the vehicle message."}"#);
         }
         let (result_tx, result_rx) = std::sync::mpsc::channel();
@@ -408,6 +409,13 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
         return guided_reply(reader.into_inner(), &latest, &tx, &body);
     }
 
+    // One command, with what the vehicle answered. `/cmd` sends and does not wait.
+    if method == "POST" && path == "/command" {
+        let body = read_json_body(&mut reader, &headers, 4_096)?;
+        let result = command_run(&latest, &tx, body);
+        return reply(&mut reader.into_inner(), 200, "application/json", &serde_json::to_vec(&result)?);
+    }
+
     if method == "POST" && path == "/cmd" {
         let len = headers
             .get("content-length")
@@ -562,7 +570,14 @@ fn handle(stream: TcpStream, latest: Arc<Mutex<Sample>>, tx: Sender<Cmd>) -> std
         let mut socket = reader.into_inner();
         let original = query.get("name").map(String::as_str).unwrap_or("");
         return match crate::dflog::import_log(&body, original) {
-            Ok(value) => reply(&mut socket, 200, "application/json", &serde_json::to_vec(&value)?),
+            Ok(value) => {
+                // Read at once, as a downloaded log is: the assistant's log list then has its armed time and the flight
+                // before it, also when the Logs table was never opened.
+                if let Some(id) = value["id"].as_str().map(str::to_string) {
+                    std::thread::spawn(move || crate::dflog::scan_unread_log(&id));
+                }
+                reply(&mut socket, 200, "application/json", &serde_json::to_vec(&value)?)
+            }
             Err(error) => reply(
                 &mut socket,
                 400,
@@ -1247,8 +1262,8 @@ fn set_mode_reply(
 }
 
 /// One order from the map's menu against the vehicle's state: `{"action": …}` with `lat`, `lon`, `alt`
-/// (metres above home), `ms` or `seq`. A goto on the ground is refused here: ArduCopter accepts it
-/// and stays put.
+/// (metres above home, not needed for a rover), `ms` or `seq`. A goto on the ground is refused here: ArduCopter
+/// accepts it and stays put.
 fn guided_ask(body: &serde_json::Value, s: &Sample, at: f64) -> Result<GuidedOrder, &'static str> {
     if !s.ok || at - s.heartbeat_at > 3.0 {
         return Err("No link");
@@ -1256,10 +1271,17 @@ fn guided_ask(body: &serde_json::Value, s: &Sample, at: f64) -> Result<GuidedOrd
     let number = |key: &str, lo: f64, hi: f64| body[key].as_f64().filter(|v| (lo..=hi).contains(v));
     let alt = || number("alt", 1.0, 1000.0).map(|v| v as f32).ok_or("Bad altitude");
     let place = || number("lat", -90.0, 90.0).zip(number("lon", -180.0, 180.0)).ok_or("Bad position");
-    let in_the_air = || if s.flying == Some(false) { Err("The vehicle is on the ground.") } else { Ok(()) };
+    let rover = s.frame == "rover";
+    let in_the_air = || match s.flying {
+        // A rover drives where a copter would have to fly first; disarmed it takes the order and stays.
+        _ if rover => if s.armed { Ok(()) } else { Err("Arm the vehicle first.") },
+        Some(false) => Err("The vehicle is on the ground."),
+        _ => Ok(()),
+    };
     match body["action"].as_str() {
         Some("goto") => {
-            let ((lat, lon), alt) = (place()?, alt()?);
+            // ArduRover reads the height of a reposition and does nothing with it.
+            let ((lat, lon), alt) = (place()?, if rover { 0.0 } else { alt()? });
             in_the_air()?;
             Ok(GuidedOrder::Goto { lat, lon, alt })
         }
@@ -1277,7 +1299,7 @@ fn guided_ask(body: &serde_json::Value, s: &Sample, at: f64) -> Result<GuidedOrd
             Ok(GuidedOrder::Takeoff { alt })
         }
         Some("speed") => {
-            let ms = number("ms", 0.5, 100.0).ok_or("Bad speed")? as f32;
+            let ms = number("ms", if rover { 0.1 } else { 0.5 }, 100.0).ok_or("Bad speed")? as f32;
             Ok(GuidedOrder::Speed { ms, air: s.frame == "plane" })
         }
         Some("look") => place().map(|(lat, lon)| GuidedOrder::Look { lat, lon }),
@@ -1307,6 +1329,48 @@ fn ack_since(s: &Sample, command: &str, started: f64) -> Option<bool> {
             Some("MAV_RESULT_IN_PROGRESS") | None => None,
             Some(result) => Some(result == "MAV_RESULT_ACCEPTED"),
         })
+}
+
+/// The vehicle's answer to a command by its number since `started`, such as `ACCEPTED`: the final one, else `IN_PROGRESS`.
+fn ack_name(s: &Sample, command: u16, started: f64) -> Option<String> {
+    let names: Vec<&str> = s
+        .events
+        .iter()
+        .filter(|e| e["message"] == "COMMAND_ACK" && e["received_at"].as_f64().unwrap_or(0.0) >= started && e["data"]["command_id"] == command)
+        .filter_map(|e| e["data"]["result"].as_str())
+        .map(|name| name.trim_start_matches("MAV_RESULT_"))
+        .collect();
+    names.iter().find(|name| **name != "IN_PROGRESS").or(names.first()).map(|name| name.to_string())
+}
+
+/// Sends one command and waits up to 2 s for the vehicle's answer. `ack` is null when none came.
+fn command_run(latest: &Mutex<Sample>, tx: &Sender<Cmd>, body: serde_json::Value) -> serde_json::Value {
+    let failed = |error: &str| serde_json::json!({ "ok": false, "error": error });
+    let cmd = serde_json::from_value::<Cmd>(body);
+    let id = match &cmd {
+        Ok(Cmd::CommandLong { command, param1, .. } | Cmd::CommandInt { command, param1, .. }) if sendable(*command, *param1).is_some() => *command,
+        Ok(Cmd::CommandLong { .. } | Cmd::CommandInt { .. }) => return failed("ArduLoops cannot send this command"),
+        _ => return failed("Bad request"),
+    };
+    let started = now();
+    if !latest.lock().is_ok_and(|s| s.ok && started - s.heartbeat_at <= 3.0) {
+        return failed("No vehicle is on the link");
+    }
+    if !cmd.is_ok_and(|cmd| tx.send(cmd).is_ok()) {
+        return failed("No link");
+    }
+    let mut ack = None;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        ack = latest.lock().ok().and_then(|s| ack_name(&s, id, started));
+        if ack.as_deref().is_some_and(|name| name != "IN_PROGRESS") {
+            break;
+        }
+    }
+    match ack.as_deref() {
+        Some("ACCEPTED" | "IN_PROGRESS") | None => serde_json::json!({ "ok": true, "ack": ack }),
+        Some(name) => serde_json::json!({ "ok": false, "ack": name, "error": format!("The vehicle refused the command: {name}") }),
+    }
 }
 
 /// Warnings and errors among the status texts, newest first, as one line. A message over 50 characters comes in pieces, so a full
@@ -2516,6 +2580,15 @@ mod diagnostics_tests {
         assert!(guided_ask(&serde_json::json!({"action": "mission_from", "seq": 0}), &s, 10.0).is_err());
         s.frame = "plane".into();
         assert_eq!(guided_ask(&up, &s, 10.0), Err("Only a copter takes off this way."));
+        s.frame = "rover".into();
+        s.flying = None;
+        s.armed = false;
+        let drive = serde_json::json!({"action": "goto", "lat": 50.0, "lon": 30.0});
+        assert_eq!(guided_ask(&up, &s, 10.0), Err("Only a copter takes off this way."));
+        assert_eq!(guided_ask(&drive, &s, 10.0), Err("Arm the vehicle first."));
+        s.armed = true;
+        assert_eq!(guided_ask(&drive, &s, 10.0), Ok(GuidedOrder::Goto { lat: 50.0, lon: 30.0, alt: 0.0 }));
+        assert_eq!(guided_ask(&speed, &s, 10.0), Ok(GuidedOrder::Speed { ms: 7.0, air: false }));
     }
 
     #[test]
@@ -2545,6 +2618,41 @@ mod diagnostics_tests {
         s.events.insert(0, ack(8.0, "MAV_RESULT_ACCEPTED"));
         assert_eq!(ack_since(&s, "MAV_CMD_DO_REPOSITION", 6.0), Some(true));
         assert_eq!(ack_since(&s, "MAV_CMD_NAV_TAKEOFF", 6.0), None);
+    }
+
+    #[test]
+    fn a_command_brings_back_what_the_vehicle_answered() {
+        let ack = |at: f64, result: &str| {
+            serde_json::json!({"message": "COMMAND_ACK", "received_at": at, "data": {"command_id": 192, "result": result}})
+        };
+        let mut s = Sample::empty();
+        s.events = vec![ack(5.0, "MAV_RESULT_ACCEPTED")];
+        assert_eq!(ack_name(&s, 192, 6.0), None, "an answer from before");
+        s.events.insert(0, ack(7.0, "MAV_RESULT_IN_PROGRESS"));
+        assert_eq!(ack_name(&s, 192, 6.0).as_deref(), Some("IN_PROGRESS"));
+        s.events.insert(0, ack(8.0, "MAV_RESULT_UNSUPPORTED"));
+        s.events.insert(0, ack(9.0, "MAV_RESULT_IN_PROGRESS"));
+        assert_eq!(ack_name(&s, 192, 6.0).as_deref(), Some("UNSUPPORTED"));
+        assert_eq!(ack_name(&s, 178, 6.0), None);
+
+        // The vehicle refuses a place sent as COMMAND_LONG, and the caller is told so.
+        s.events.clear();
+        (s.ok, s.heartbeat_at) = (true, now());
+        let latest = std::sync::Arc::new(Mutex::new(s));
+        let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+        let vehicle = latest.clone();
+        std::thread::spawn(move || {
+            while let Ok(cmd) = rx.recv() {
+                let result = if matches!(cmd, Cmd::CommandInt { .. }) { "MAV_RESULT_ACCEPTED" } else { "MAV_RESULT_UNSUPPORTED" };
+                vehicle.lock().unwrap().events.insert(0, ack(now(), result));
+            }
+        });
+        let long = command_run(&latest, &tx, serde_json::json!({"op": "command_long", "command": 192, "param5": 50.0, "param6": 30.0}));
+        assert_eq!((&long["ok"], &long["ack"]), (&serde_json::json!(false), &serde_json::json!("UNSUPPORTED")), "{long}");
+        latest.lock().unwrap().events.clear();
+        let int = command_run(&latest, &tx, serde_json::json!({"op": "command_int", "command": 192, "frame": 3, "lat": 50.0, "lon": 30.0}));
+        assert_eq!((&int["ok"], &int["ack"]), (&serde_json::json!(true), &serde_json::json!("ACCEPTED")), "{int}");
+        assert_eq!(command_run(&latest, &tx, serde_json::json!({"op": "arm", "on": true}))["ok"], false, "only a command");
     }
 
     #[test]

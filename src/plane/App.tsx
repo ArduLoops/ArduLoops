@@ -6,7 +6,7 @@ import { ControllerView } from "../components/ControllerView";
 import { PLANE_WORKSPACES, useWorkspace, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { MissionView } from "../components/MissionView";
 import { StudioWindowsHost } from "../components/StudioWindows";
-import { planeAxis, planePick, setStudioFocus, useStudioFocus } from "../lib/studioFocus";
+import { planeAxis, planeAxisOf, planePick, setStudioFocus, useStudioFocus } from "../lib/studioFocus";
 
 const ScriptsLibrary = lazy(() => import("../components/ScriptsLibrary").then((mod) => ({ default: mod.ScriptsLibrary })));
 import { Scope } from "../components/Scope";
@@ -40,7 +40,7 @@ function PlaneWorkspaces({
   const setShowAll = (on: boolean) => setStudioFocus({ showAll: on });
   const [workspace, setWorkspace] = useWorkspace(PLANE_WORKSPACES);
   const col1Default = useMemo(() => preferredLayoutWidth(LAYERS), []);
-  const loopAxis = axis === "d" ? "roll" : axis;
+  const loopAxis = planeAxisOf(axis);
 
   function onAxis(next: Axis) {
     planeAxis(next);

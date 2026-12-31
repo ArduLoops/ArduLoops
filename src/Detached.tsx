@@ -12,6 +12,7 @@ import { seedLastBoardDoc, setBoardWindow, type BoardDocReply, type BoardTab } f
 import { closeSelf, followMainWindow, onWindowMsg, postWindowMsg, readPayload, type Detached } from "./lib/detach";
 import { startStream } from "./mav/store";
 import { useStorePicked, VehicleView } from "./mav/view";
+import { vehicleOf } from "./lib/vehicle";
 
 type BoardPayload = { tab?: BoardTab; path?: string; heading?: string; doc?: BoardDocReply | null };
 type AssistantPayload = { chatId?: string };
@@ -21,7 +22,7 @@ type DocPayload = { id?: string; title: string; format: string; url: string };
 export function DetachedRoot({ initial }: { initial: Detached }) {
   const t = useT();
   const [cur, setCur] = useState(initial);
-  const vehicle = useStorePicked((s) => (s.frame === "plane" ? "plane" : "copter"));
+  const vehicle = useStorePicked((s) => vehicleOf(s.frame));
   const close = () => void closeSelf();
 
   useEffect(() => {

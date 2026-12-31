@@ -156,7 +156,8 @@ function scheduleBridgeRestart(reason) {
 function shouldReload(filename) {
   if (!filename) return false;
   const n = filename.replaceAll("\\", "/");
-  if (n.includes("/target/") || n.startsWith("target/") || n.includes("/gen/")) return false;
+  // Any build folder (target, target-catalog, ...): reading a file there is reported as a change too.
+  if (/(^|\/)(target[^/]*|gen)\//.test(n)) return false;
   if (n.includes("/migrations/") && n.endsWith(".sql")) return true;
   // The WASM SITL page is compiled into the bridge with include_str!.
   if (/(^|\/)sitl_wasm\/[^/]+\.(html|js)$/.test(n)) return true;

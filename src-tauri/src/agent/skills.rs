@@ -67,7 +67,7 @@ fn add_skill(c: &Connection, chat: &str, loaded: &mut Vec<String>, name: &str) -
 }
 
 /// Skills that what the user is looking at already calls for: the screen sent with the message, a log in this chat,
-/// and a simulator link.
+/// a simulator link, and a rover on the link.
 fn preload_skills(body: &Value, sample: &Sample, log_id: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
     if !log_id.is_empty() {
@@ -82,6 +82,9 @@ fn preload_skills(body: &Value, sample: &Sample, log_id: &str) -> Vec<&'static s
     if sample.is_simulator() {
         out.push("sitl");
         out.push("flight");
+    }
+    if sample.ok && sample.frame == "rover" {
+        out.push("rover");
     }
     out
 }
@@ -231,6 +234,12 @@ mod skill_tests {
         assert_eq!(preload_skills(&json!({ "view": { "view": "mission" } }), &sample, ""), vec!["mission"]);
         assert_eq!(preload_skills(&json!({ "view": { "view": "lua" } }), &sample, ""), vec!["scripts"]);
         assert_eq!(preload_skills(&json!({ "view": { "step": "compass" } }), &sample, ""), vec!["setup"]);
+        sample.frame = "rover".into();
+        assert!(preload_skills(&json!({}), &sample, "").is_empty(), "no link");
+        sample.ok = true;
+        assert_eq!(preload_skills(&json!({}), &sample, ""), vec!["rover"]);
+        sample.frame = "copter".into();
+        assert!(preload_skills(&json!({}), &sample, "").is_empty());
         sample.sitl_running = true;
         if sample.is_simulator() {
             assert!(preload_skills(&json!({}), &sample, "").contains(&"sitl"));

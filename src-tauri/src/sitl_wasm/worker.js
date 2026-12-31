@@ -6,6 +6,8 @@ const SERIALS = [0, 1, 2];
 const POLL_MS = 5;
 const EEPROM_FRAME = 0xff;
 const EEPROM_MS = 1000;
+// The firmware reboots by abort(): WebAssembly has no exec. An abort this soon after the start is a failure, not a reboot.
+const REBOOT_AFTER_MS = 2000;
 
 const params = new URL(self.location.href).searchParams;
 const binary = params.get('binary');
@@ -37,7 +39,7 @@ async function main() {
     fail('this WebView gives no SharedArrayBuffer (cross-origin isolation is off)');
     return;
   }
-  if (!/^ardu(copter|plane)$/.test(binary ?? '')) {
+  if (!/^ardu(copter|plane|rover)$/.test(binary ?? '')) {
     fail('unknown firmware ' + binary);
     return;
   }
@@ -45,11 +47,35 @@ async function main() {
     .then((r) => (r.ok ? r.arrayBuffer() : null))
     .catch(() => null);
   let eepromPath = 'eeprom.bin';
+  let sitl = null;
+  let ended = false;
+  const startedAt = Date.now();
+  const timers = [];
+  let lastEeprom = saved ? new Uint8Array(saved) : null;
+  // This build takes no onAbort: the line it prints is the sign.
+  function aborted() {
+    if (ended) return;
+    ended = true;
+    timers.forEach(clearInterval);
+    if (!sitl || Date.now() - startedAt < REBOOT_AFTER_MS) {
+      fail('the firmware stopped');
+      return;
+    }
+    // The parameters first, so that the next start reads what this one saved. The page starts the firmware again
+    // once the app has closed this connection, which it does after it stored them.
+    sendEeprom();
+    ws.onclose = () => self.postMessage({ reboot: true });
+    ws.send('reboot');
+    ws.close();
+  }
   const { default: createModule } = await import(`./${binary}.js`);
-  const sitl = await createModule({
+  sitl = await createModule({
     arguments: [...args, '--serial0', 'wasm', '--serial1', 'wasm', '--serial2', 'wasm'],
     print: (line) => console.log(line),
-    printErr: (line) => console.warn(line),
+    printErr: (line) => {
+      console.warn(line);
+      if (line.startsWith('Aborted(')) aborted();
+    },
     // SITL opens eeprom.bin in its working directory. Put the saved one there before main() runs.
     preRun: [
       (module) => {
@@ -81,7 +107,7 @@ async function main() {
   };
 
   self.postMessage('ArduPilot SITL running: ' + binary);
-  setInterval(() => {
+  timers.push(setInterval(() => {
     if (ws.readyState !== WebSocket.OPEN) return;
     for (const serial of SERIALS) {
       const length = read(serial, readBuffer, BUFFER_SIZE - 1);
@@ -92,10 +118,10 @@ async function main() {
         ws.send(frame);
       }
     }
-  }, POLL_MS);
+  }, POLL_MS));
+  timers.push(setInterval(sendEeprom, EEPROM_MS));
 
-  let lastEeprom = saved ? new Uint8Array(saved) : null;
-  setInterval(() => {
+  function sendEeprom() {
     if (ws.readyState !== WebSocket.OPEN) return;
     let now;
     try {
@@ -109,7 +135,7 @@ async function main() {
     frame[0] = EEPROM_FRAME;
     frame.set(now, 1);
     ws.send(frame);
-  }, EEPROM_MS);
+  }
 }
 
 main().catch((err) => fail(String(err?.message ?? err)));

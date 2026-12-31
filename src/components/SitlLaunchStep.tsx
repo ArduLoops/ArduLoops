@@ -2,8 +2,9 @@ import "./SitlLaunchStep.css";
 import { useState } from "react";
 import { useT } from "../i18n/i18n";
 import type { SitlLaunchFile, SitlLaunchInfo } from "../lib/sitlLaunch";
-import { PLANE_OPTIONS, sitlModel } from "../lib/sitlModels";
+import { PLANE_OPTIONS, sitlLabel, sitlModel } from "../lib/sitlModels";
 import { CodeView, type CodeLang } from "./CodeView";
+import { VEHICLE_NAME } from "../lib/vehicle";
 
 /** The settings of a run in the shape `sitl_start` takes, the model file as an object. */
 function settingsOf(info: SitlLaunchInfo): Record<string, unknown> {
@@ -106,13 +107,13 @@ export function SitlLaunchStep({ info, running }: { info: SitlLaunchInfo | null;
   const t = useT();
   if (!info) return <div className="frs-note info">{t("No simulation has been started from this app yet.")}</div>;
   const model = sitlModel(info.vehicle, info.model);
-  const modelName = model ? (info.vehicle === "plane" ? t(model.label) : model.label) : info.model;
+  const modelName = model ? sitlLabel(model, t) : info.model;
   const opts = info.options.map((o) => t(PLANE_OPTIONS.find((p) => p.suffix === o)?.label ?? o));
   const settings = JSON.stringify(settingsOf(info), null, 2);
   const shellLang: CodeLang = info.command.startsWith("Set-Location") ? "powershell" : "shell";
   const stamp = new Date(info.started_ms);
   const rows: [string, string][] = [
-    [t("Vehicle"), info.vehicle === "plane" ? t("Plane") : t("Copter")],
+    [t("Vehicle"), t(VEHICLE_NAME[info.vehicle])],
     [t("Physics"), `${modelName} · -M${info.model_arg}`],
     ...(opts.length ? ([[t("Options"), opts.join(", ")]] as [string, string][]) : []),
     [t("Build"), info.engine === "wasm" ? "WebAssembly" : t("native")],

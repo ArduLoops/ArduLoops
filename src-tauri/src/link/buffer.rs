@@ -274,7 +274,13 @@ impl LiveBuf {
             "lines": lines,
             "absent": absent,
             "missing": missing,
-            "note": "unit is the MAVLink definition's unit; a line without one has no unit there. constant means every sample in the window was latest. absent is a known live field with no sample in the window. missing is not a live field. points are not every sample.",
+            "note": crate::outline::note!(
+                "`unit`: the MAVLink definition's unit; a line without one has no unit there.",
+                "`constant`: true means every sample in the window was latest.",
+                "`points`: not every sample.",
+                "`absent`: a known live field with no sample in the window.",
+                "`missing`: this is not a live field.",
+            ),
         })
     }
 
@@ -331,7 +337,9 @@ impl LiveBuf {
         serde_json::json!({
             "ok": true,
             "fields": fields,
-            "note": "The key is the message; each entry is a field, then its MAVLink unit when it has one. `rpm0..3` stands for the fields rpm0, rpm1, rpm2 and rpm3. The id for live_buffer and show_live is MESSAGE.field, such as ESC_TELEMETRY_1_TO_4.rpm2. A field that has not arrived is not listed.",
+            "note": crate::outline::note!(
+                "The key is the message; each entry is a field, then its MAVLink unit when it has one. `rpm0..3` stands for the fields rpm0, rpm1, rpm2 and rpm3. The id for live_buffer and show_live is MESSAGE.field, such as ESC_TELEMETRY_1_TO_4.rpm2. A field that has not arrived is not listed.",
+            ),
         })
     }
 }

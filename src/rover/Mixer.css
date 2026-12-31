@@ -1,0 +1,10 @@
+@layer components {
+  .rmx-art { width: 150px; flex: none; }
+  .mm.compact .rmx-art { width: 110px; }
+  .rmx-sail { width: 190px; flex: none; }
+  .mm.compact .rmx-sail { width: 130px; }
+  .rmx-bad { color: var(--hot); }
+  .rmx-warn { color: var(--amber); }
+  .mm-track.rmx-track { display: block; height: 10px; }
+  .rmx-track.mm-yaw i { background: var(--mm-yaw); }
+}

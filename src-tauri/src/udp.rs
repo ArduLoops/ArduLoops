@@ -17,6 +17,12 @@ use mavlink::{write_versioned_msg, MavConnection, MavHeader, MavlinkReader, Mavl
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 const MTU: usize = 1500;
 
+/// A timed read that found nothing: the link is still good. Windows ends some of them with ERROR_IO_PENDING (997,
+/// "Overlapped I/O operation is in progress"), which has no `ErrorKind` of its own.
+pub(crate) fn no_data_yet(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) || (cfg!(windows) && err.raw_os_error() == Some(997))
+}
+
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
         Some(&s[prefix.len()..])
@@ -299,8 +305,7 @@ impl MavConnection<MavMessage> for UdpMav {
                     return Ok(first);
                 }
                 Err(err)
-                    if err.kind() == io::ErrorKind::TimedOut
-                        || err.kind() == io::ErrorKind::WouldBlock =>
+                    if no_data_yet(&err) =>
                 {
                     return Err(err.into());
                 }
@@ -371,6 +376,13 @@ impl MavConnection<MavMessage> for UdpMav {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_read_without_data_is_not_a_lost_link() {
+        assert!(no_data_yet(&io::ErrorKind::TimedOut.into()) && no_data_yet(&io::ErrorKind::WouldBlock.into()));
+        assert_eq!(no_data_yet(&io::Error::from_raw_os_error(997)), cfg!(windows));
+        assert!(!no_data_yet(&io::ErrorKind::ConnectionReset.into()) && !no_data_yet(&io::ErrorKind::UnexpectedEof.into()));
+    }
+
     use super::*;
     use mavlink::dialects::ardupilotmega::{
         MavAutopilot, MavModeFlag, MavState, MavType, HEARTBEAT_DATA, REQUEST_DATA_STREAM_DATA,

@@ -18,6 +18,9 @@ pub struct Field {
     pub max: Option<f64>,
     #[serde(default)]
     pub note: Option<String>,
+    /// The vehicle type that makes nothing of it.
+    #[serde(default)]
+    pub not: Option<String>,
     /// The value is an item number of the same mission (DO_JUMP's target).
     #[serde(default)]
     pub item: bool,
@@ -33,6 +36,9 @@ pub struct Command {
     /// The one vehicle type that runs it, when not every type does.
     #[serde(default, rename = "for")]
     pub only: Option<String>,
+    /// The vehicle type that skips it ("Skipping invalid cmd").
+    #[serde(default)]
+    pub not: Option<String>,
     #[serde(default)]
     pub p: Vec<Field>,
     #[serde(default)]
@@ -40,6 +46,11 @@ pub struct Command {
 }
 
 impl Command {
+    /// Whether this vehicle type runs it.
+    pub fn runs_on(&self, vehicle: &str) -> bool {
+        self.only.as_deref().is_none_or(|only| only == vehicle) && self.not.as_deref() != Some(vehicle)
+    }
+
     /// A navigation command (AP_Mission::is_nav_cmd): the mission waits for it to finish.
     pub fn nav(&self) -> bool {
         self.id <= 95 || matches!(self.id, 213 | 42702 | 42703)
@@ -90,8 +101,10 @@ pub fn field_text(field: &Field) -> String {
         (None, _, Some(hi)) => s.push_str(&format!(", up to {hi}")),
         (None, _, None) => {}
     }
-    if let Some(note) = &field.note {
-        s.push_str(&format!(" ({note})"));
+    let unused = (field.not.as_deref() == Some("rover")).then_some("not Rover");
+    let notes: Vec<&str> = field.note.as_deref().into_iter().chain(unused).collect();
+    if !notes.is_empty() {
+        s.push_str(&format!(" ({})", notes.join("; ")));
     }
     s
 }
@@ -117,6 +130,10 @@ mod tests {
     #[test]
     fn the_table_parses_and_every_id_and_kind_is_unique() {
         assert!(COMMANDS.len() >= 60);
+        let rover = |kind: &str| by_kind(kind).unwrap().runs_on("rover");
+        assert!(rover("waypoint") && rover("loiter_time") && rover("set_reverse") && rover("set_yaw_speed"));
+        assert!(!rover("takeoff") && !rover("land") && !rover("spline") && !rover("yaw"));
+        assert!(by_kind("takeoff").unwrap().runs_on("copter") && !by_kind("set_reverse").unwrap().runs_on("copter"));
         for (i, a) in COMMANDS.iter().enumerate() {
             for b in COMMANDS.iter().skip(i + 1) {
                 assert_ne!(a.id, b.id, "{}", a.kind);

@@ -4,7 +4,7 @@
 
 /// Bump with every change to what a log tool returns for the same log: a field, a value, a rule, or the `note`.
 /// Without it a stored log keeps answering from the cache, and the change reaches no log already imported.
-const FINDINGS_VERSION: u64 = 17;
+const FINDINGS_VERSION: u64 = 26;
 
 /// Bump with every change to what a row carries. The row is made again from the cached results; no tool runs.
 const ROW_VERSION: u64 = 2;
@@ -86,7 +86,7 @@ fn run_tools(bytes: &[u8]) -> Vec<ToolRun> {
         return runs;
     };
     let mut sid_runs = Vec::new();
-    for axis in ["roll", "pitch", "yaw"] {
+    for (axis, _) in pid_axes(&scan) {
         let result = pid_review_scan(&scan, Some(axis));
         if sid_runs.is_empty() {
             sid_runs = result["system_id_runs"].as_array().cloned().unwrap_or_default();
@@ -208,11 +208,11 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
                 "yaw_twist_pct": b["yaw_twist_pct"],
             }))]
         }
-        // MAGFit has one rule of its own: the logged COMPASS_ORIENT against the best-fit rotation.
+        // MAGFit has two rules: the logged COMPASS_ORIENT against the best-fit rotation, and a field that follows the motors.
         "log_magfit" => {
             let o = &res["orientation"];
             if o["matches"].as_bool() != Some(false) {
-                return Vec::new();
+                return motor_field_finding(run).into_iter().collect();
             }
             let text = say("magfit.orientation", json!({
                 "logged": o["logged"].as_str().unwrap_or("?"), "best": o["best_fit"].as_str().unwrap_or("?"), "ratio": num_text(&o["cost_ratio"]),
@@ -227,23 +227,64 @@ fn findings_of(run: &ToolRun) -> Vec<Value> {
     }
 }
 
+/// The compass field follows the motors: with their current or throttle in the fit, offsets leave far less than without,
+/// and far less than the calibration in use leaves. Read on the offsets, which have no iron matrix to hide it in.
+fn motor_field_finding(run: &ToolRun) -> Option<Value> {
+    const LEFT_SHARE: f64 = 0.7;
+    const LEAST_GAIN_MGAUSS: f64 = 20.0;
+    let res = &run.result;
+    let offsets = |motor: &str| {
+        res["fits"].as_array()?.iter().find(|fit| fit["fit_type"] == "offsets" && fit["motor_comp"] == motor)?["error_mgauss"].as_f64()
+    };
+    let (current, throttle) = (offsets("current"), offsets("throttle"));
+    // The two go together in flight. The current is the closer measure of what makes the field, so it wins a draw.
+    let (motor, with) = match (current, throttle) {
+        (Some(amps), Some(out)) if out < amps * 0.95 => ("throttle", out),
+        (Some(amps), _) => ("current", amps),
+        (None, Some(out)) => ("throttle", out),
+        (None, None) => return None,
+    };
+    let without = offsets("none")?;
+    let in_use = res["orig_error_mgauss"].as_f64()?;
+    let least = without.min(in_use);
+    if with > least * LEFT_SHARE || least - with < LEAST_GAIN_MGAUSS {
+        return None;
+    }
+    let key = if motor == "current" { "magfit.motor_current" } else { "magfit.motor_throttle" };
+    let text = say(key, json!({ "n": num_text(&res["compass"]), "with": num_text(&json!(with)), "without": num_text(&json!(without)) }));
+    Some(finding(run, "warning", "magfit_motor_field", vec![text], json!({
+        "motor_comp": motor,
+        "offsets_error_mgauss": without,
+        "offsets_error_with_motor_mgauss": with,
+        "orig_error_mgauss": in_use,
+    })))
+}
+
 /// The review that tells how a loop answered: a System ID run comes after the review of the whole flight, so a run
 /// that measured the loop wins. None when none of them measured it.
 fn pid_measured<'a>(reviews: &[&'a Value]) -> Option<&'a Value> {
     reviews.iter().rev().find(|review| review["pace"].is_string()).copied()
 }
 
+/// The loops a log may hold: three of an aircraft, two of a rover.
+const LOOP_NAMES: [&str; 5] = ["roll", "pitch", "yaw", "steering", "speed"];
+
 /// One finding per axis at most, from all the reviews of that axis: the response that was measured, when it is not
-/// sound, and a steady oscillation. A response that was not established is not a finding: it says nothing of the tune.
+/// sound, a feed-forward of a rover's loop that is far off, a rover that turns against its steering, and a steady
+/// oscillation. A response that was not
+/// established is not a finding: it says nothing of the tune.
 fn pid_findings(runs: &[ToolRun]) -> Vec<Value> {
-    ["roll", "pitch", "yaw"].iter().filter_map(|axis| {
+    LOOP_NAMES.iter().filter_map(|axis| {
         let of_axis: Vec<&ToolRun> = runs.iter()
             .filter(|run| run.tool == "log_pid_review" && run.axis.as_deref() == Some(*axis) && run.result["ok"] == true)
             .collect();
         let reviews: Vec<&Value> = of_axis.iter().map(|run| &run.result).collect();
         let measured = pid_measured(&reviews).filter(|review| review["pace"] != "sound");
         let wave = reviews.iter().find(|review| review["key_intervals"]["oscillation_event"].is_object()).copied();
-        let shown = measured.or(wave)?;
+        let off = reviews.iter().find(|review| review["feed_forward"]["far"] == true || review["feed_forward"]["against"] == true).copied();
+        let against = off.is_some_and(|review| review["feed_forward"]["against"] == true);
+        let limit = reviews.iter().find(|review| review["feed_forward"]["at_limit"].is_object()).copied();
+        let shown = measured.or(off).or(wave).or(limit)?;
         let run = of_axis.iter().find(|run| std::ptr::eq(&run.result, shown))?;
         // The sentences of both, when the response and the oscillation come from different reviews.
         let mut of_both = shown.clone();
@@ -253,14 +294,24 @@ fn pid_findings(runs: &[ToolRun]) -> Vec<Value> {
         if let Some(wave) = wave {
             of_both["key_intervals"] = wave["key_intervals"].clone();
         }
+        if let Some(off) = off {
+            of_both["feed_forward"] = off["feed_forward"].clone();
+        }
         let m = &shown["metrics"];
-        let slow = measured.is_some_and(|review| review["pace"] == "slow") && wave.is_none();
-        Some(finding(run, if slow { "info" } else { "warning" }, if measured.is_some() { "pid_response" } else { "pid_oscillation" }, pid_says(&of_both), json!({
+        // A loop whose I term made up for the feed-forward still reached what was asked.
+        let reached = off.is_some_and(|review| {
+            let ff = &review["feed_forward"];
+            ff["actual_mean"].as_f64().zip(ff["target_mean"].as_f64()).is_some_and(|(act, tar)| (act - tar).abs() <= 0.1 * tar.abs())
+        });
+        let only_limit = measured.or(off).or(wave).is_none();
+        let mild = only_limit || wave.is_none() && !against && if measured.is_some() { measured.is_some_and(|review| review["pace"] == "slow") } else { reached };
+        Some(finding(run, if mild { "info" } else { "warning" }, if against { "steering_against" } else if measured.is_some() { "pid_response" } else if off.is_some() { "pid_feed_forward" } else if only_limit { "drive_limit" } else { "pid_oscillation" }, pid_says(&of_both), json!({
             "axis": axis,
             "pace": of_both["pace"],
             "overshoot_pct": m["overshoot_pct"],
             "phase_margin_deg": m["phase_margin_deg"],
             "gain_margin_db": m["gain_margin_db"],
+            "feed_forward": off.map(|review| &review["feed_forward"]),
             "oscillation_hz": wave.map(|review| &review["key_intervals"]["oscillation_event"]["frequency_hz"]),
             "changes": proposed_changes(shown),
             "predicted": shown["predicted"],
@@ -298,20 +349,32 @@ fn findings_document(bytes: &[u8]) -> Value {
 /// `zone` is that of the flight score, by the damping of a loop that overshoots so. `gains` is how the loop's gains
 /// are named: the answer holds until one of them changes. An axis with no measured answer says `why` instead.
 fn responses(calls: &Value, results: &Value) -> Vec<Value> {
-    PID_AXES.iter().filter_map(|row| {
-        let axis = row.0;
+    LOOP_NAMES.iter().filter_map(|axis| {
+        let axis = *axis;
+        let row = PID_AXES.iter().find(|row| row.0 == axis);
         let reviews: Vec<&Value> = calls.as_array().into_iter().flatten()
             .filter(|call| call["tool"] == "log_pid_review" && call["args"]["axis"] == axis)
             .filter_map(|call| results.get(tool_key("log_pid_review", Some(axis), call["args"]["start_us"].as_u64(), call["args"]["end_us"].as_u64())))
             .filter(|review| review["ok"] == true)
             .collect();
         let review = pid_measured(&reviews).or(reviews.first().copied())?;
-        let gains = match review["controller"].as_str() {
-            Some("fixed wing") => row.7.to_string(),
-            Some("quadplane VTOL") => format!("Q_A_RAT_{}_", row.3),
-            _ => format!("ATC_RAT_{}_", row.3),
+        let gains = match (row, review["controller"].as_str()) {
+            (None, _) => if axis == "speed" { "ATC_SPEED_" } else { "ATC_STR_RAT_" }.to_string(),
+            // The gains the review read: ArduPlane up to 4.0 has other names.
+            (Some(row), Some("fixed wing")) => review["current_params"].as_object().into_iter().flatten()
+                .find_map(|(name, _)| WING_GAINS_OLD.iter().find(|old| name.starts_with(**old)).map(|old| old.to_string()))
+                .unwrap_or_else(|| row.7.to_string()),
+            (Some(row), Some("quadplane VTOL")) => format!("Q_A_RAT_{}_", row.3),
+            (Some(row), _) => format!("ATC_RAT_{}_", row.3),
         };
         if review["pace"].is_null() {
+            // A rover's loop with a wrong feed-forward has no step response, and its turns still say how far it gets.
+            let ff = &review["feed_forward"];
+            let reach = ff["actual_mean"].as_f64().zip(ff["target_mean"].as_f64()).filter(|(_, tar)| *tar > 0.0).map(|(act, tar)| act / tar);
+            if let Some(reach) = reach.filter(|reach| ff["far"] == true && (reach - 1.0).abs() > 0.1) {
+                let zone = if (reach - 1.0).abs() > 0.2 { "bad" } else { "fair" };
+                return Some(json!({ "axis": axis, "gains": gains, "pace": "short", "zone": zone, "reach_pct": (reach * 100.0).round() }));
+            }
             return Some(json!({ "axis": axis, "gains": gains, "pace": null, "why": review["unmeasured"] }));
         }
         let m = &review["metrics"];
@@ -531,10 +594,10 @@ fn result_digest(tool: &str, res: &Value) -> Value {
     }
     let keys: &[&str] = match tool {
         "log_audit" => &["health", "vibrations", "power", "navigation", "motors", "flight", "modes", "verdict"],
-        "log_filter_review" => &["sample_rate_hz", "primary_peak_hz", "tracked_notch_hz", "motor_hz", "motor_spread_hz", "estimated_hover_throttle", "harmonics", "current_params", "proposed_params", "simulation", "measured_post_filter", "needs_update"],
+        "log_filter_review" => &["sample_rate_hz", "primary_peak_hz", "tracked_notch_hz", "motor_hz", "motor_spread_hz", "estimated_hover_throttle", "driving_throttle", "harmonics", "current_params", "proposed_params", "simulation", "measured_post_filter", "needs_update"],
         "log_motor_balance" => &["hover_interval", "motors_count", "overall_avg_pwm", "motors", "balance", "issues"],
-        "log_magfit" => &["compass", "fit_type", "samples", "coverage_pct", "orig_error_mgauss", "fit_error_mgauss", "reduction_pct", "orientation", "params", "within_limits", "outside_limits", "coordinates", "analyzed_interval"],
-        "log_pid_review" => &["axis", "controller", "source", "reference", "sample_hz", "logging", "system_id_runs", "windows", "windows_total", "not_measured", "measured_to_hz", "step_response_unavailable", "metrics", "margins_unavailable", "pace", "unmeasured", "current_params", "proposed_params", "predicted", "diagnosis", "key_intervals"],
+        "log_magfit" => &["compass", "fit_type", "motor_comp", "samples", "coverage_pct", "orig_error_mgauss", "fit_error_mgauss", "reduction_pct", "orientation", "params", "within_limits", "outside_limits", "fits", "coordinates", "analyzed_interval"],
+        "log_pid_review" => &["axis", "controller", "source", "reference", "sample_hz", "idle_s", "logging", "system_id_runs", "windows", "windows_total", "not_measured", "measured_to_hz", "step_response_unavailable", "metrics", "margins_unavailable", "pace", "unmeasured", "feed_forward", "current_params", "proposed_params", "predicted", "diagnosis", "key_intervals"],
         _ => &[],
     };
     let mut out = serde_json::Map::new();
@@ -577,8 +640,20 @@ pub fn findings_context(id: &str) -> Option<String> {
     for finding in body["findings"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
         finding.remove("say");
     }
+    // A tool's note goes with its first call.
+    let mut notes = std::mem::take(&mut body["notes"]);
+    if let Some(body) = body.as_object_mut() {
+        body.remove("notes");
+    }
+    for call in body["calls"].as_array_mut().into_iter().flatten() {
+        let tool = call["tool"].as_str().unwrap_or("").to_string();
+        if let Some(note) = notes.as_object_mut().and_then(|notes| notes.remove(&tool)) {
+            call["note"] = note;
+        }
+    }
     Some(format!(
-        "ArduLoops ran the local log tools on this file when it was stored. calls lists each call with its arguments and the numbers it returned; the chart and curve samples are left out. Calls without start_us and end_us cover the whole file and do not isolate a single phase or brief event such as takeoff or landing; inspect that interval with log_inspect and log_query or log_compute when the question is about a specific moment. The same call with the same arguments returns the full cached result. A call with skipped true was not made, and error says why. log_magfit ran with its defaults: compass 1, fit_type iron, motor_comp none. findings lists the rules those results fired, in the tools' own words and numbers; an empty list means none fired. current_params in a result are the logged settings that tool read. proposed_params is what that tool proposes from a measurement: a value equal to current_params is one the measurement supports, and an empty proposed_params means that the tool has no proposal; that result says why. notes has each tool's own reading of its fields.\n{body}"
+        "ArduLoops ran the local log tools on this file when it was stored. calls lists each call with its arguments and the numbers it returned; the chart and curve samples are left out. Calls without start_us and end_us cover the whole file and do not isolate a single phase or brief event such as takeoff or landing; inspect that interval with log_inspect and log_query or log_compute when the question is about a specific moment. The same call with the same arguments returns the full cached result. A call with skipped true was not made, and error says why. log_magfit ran with its defaults: compass 1, fit_type iron, motor_comp none. findings lists the rules those results fired, in the tools' own words and numbers; an empty list means none fired. current_params in a result are the logged settings that tool read. proposed_params is what that tool proposes from a measurement: a value equal to current_params is one the measurement supports, and an empty proposed_params means that the tool has no proposal; that result says why. The note lines under the first call of a tool are that tool's own reading of its fields.\n{}",
+        crate::outline::outline(&body, &mut Default::default())
     ))
 }
 

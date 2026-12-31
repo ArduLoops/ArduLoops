@@ -1,4 +1,4 @@
-// The physics a copter or plane SITL can start, and the JSON model file it can load. The table lives in
+// The physics a copter, plane or rover SITL can start, and the JSON model file it can load. The table lives in
 // src/lib/sitlCatalog.json (built by scripts/gen-sitl-catalog.mjs from the ArduPilot tree), which the SITL rail reads
 // too, so the bridge, the assistant's tools and the screen agree.
 
@@ -15,7 +15,7 @@ pub struct Model {
     /// The `-M` model ArduPilot reads.
     pub model: String,
     pub label: String,
-    /// The vehicle base this physics starts from in sim_vehicle.py (`copter`, `plane`), or none when its own file is whole.
+    /// The vehicle base this physics starts from in sim_vehicle.py (`copter`, `plane`, `rover`), or none when its own file is whole.
     #[serde(default)]
     pub base: Option<String>,
     /// Written as `--defaults` after the base: a fresh EEPROM takes them, a stored value stays.
@@ -147,10 +147,19 @@ pub fn launch(vehicle: &str, id: &str, options: &[String], json: Option<&Value>)
 fn defaults_text(m: &Model) -> String {
     let mut out = String::new();
     if let Some(base) = m.base.as_deref().and_then(|b| CATALOG.base.get(b)) {
-        let file = if m.base.as_deref() == Some("plane") { "models/plane.parm" } else { "default_params/copter.parm" };
+        let file = match m.base.as_deref() {
+            Some("plane") => "models/plane.parm",
+            Some("rover") => "default_params/rover.parm",
+            _ => "default_params/copter.parm",
+        };
         out.push_str(&format!("# ArduPilot SITL base, Tools/autotest/{file}\n"));
         for (name, value) in base.iter().filter(|(name, _)| !m.params.contains_key(*name)) {
             out.push_str(&format!("{name} {value}\n"));
+        }
+        if m.vehicle == "rover" {
+            // SITL has no receiver. ArduRover booted with the radio failsafe on takes the radio for lost, and switching
+            // the failsafe off later leaves it so until a reboot: no stick moves the vehicle.
+            out.push_str("# No receiver here\nFS_THR_ENABLE 0\n");
         }
         out.push_str(&format!("# {}\n", m.label));
     }
@@ -327,5 +336,20 @@ mod tests {
         assert!(launch("plane", "plane", &["-wings".to_string()], None).is_err());
         let q = launch("plane", "quadplane", &[], Some(&json!({ "mass": 4.0, "c_lift_a": 6.0 }))).unwrap();
         assert_eq!(q.model_arg, "quadplane:model.json");
+    }
+
+    #[test]
+    fn a_rover_starts_from_its_own_base() {
+        assert_eq!(model("rover", "nope").id, "rover");
+        let l = launch("rover", "rover-skid", &[], None).unwrap();
+        assert_eq!(l.model_arg, "rover-skid");
+        assert!(l.defaults.contains("default_params/rover.parm") && l.defaults.contains("INS_ACCOFFS_X 0.001\n"));
+        // The physics' own value wins over the base's.
+        assert!(l.defaults.contains("CRUISE_SPEED 3\n") && !l.defaults.contains("CRUISE_SPEED 5\n"));
+        assert!(l.defaults.contains("FS_THR_ENABLE 0\n"));
+        assert!(!launch("copter", "x", &[], None).unwrap().defaults.contains("FS_THR_ENABLE 0"));
+        assert_eq!(find("rover", "motorboat").unwrap().params.get("FRAME_CLASS"), Some(&2.0));
+        assert!(launch("rover", "rover", &[], Some(&json!({ "mass": 2.0 }))).unwrap_err().contains("reads no model file"));
+        assert!(launch("rover", "rover", &["catapult".to_string()], None).is_err());
     }
 }

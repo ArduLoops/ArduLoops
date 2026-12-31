@@ -15,7 +15,7 @@ tools: board_catalog, board_migration, firmware_catalog, firmware_build, firmwar
 - `firmware_flash` — writes an image over USB: through the ArduPilot bootloader of a linked, disarmed vehicle, or through DFU for a board that has no ArduPilot bootloader. Its result comes after the upload ends: `written_verified` or `failed`.
 - An id is one a tool returned in this conversation.
 - Parameters are written with `set_param` once the board runs ArduPilot and is linked.
-- The page of the board's maker or seller, with its pinout and revision, is read by the docs skill's `web_fetch`.
+- The page of the board's maker or seller, with its pinout and revision, is read by the docs skill's `web_fetch`; `web_search`, when it is in this conversation, finds what the maker states without the address.
 
 ## Out of reach
 

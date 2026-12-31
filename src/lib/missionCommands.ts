@@ -2,6 +2,7 @@
 // The table is missionCommands.json, which the bridge and the assistant's tools read too.
 
 import data from "./missionCommands.json";
+import type { Vehicle } from "./vehicle";
 
 export type ParamKey = "p1" | "p2" | "p3" | "p4";
 export type XyzKey = "x" | "y" | "z";
@@ -17,8 +18,8 @@ export type CmdField = {
   /** The value is an item number of the same mission (DO_JUMP's target). */
   item?: boolean;
   /** ArduPilot stores it only on this vehicle, or on every vehicle but this one. */
-  only?: "copter" | "plane" | "rover";
-  not?: "copter" | "plane" | "rover";
+  only?: Vehicle;
+  not?: Vehicle;
   /** Only the sign is stored. */
   sign?: boolean;
 };
@@ -31,7 +32,9 @@ export type CmdSpec = {
   /** The item carries a place. */
   loc: boolean;
   /** The one vehicle type that runs it, when not every type does. */
-  for?: "copter" | "plane" | "rover";
+  for?: Vehicle;
+  /** The vehicle type that skips it ("Skipping invalid cmd"). */
+  not?: Vehicle;
   p: CmdField[];
   xyz?: CmdField[];
 };
@@ -54,12 +57,12 @@ export function isNav(c: CmdSpec): boolean {
   return c.id <= 95 || c.id === 213 || c.id === 42702 || c.id === 42703;
 }
 
-export function runsOn(c: CmdSpec, vehicle: "copter" | "plane"): boolean {
-  return !c.for || c.for === vehicle;
+export function runsOn(c: CmdSpec, vehicle: Vehicle): boolean {
+  return (!c.for || c.for === vehicle) && c.not !== vehicle;
 }
 
 /** Whether ArduPilot keeps this field on this vehicle. */
-export function storedOn(f: CmdField, vehicle: "copter" | "plane"): boolean {
+export function storedOn(f: CmdField, vehicle: Vehicle): boolean {
   return (!f.only || f.only === vehicle) && f.not !== vehicle;
 }
 

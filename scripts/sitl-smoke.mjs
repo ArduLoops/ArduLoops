@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Starts the arducopter and arduplane SITL programs of a folder and waits for their MAVLink heartbeats.
+// Starts the arducopter, arduplane and ardurover SITL programs of a folder and waits for their MAVLink heartbeats.
 //
 //   node scripts/sitl-smoke.mjs <folder>
 
@@ -13,10 +13,11 @@ const dir = resolve(process.argv[2] ?? "src-tauri/resources/sitl");
 const LIMIT_S = 60;
 const HEARTBEATS = 3;
 const PORT = 5870;
-// MAV_TYPE of the heartbeat: 2 is a quadrotor, 1 a fixed wing.
+// MAV_TYPE of the heartbeat: 2 is a quadrotor, 1 a fixed wing, 10 a ground rover.
 const VEHICLES = [
   { name: "arducopter", model: "+", type: 2 },
   { name: "arduplane", model: "plane", type: 1 },
+  { name: "ardurover", model: "rover", type: 10 },
 ];
 
 /** Heartbeats of an ArduPilot vehicle of this type in a stream of MAVLink frames, version 1 or 2. */
